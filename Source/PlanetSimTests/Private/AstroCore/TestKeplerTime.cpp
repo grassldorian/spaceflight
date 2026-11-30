@@ -10,7 +10,7 @@
 
 using namespace astro;
 
-TEST_CASE("Kepler/elliptic solver satisfies Kepler's equation for e in [0, 0.9999]") {
+ASTRO_TEST("Kepler/elliptic solver satisfies Kepler's equation for e in [0, 0.9999]") {
     const double eccentricities[] = {0.0, 1e-6, 0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.97, 0.99, 0.999, 0.9999};
     double worst = 0.0;
     for (double e : eccentricities) {
@@ -25,17 +25,17 @@ TEST_CASE("Kepler/elliptic solver satisfies Kepler's equation for e in [0, 0.999
             worst = std::max(worst, std::fabs(ecc - e * std::sin(ecc) - m));
         }
     }
-    CHECK_NEAR(worst, 0.0, 1e-13);
+    ASTRO_CHECK_NEAR(worst, 0.0, 1e-13);
 }
 
-TEST_CASE("Kepler/elliptic solver keeps whole revolutions") {
+ASTRO_TEST("Kepler/elliptic solver keeps whole revolutions") {
     const double m = 7.0 * kTwoPi + 0.5;
     const double ecc = SolveKeplerElliptic(m, 0.3);
-    CHECK_NEAR(ecc - 0.3 * std::sin(ecc), m, 1e-12);
-    CHECK(ecc > 7.0 * kTwoPi && ecc < 8.0 * kTwoPi);
+    ASTRO_CHECK_NEAR(ecc - 0.3 * std::sin(ecc), m, 1e-12);
+    ASTRO_CHECK(ecc > 7.0 * kTwoPi && ecc < 8.0 * kTwoPi);
 }
 
-TEST_CASE("Kepler/hyperbolic solver satisfies Kepler's equation for e in [1.0001, 20]") {
+ASTRO_TEST("Kepler/hyperbolic solver satisfies Kepler's equation for e in [1.0001, 20]") {
     const double eccentricities[] = {1.0001, 1.01, 1.1, 1.5, 2.0, 5.0, 20.0};
     double worst = 0.0;
     for (double e : eccentricities) {
@@ -46,10 +46,10 @@ TEST_CASE("Kepler/hyperbolic solver satisfies Kepler's equation for e in [1.0001
             worst = std::max(worst, residual);
         }
     }
-    CHECK_NEAR(worst, 0.0, 1e-13);
+    ASTRO_CHECK_NEAR(worst, 0.0, 1e-13);
 }
 
-TEST_CASE("Kepler/anomaly conversions round-trip") {
+ASTRO_TEST("Kepler/anomaly conversions round-trip") {
     double worst = 0.0;
     for (double e : {0.0, 0.2, 0.7, 0.95}) {
         for (int k = -17; k <= 17; ++k) {
@@ -64,35 +64,35 @@ TEST_CASE("Kepler/anomaly conversions round-trip") {
             worst = std::max(worst, std::fabs(TrueFromHyperbolicAnomaly(HyperbolicFromTrueAnomaly(nu, e), e) - nu));
         }
     }
-    CHECK_NEAR(worst, 0.0, 1e-12);
+    ASTRO_CHECK_NEAR(worst, 0.0, 1e-12);
 }
 
-TEST_CASE("Kepler/angle wrapping") {
-    CHECK_NEAR(WrapAnglePi(3.0 * kPi), -kPi, 1e-12);
-    CHECK_NEAR(WrapAnglePi(-0.5), -0.5, 1e-15);
-    CHECK_NEAR(WrapAngle2Pi(-0.5), kTwoPi - 0.5, 1e-15);
-    CHECK_NEAR(WrapAngle2Pi(5.0 * kTwoPi + 1.0), 1.0, 1e-12);
+ASTRO_TEST("Kepler/angle wrapping") {
+    ASTRO_CHECK_NEAR(WrapAnglePi(3.0 * kPi), -kPi, 1e-12);
+    ASTRO_CHECK_NEAR(WrapAnglePi(-0.5), -0.5, 1e-15);
+    ASTRO_CHECK_NEAR(WrapAngle2Pi(-0.5), kTwoPi - 0.5, 1e-15);
+    ASTRO_CHECK_NEAR(WrapAngle2Pi(5.0 * kTwoPi + 1.0), 1.0, 1e-12);
 }
 
-TEST_CASE("Time/J2000 epoch is JD 2451545.0") {
-    CHECK_NEAR(JulianDateFromCalendar({2000, 1, 1, 12, 0, 0.0}), 2451545.0, 1e-9);
-    CHECK_NEAR(SecondsSinceJ2000FromCalendar({2000, 1, 1, 12, 0, 0.0}), 0.0, 1e-6);
+ASTRO_TEST("Time/J2000 epoch is JD 2451545.0") {
+    ASTRO_CHECK_NEAR(JulianDateFromCalendar({2000, 1, 1, 12, 0, 0.0}), 2451545.0, 1e-9);
+    ASTRO_CHECK_NEAR(SecondsSinceJ2000FromCalendar({2000, 1, 1, 12, 0, 0.0}), 0.0, 1e-6);
 }
 
-TEST_CASE("Time/Sputnik launch date (Meeus example 7.a)") {
+ASTRO_TEST("Time/Sputnik launch date (Meeus example 7.a)") {
     // 1957 October 4.81 = JD 2436116.31
-    CHECK_NEAR(JulianDateFromCalendar({1957, 10, 4, 19, 26, 24.0}), 2436116.31, 1e-6);
+    ASTRO_CHECK_NEAR(JulianDateFromCalendar({1957, 10, 4, 19, 26, 24.0}), 2436116.31, 1e-6);
 }
 
-TEST_CASE("Time/calendar round-trip") {
+ASTRO_TEST("Time/calendar round-trip") {
     const CalendarDate in{2024, 7, 5, 5, 6, 30.25};
     const CalendarDate out = CalendarFromSecondsSinceJ2000(SecondsSinceJ2000FromCalendar(in));
-    CHECK(out.year == 2024 && out.month == 7 && out.day == 5 && out.hour == 5 && out.minute == 6);
-    CHECK_NEAR(out.second, 30.25, 1e-3);
+    ASTRO_CHECK(out.year == 2024 && out.month == 7 && out.day == 5 && out.hour == 5 && out.minute == 6);
+    ASTRO_CHECK_NEAR(out.second, 30.25, 1e-3);
 
     const CalendarDate leap = CalendarFromJulianDate(JulianDateFromCalendar({2024, 2, 29, 23, 59, 59.0}));
-    CHECK(leap.month == 2 && leap.day == 29 && leap.hour == 23 && leap.minute == 59);
+    ASTRO_CHECK(leap.month == 2 && leap.day == 29 && leap.hour == 23 && leap.minute == 59);
 
     const CalendarDate epoch = CalendarFromJulianDate(kJ2000JulianDate);
-    CHECK(epoch.year == 2000 && epoch.month == 1 && epoch.day == 1 && epoch.hour == 12 && epoch.minute == 0);
+    ASTRO_CHECK(epoch.year == 2000 && epoch.month == 1 && epoch.day == 1 && epoch.hour == 12 && epoch.minute == 0);
 }

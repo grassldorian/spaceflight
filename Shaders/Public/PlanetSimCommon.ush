@@ -1,0 +1,5 @@
+// PlanetSim shared shader code.
+// Materials and global shaders include files from this folder as
+// "/PlanetSim/Public/<file>.ush" (mapped by the PlanetSimShaders module).
+// Ported SebLague shaders go here; log each one in ThirdParty/SebLague/NOTICE.md.
+#pragma once

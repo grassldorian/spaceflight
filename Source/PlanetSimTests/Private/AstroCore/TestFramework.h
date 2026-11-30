@@ -1,5 +1,9 @@
-// Minimal self-contained test framework for the standalone AstroCore tests.
-// (Inside Unreal the same checks will run as automation tests.)
+// Tiny test framework shared by two hosts:
+//  - Tools/AstroTests/TestMain.cpp: standalone MSVC runner (no Unreal needed)
+//  - PlanetSimTests/Private/AstroCoreAutomation.cpp: Unreal automation tests
+// Each host defines Registry() and RecordCheck(). Test case files include only
+// this header and AstroCore headers, never Unreal headers.
+// Macro names are prefixed ASTRO_ so they can't clash with Unreal's TEST_CASE/CHECK.
 #pragma once
 
 #include <cmath>
@@ -10,7 +14,7 @@
 namespace astrotest {
 
 struct TestCase {
-    const char* name;
+    const char* name;  // "Category/description"
     void (*function)();
 };
 
@@ -33,16 +37,16 @@ inline std::string Format(const char* format, double a, double b, double c) {
 #define ASTRO_TEST_CONCAT_INNER(a, b) a##b
 #define ASTRO_TEST_CONCAT(a, b) ASTRO_TEST_CONCAT_INNER(a, b)
 
-#define TEST_CASE(name)                                                                                      \
+#define ASTRO_TEST(name)                                                                                     \
     static void ASTRO_TEST_CONCAT(AstroTestFn_, __LINE__)();                                                 \
-    static ::astrotest::Registrar ASTRO_TEST_CONCAT(AstroTestReg_, __LINE__)(name,                           \
-                                                                            &ASTRO_TEST_CONCAT(AstroTestFn_, __LINE__)); \
+    static ::astrotest::Registrar ASTRO_TEST_CONCAT(AstroTestReg_, __LINE__)(                                \
+        name, &ASTRO_TEST_CONCAT(AstroTestFn_, __LINE__));                                                   \
     static void ASTRO_TEST_CONCAT(AstroTestFn_, __LINE__)()
 
-#define CHECK(condition) ::astrotest::RecordCheck(static_cast<bool>(condition), __FILE__, __LINE__, #condition)
+#define ASTRO_CHECK(condition) ::astrotest::RecordCheck(static_cast<bool>(condition), __FILE__, __LINE__, #condition)
 
 // |actual - expected| <= tolerance
-#define CHECK_NEAR(actual, expected, tolerance)                                                              \
+#define ASTRO_CHECK_NEAR(actual, expected, tolerance)                                                        \
     do {                                                                                                     \
         const double astroActual_ = (actual);                                                                \
         const double astroExpected_ = (expected);                                                            \
@@ -55,5 +59,5 @@ inline std::string Format(const char* format, double a, double b, double c) {
     } while (0)
 
 // |actual - expected| <= relTolerance * |expected|
-#define CHECK_REL(actual, expected, relTolerance)                                                            \
-    CHECK_NEAR(actual, expected, std::fabs(static_cast<double>(expected)) * (relTolerance))
+#define ASTRO_CHECK_REL(actual, expected, relTolerance)                                                      \
+    ASTRO_CHECK_NEAR(actual, expected, std::fabs(static_cast<double>(expected)) * (relTolerance))

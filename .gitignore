@@ -8,6 +8,8 @@ Plugins/*/Intermediate/
 
 # IDE / solution files (regenerated from the .uproject)
 .vs/
+.vsconfig
+*.code-workspace
 .vscode/
 .idea/
 *.sln

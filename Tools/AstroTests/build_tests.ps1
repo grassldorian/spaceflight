@@ -27,16 +27,20 @@ if (-not $vsPath) {
 }
 $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
 
+# The test cases live in the PlanetSimTests Unreal module so the same files also
+# run as Unreal automation tests; this script only adds the standalone main().
+$testCaseDir = Join-Path $root 'Source\PlanetSimTests\Private\AstroCore'
 $sources = @()
 $sources += Get-ChildItem -Path (Join-Path $root 'Source\AstroCore\Private\Astro') -Filter '*.cpp'
-$sources += Get-ChildItem -Path (Join-Path $root 'Tools\AstroTests') -Filter '*.cpp'
+$sources += Get-ChildItem -Path $testCaseDir -Filter '*.cpp'
+$sources += Get-Item -Path (Join-Path $PSScriptRoot 'TestMain.cpp')
 
 $configFlags = if ($Config -eq 'Debug') { @('/Od', '/Zi', '/MDd', '/RTC1') } else { @('/O2', '/MD', '/DNDEBUG') }
 
 # A response file avoids quoting problems with the space in the project path.
 $rspLines = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/permissive-', '/utf-8', '/fp:precise') + $configFlags
 $rspLines += '/I"' + (Join-Path $root 'Source\AstroCore\Public') + '"'
-$rspLines += '/I"' + (Join-Path $root 'Tools\AstroTests') + '"'
+$rspLines += '/I"' + $testCaseDir + '"'
 $rspLines += '/FeAstroTests.exe'
 $rspLines += $sources | ForEach-Object { '"' + $_.FullName + '"' }
 $rspPath = Join-Path $outDir 'build.rsp'

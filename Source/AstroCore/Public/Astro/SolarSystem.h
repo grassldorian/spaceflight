@@ -15,6 +15,8 @@
 //  - Rotation: IAU WGCCRE reports (constant pole, linear prime meridian).
 #pragma once
 
+#include "Astro/AstroApi.h"
+
 #include "Astro/Orbit.h"
 #include "Astro/Vec3d.h"
 
@@ -62,43 +64,43 @@ struct BodyInfo {
     RotationModel rotation;
 };
 
-const BodyInfo& GetBody(BodyId id);
+ASTROCORE_API const BodyInfo& GetBody(BodyId id);
 
 // Orbit of a body around its parent at time t (UT, s since J2000). These are
 // osculating elements that drift slowly, so rebuild them for long spans. The
 // Earth returns the Earth-Moon barycentre orbit; use BodyStateRelativeToParent
 // for Earth's exact position. Calling this for the Sun is invalid.
-Orbit BodyOrbit(BodyId id, double t);
+ASTROCORE_API Orbit BodyOrbit(BodyId id, double t);
 
 // Position and velocity of a body relative to its parent (zero for the Sun).
-StateVector BodyStateRelativeToParent(BodyId id, double t);
+ASTROCORE_API StateVector BodyStateRelativeToParent(BodyId id, double t);
 
 // Position and velocity in the universe frame (heliocentric ecliptic J2000).
-StateVector BodyStateHeliocentric(BodyId id, double t);
+ASTROCORE_API StateVector BodyStateHeliocentric(BodyId id, double t);
 
 // Sphere-of-influence radius around the parent (infinity for the Sun).
-double BodySoiRadius(BodyId id);
+ASTROCORE_API double BodySoiRadius(BodyId id);
 
 // Rotation from body-fixed axes to universe (ecliptic J2000) axes at time t.
-Mat3d BodyFixedToEcliptic(BodyId id, double t);
+ASTROCORE_API Mat3d BodyFixedToEcliptic(BodyId id, double t);
 
 // Unit north-pole axis in universe axes.
-Vec3d BodySpinAxis(BodyId id);
+ASTROCORE_API Vec3d BodySpinAxis(BodyId id);
 
 // Angular velocity vector in universe axes, rad/s.
-Vec3d BodyAngularVelocity(BodyId id);
+ASTROCORE_API Vec3d BodyAngularVelocity(BodyId id);
 
 // Sidereal rotation period, s (negative for retrograde rotators).
-double BodySiderealPeriod(BodyId id);
+ASTROCORE_API double BodySiderealPeriod(BodyId id);
 
 // Converts geodetic-style coordinates on a spherical body to body-fixed position.
-Vec3d LatLonAltToBodyFixed(double latitude, double longitude, double altitude, double radius);
+ASTROCORE_API Vec3d LatLonAltToBodyFixed(double latitude, double longitude, double altitude, double radius);
 
 struct LatLonAlt {
     double latitude = 0.0;   // rad
     double longitude = 0.0;  // rad, (-pi, pi]
     double altitude = 0.0;   // m above radius
 };
-LatLonAlt BodyFixedToLatLonAlt(const Vec3d& bodyFixed, double radius);
+ASTROCORE_API LatLonAlt BodyFixedToLatLonAlt(const Vec3d& bodyFixed, double radius);
 
 }  // namespace astro

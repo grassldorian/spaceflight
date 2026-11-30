@@ -5,6 +5,8 @@
 // never drifts no matter how long the warp runs.
 #pragma once
 
+#include "Astro/AstroApi.h"
+
 #include "Astro/Vec3d.h"
 
 #include <optional>
@@ -16,7 +18,7 @@ struct StateVector {
     Vec3d velocity;  // m/s, relative to the central body
 };
 
-struct Orbit {
+struct ASTROCORE_API Orbit {
     double mu = 0.0;                    // gravitational parameter of the central body, m^3/s^2
     double semiMajorAxis = 0.0;         // m; negative for hyperbolic orbits
     double eccentricity = 0.0;          // 0 <= e < 1 elliptic, e > 1 hyperbolic

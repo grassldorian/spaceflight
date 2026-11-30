@@ -2,6 +2,8 @@
 // versus altitude).
 #pragma once
 
+#include "Astro/AstroApi.h"
+
 #include "Astro/SolarSystem.h"
 
 namespace astro {
@@ -16,14 +18,14 @@ struct AtmosphereSample {
 // US Standard Atmosphere 1976. Exact layer formulas for 0-86 km (geometric
 // altitude), table interpolation from 86-1000 km, and vacuum above 1000 km.
 // Below sea level, the troposphere formula is extrapolated down to -5 km.
-AtmosphereSample SampleUS76(double geometricAltitude);
+ASTROCORE_API AtmosphereSample SampleUS76(double geometricAltitude);
 
 // Simple Mars model (NASA Glenn Research Center), with temperature held at
 // 140 K or above in the upper atmosphere so density stays physical.
-AtmosphereSample SampleMars(double altitude);
+ASTROCORE_API AtmosphereSample SampleMars(double altitude);
 
 // Samples a body's atmosphere model; returns vacuum above the atmosphere height
 // and for bodies without an atmosphere.
-AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude);
+ASTROCORE_API AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude);
 
 }  // namespace astro

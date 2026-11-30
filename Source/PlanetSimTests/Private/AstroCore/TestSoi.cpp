@@ -25,14 +25,14 @@ Orbit TestMoonOrbit(double angleAtZero) {
 
 }  // namespace
 
-TEST_CASE("SOI/radii of the Moon, Earth and Mars") {
-    CHECK_NEAR(BodySoiRadius(BodyId::Moon) / 1000.0, 66170.0, 300.0);
-    CHECK_NEAR(BodySoiRadius(BodyId::Earth) / 1000.0, 924650.0, 5000.0);
-    CHECK_NEAR(BodySoiRadius(BodyId::Mars) / 1000.0, 577500.0, 5000.0);
-    CHECK(std::isinf(BodySoiRadius(BodyId::Sun)));
+ASTRO_TEST("SOI/radii of the Moon, Earth and Mars") {
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Moon) / 1000.0, 66170.0, 300.0);
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Earth) / 1000.0, 924650.0, 5000.0);
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Mars) / 1000.0, 577500.0, 5000.0);
+    ASTRO_CHECK(std::isinf(BodySoiRadius(BodyId::Sun)));
 }
 
-TEST_CASE("SOI/entry into the Moon's SOI on a Hohmann-style transfer") {
+ASTRO_TEST("SOI/entry into the Moon's SOI on a Hohmann-style transfer") {
     const double rp = 6571e3;
     const double a = 0.5 * (rp + kMoonDistance);
     const Orbit vessel = Orbit::FromStateVector({rp, 0.0, 0.0}, {0.0, VisVivaSpeed(rp, a, kMuEarth), 0.0}, kMuEarth, 0.0);
@@ -44,22 +44,22 @@ TEST_CASE("SOI/entry into the Moon's SOI on a Hohmann-style transfer") {
     const double soi = SoiRadius(kMoonDistance, kMuMoon, kMuEarth);
 
     const auto entry = FindSoiEntryTime(vessel, moon, soi, 0.0, transferTime);
-    CHECK(entry.has_value());
+    ASTRO_CHECK(entry.has_value());
     if (entry) {
-        CHECK(*entry < transferTime);
-        CHECK(*entry > 0.5 * transferTime);
+        ASTRO_CHECK(*entry < transferTime);
+        ASTRO_CHECK(*entry > 0.5 * transferTime);
         const double gapAtEntry = Distance(vessel.PositionAt(*entry), moon.PositionAt(*entry)) - soi;
-        CHECK(gapAtEntry <= 0.0);
-        CHECK_NEAR(gapAtEntry, 0.0, 1.0);  // within 1 m of the boundary
-        CHECK(Distance(vessel.PositionAt(*entry - 10.0), moon.PositionAt(*entry - 10.0)) > soi);
+        ASTRO_CHECK(gapAtEntry <= 0.0);
+        ASTRO_CHECK_NEAR(gapAtEntry, 0.0, 1.0);  // within 1 m of the boundary
+        ASTRO_CHECK(Distance(vessel.PositionAt(*entry - 10.0), moon.PositionAt(*entry - 10.0)) > soi);
     }
 
     // With the Moon on the wrong side, there is no encounter in the window.
     const Orbit farMoon = TestMoonOrbit(0.0);
-    CHECK(!FindSoiEntryTime(vessel, farMoon, soi, 0.0, transferTime).has_value());
+    ASTRO_CHECK(!FindSoiEntryTime(vessel, farMoon, soi, 0.0, transferTime).has_value());
 }
 
-TEST_CASE("SOI/exit time for hyperbolic and eccentric orbits") {
+ASTRO_TEST("SOI/exit time for hyperbolic and eccentric orbits") {
     const double soi = BodySoiRadius(BodyId::Earth);
     const double rp = 6571e3;
 
@@ -67,23 +67,23 @@ TEST_CASE("SOI/exit time for hyperbolic and eccentric orbits") {
     const double vEscape = std::sqrt(EscapeSpeed(rp, kMuEarth) * EscapeSpeed(rp, kMuEarth) + 3000.0 * 3000.0);
     const Orbit escape = Orbit::FromStateVector({rp, 0.0, 0.0}, {0.0, vEscape, 0.0}, kMuEarth, 0.0);
     const auto exit = FindSoiExitTime(escape, soi, 0.0);
-    CHECK(exit.has_value());
+    ASTRO_CHECK(exit.has_value());
     if (exit) {
-        CHECK_NEAR(escape.PositionAt(*exit).Length(), soi, 1.0);
-        CHECK(Dot(escape.StateAt(*exit).position, escape.StateAt(*exit).velocity) > 0.0);  // outbound
+        ASTRO_CHECK_NEAR(escape.PositionAt(*exit).Length(), soi, 1.0);
+        ASTRO_CHECK(Dot(escape.StateAt(*exit).position, escape.StateAt(*exit).velocity) > 0.0);  // outbound
     }
 
     // Low orbit never leaves.
     const Orbit low = Orbit::FromStateVector({rp, 0.0, 0.0}, {0.0, CircularSpeed(rp, kMuEarth), 0.0}, kMuEarth, 0.0);
-    CHECK(!FindSoiExitTime(low, soi, 0.0).has_value());
+    ASTRO_CHECK(!FindSoiExitTime(low, soi, 0.0).has_value());
 
     // Very eccentric bound orbit with apoapsis beyond the SOI leaves on the way out.
     const double a = 0.5 * (rp + 2.0 * soi);
     const Orbit eccentric = Orbit::FromStateVector({rp, 0.0, 0.0}, {0.0, VisVivaSpeed(rp, a, kMuEarth), 0.0}, kMuEarth, 0.0);
     const auto eccentricExit = FindSoiExitTime(eccentric, soi, 0.0);
-    CHECK(eccentricExit.has_value());
+    ASTRO_CHECK(eccentricExit.has_value());
     if (eccentricExit) {
-        CHECK(*eccentricExit < 0.5 * eccentric.Period());
-        CHECK_NEAR(eccentric.PositionAt(*eccentricExit).Length(), soi, 1.0);
+        ASTRO_CHECK(*eccentricExit < 0.5 * eccentric.Period());
+        ASTRO_CHECK_NEAR(eccentric.PositionAt(*eccentricExit).Length(), soi, 1.0);
     }
 }

@@ -4,6 +4,8 @@
 // gameplay.
 #pragma once
 
+#include "Astro/AstroApi.h"
+
 namespace astro {
 
 struct CalendarDate {
@@ -16,16 +18,16 @@ struct CalendarDate {
 };
 
 // Gregorian calendar date to Julian date (Meeus, Astronomical Algorithms ch. 7).
-double JulianDateFromCalendar(const CalendarDate& date);
-CalendarDate CalendarFromJulianDate(double julianDate);
+ASTROCORE_API double JulianDateFromCalendar(const CalendarDate& date);
+ASTROCORE_API CalendarDate CalendarFromJulianDate(double julianDate);
 
-double SecondsSinceJ2000FromJulianDate(double julianDate);
-double JulianDateFromSecondsSinceJ2000(double seconds);
+ASTROCORE_API double SecondsSinceJ2000FromJulianDate(double julianDate);
+ASTROCORE_API double JulianDateFromSecondsSinceJ2000(double seconds);
 
-double SecondsSinceJ2000FromCalendar(const CalendarDate& date);
-CalendarDate CalendarFromSecondsSinceJ2000(double seconds);
+ASTROCORE_API double SecondsSinceJ2000FromCalendar(const CalendarDate& date);
+ASTROCORE_API CalendarDate CalendarFromSecondsSinceJ2000(double seconds);
 
 // Julian centuries since J2000, used by ephemeris rate terms.
-double JulianCenturiesSinceJ2000(double seconds);
+ASTROCORE_API double JulianCenturiesSinceJ2000(double seconds);
 
 }  // namespace astro

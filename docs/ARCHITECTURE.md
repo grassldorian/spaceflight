@@ -4,15 +4,19 @@ See [GDD.md](GDD.md) for the game design and roadmap.
 
 ## Project layout
 ```
-PlanetSim.uproject                (created once UE 5.8 is installed)
+PlanetSim.uproject
 Source/AstroCore/                 Plain C++20, no UE types: orbits, Kepler solver, patched conics,
                                   planet positions and rotation, atmosphere models, rocketry maths.
                                   Built two ways: as a UE module, and as the standalone test exe
                                   in Tools/AstroTests.
+Source/PlanetSimShaders/          PostConfigInit module mapping Shaders/ to "/PlanetSim"
 Source/PlanetSim/                 Runtime game module: Universe/ Planets/ Vessels/ Parts/ Hangar/
                                   Flight/ UI/ FX/ Save/
 Source/PlanetSimEditor/           Editor tools: elevation → cube-face tiles, drag-cube baker,
                                   cloud-noise baker, part validator
+Source/PlanetSimTests/            Automation tests; Private/AstroCore/ holds the AstroCore cases
+                                  shared with the standalone runner
+Tools/ue.ps1                      build / test / editor / projectfiles helper
 Shaders/                          Ported SebLague HLSL (.ush/.usf), registered with
                                   AddShaderSourceDirectoryMapping
 Content/                          Maps/{MainMenu,SpaceCenter,Hangar,Flight} Parts/ Bodies/ FX/ UI/
@@ -41,8 +45,16 @@ Namespace `astro`. SI units throughout (metres, seconds, kilograms, radians). An
 
 Rules:
 - No UE headers, no globals with mutable state, no allocation in hot paths.
-- Everything is deterministic, so the same inputs always give the same outputs.
-- UE code converts `astro::Vec3d` ↔ `FVector3d` at the module boundary.
+- Everything is deterministic, so the same inputs always give the same outputs. The UE module is built with `FPSemanticsMode.Precise`, because game targets otherwise default to `/fp:fast`.
+- Every non-inline declaration carries `ASTROCORE_API` (see `Astro/AstroApi.h`), so other UE modules can link against it.
+
+## AstroCore ↔ Unreal conversions
+`Source/PlanetSim/Public/Universe/AstroConversions.h` handles the conversions.
+- **Units and axes:** AstroCore is right-handed and in metres; Unreal is left-handed (X forward, Y right, Z up) and in centimetres. Conversion flips Y and scales by 100.
+- **Quaternions:** they convert as `(w, x, y, z) → (w, −x, y, −z)`.
+- **Picture is preserved:** a counter-clockwise orbit still looks counter-clockwise from above in the editor.
+- **Do orbital maths in AstroCore space.** Cross products such as orbit normals point the opposite way in Unreal space.
+- **Subtract the floating origin first, in doubles,** then convert the small relative vector.
 
 ## Coordinate frames and precision
 - UE's double-precision world bounds are about 88 million km, which is less than 1 AU, and Chaos physics works best near the origin. So the whole Solar System never goes into UE world space.
@@ -96,8 +108,8 @@ Rules:
 See `ThirdParty/SebLague/NOTICE.md` for the file-by-file list and status.
 
 ## Verification
-- **AstroCore:** run `Tools/AstroTests/build_tests.ps1`, which builds and runs the standalone tests.
-- **UE automation** (later): `UnrealEditor-Cmd.exe "PlanetSim.uproject" -ExecCmds="Automation RunTests PlanetSim;Quit" -unattended -nullrhi -log`
+- **AstroCore standalone:** `Tools/AstroTests/build_tests.ps1` builds and runs the tests with MSVC only.
+- **UE automation:** `Tools/ue.ps1 test` builds the editor and runs every `PlanetSim.*` test headless (`-NullRHI`). It reads the results from `Saved/Logs/AutomationTests.log`.
 - **Functional test maps:** scripted ascent to orbit, reentry with and without a shield, staging splits, craft JSON round trip, long-warp drift.
 
 ## Risks
