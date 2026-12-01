@@ -3,6 +3,7 @@
 
 #include "Astro/Constants.h"
 #include "Astro/Kepler.h"
+#include "Astro/PreciseTime.h"
 #include "Astro/Time.h"
 
 #include <algorithm>
@@ -95,4 +96,21 @@ ASTRO_TEST("Time/calendar round-trip") {
 
     const CalendarDate epoch = CalendarFromJulianDate(kJ2000JulianDate);
     ASTRO_CHECK(epoch.year == 2000 && epoch.month == 1 && epoch.day == 1 && epoch.hour == 12 && epoch.minute == 0);
+}
+
+ASTRO_TEST("Time/precise accumulation does not drift over 5 million frames") {
+    // 5,000,000 frames at 60 fps (~23 hours) starting in 2026, where one ulp of UT is ~1.2e-7 s.
+    const double start = SecondsSinceJ2000FromCalendar({2026, 12, 1, 12, 0, 0.0});
+    const double dt = 1.0 / 60.0;
+    const int frames = 5000000;
+    PreciseTime precise(start);
+    double naive = start;
+    for (int i = 0; i < frames; ++i) {
+        precise.Add(dt);
+        naive += dt;
+    }
+    const double expected = start + frames * dt;
+    ASTRO_CHECK_NEAR(precise.Seconds(), expected, 2.5e-7);  // within ~2 ulp, no accumulated drift
+    // Plain addition drifts by far more than that (kept as a reminder of why PreciseTime exists).
+    ASTRO_CHECK(std::fabs(naive - expected) > 1e-4);
 }

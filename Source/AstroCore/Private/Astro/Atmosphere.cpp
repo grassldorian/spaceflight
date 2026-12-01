@@ -174,4 +174,15 @@ AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude) {
     }
 }
 
+double SuttonGravesConstant(const BodyInfo& body) {
+    switch (body.atmosphere) {
+    case AtmosphereModel::EarthUS76:
+        return 1.7415e-4;  // air
+    case AtmosphereModel::Mars:
+        return 1.9027e-4;  // CO2
+    default:
+        return 0.0;
+    }
+}
+
 }  // namespace astro

@@ -78,6 +78,9 @@ ASTROCORE_API StateVector BodyStateRelativeToParent(BodyId id, double t);
 // Position and velocity in the universe frame (heliocentric ecliptic J2000).
 ASTROCORE_API StateVector BodyStateHeliocentric(BodyId id, double t);
 
+// Position and velocity of `body` relative to `reference`, in universe axes.
+ASTROCORE_API StateVector BodyStateRelativeTo(BodyId body, BodyId reference, double t);
+
 // Sphere-of-influence radius around the parent (infinity for the Sun).
 ASTROCORE_API double BodySoiRadius(BodyId id);
 

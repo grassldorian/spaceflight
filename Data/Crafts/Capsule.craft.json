@@ -1,0 +1,9 @@
+{
+	"_comment": "Reentry capsule: parachute, capsule and heat shield. Stage 0 arms the parachute.",
+	"name": "Capsule",
+	"parts": [
+		{ "part": "pod_c1" },
+		{ "part": "parachute_p35", "parent": 0, "parentNode": "top", "node": "bottom", "stage": 0 },
+		{ "part": "heatshield_h37", "parent": 0, "parentNode": "bottom", "node": "top" }
+	]
+}

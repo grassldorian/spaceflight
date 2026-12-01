@@ -202,6 +202,23 @@ StateVector BodyStateHeliocentric(BodyId id, double t) {
     return state;
 }
 
+StateVector BodyStateRelativeTo(BodyId body, BodyId reference, double t) {
+    if (body == reference) {
+        return {};
+    }
+    // Direct parent/child pairs avoid differencing two ~1e11 m heliocentric vectors.
+    if (GetBody(body).parent == reference) {
+        return BodyStateRelativeToParent(body, t);
+    }
+    if (GetBody(reference).parent == body) {
+        const StateVector s = BodyStateRelativeToParent(reference, t);
+        return {-s.position, -s.velocity};
+    }
+    const StateVector a = BodyStateHeliocentric(body, t);
+    const StateVector b = BodyStateHeliocentric(reference, t);
+    return {a.position - b.position, a.velocity - b.velocity};
+}
+
 double BodySoiRadius(BodyId id) {
     if (id == BodyId::Sun) {
         return std::numeric_limits<double>::infinity();

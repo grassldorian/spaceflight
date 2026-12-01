@@ -1,0 +1,12 @@
+{
+	"_comment": "Two-stage kerolox orbital rocket. Part 0 is the root; every other part names its parent and the attach nodes used. Stage 0 fires first (booster ignition); stage 1 separates the booster and lights the upper stage.",
+	"name": "Orbiter 2",
+	"parts": [
+		{ "part": "pod_c1" },
+		{ "part": "tank_kt37_10", "parent": 0, "parentNode": "bottom", "node": "top" },
+		{ "part": "engine_kv980", "parent": 1, "parentNode": "bottom", "node": "top", "stage": 1 },
+		{ "part": "decoupler_sd37", "parent": 2, "parentNode": "bottom", "node": "top", "stage": 1 },
+		{ "part": "tank_kt37_36", "parent": 3, "parentNode": "bottom", "node": "top" },
+		{ "part": "engine_kl9", "parent": 4, "parentNode": "bottom", "node": "top", "stage": 0 }
+	]
+}

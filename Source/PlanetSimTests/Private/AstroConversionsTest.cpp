@@ -35,6 +35,16 @@ bool FAstroConversionsTest::RunTest(const FString& Parameters)
 	const FVector Start = PlanetSim::ToUnreal(astro::Vec3d(1.0, 0.0, 0.0));
 	const FVector QuarterLater = PlanetSim::ToUnreal(astro::Vec3d(0.0, 1.0, 0.0));
 	TestTrue(TEXT("prograde motion goes from +X towards -Y in Unreal"), Start.X > 0.0 && QuarterLater.Y < 0.0);
+
+	// Angular velocity is a pseudovector: v' = v + (w x v) dt must agree in both spaces.
+	const astro::Vec3d Omega(0.2, -0.7, 0.4);
+	const double Dt = 1e-3;
+	const FVector ExpectedSpin = PlanetSim::ToUnreal(A + astro::Cross(Omega, A) * Dt);
+	const FVector OmegaUnreal = PlanetSim::AngularVelocityToUnreal(Omega);
+	const FVector ActualSpin = U + FVector::CrossProduct(OmegaUnreal, U) * Dt;
+	TestTrue(TEXT("angular velocity converts as a pseudovector"), ActualSpin.Equals(ExpectedSpin, 1e-9));
+	TestTrue(TEXT("angular velocity round trip"),
+		(PlanetSim::AngularVelocityToAstro(OmegaUnreal) - Omega).Length() < 1e-15);
 	return true;
 }
 

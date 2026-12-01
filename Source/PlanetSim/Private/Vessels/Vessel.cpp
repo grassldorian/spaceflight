@@ -1,0 +1,1210 @@
+#include "Vessels/Vessel.h"
+
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Physics/Experimental/PhysInterface_Chaos.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "ProceduralMeshComponent.h"
+
+#include <cmath>
+#include <limits>
+
+#include "Astro/Constants.h"
+#include "Astro/Planner.h"
+#include "Flight/AscentAutopilot.h"
+#include "Flight/ManeuverAutopilot.h"
+#include "Flight/OrbitCameraComponent.h"
+#include "Flight/PlanetSimGameMode.h"
+#include "Universe/AstroConversions.h"
+#include "Universe/UniverseDirector.h"
+#include "Vessels/PartMeshBuilder.h"
+
+namespace VesselPrivate
+{
+	constexpr float ThrottleRate = 0.8f;          // per second
+	constexpr double SasPointGain = 1.2;          // (rad/s) per rad of pointing error
+	constexpr double SasMaxRate = 0.25;           // rad/s
+	// The rate loop closes in this many physics steps (at least 0.1 s): stiff enough
+	// to hold a capsule against aerodynamic torque, never overshooting in one step.
+	constexpr double SasRateSteps = 2.5;
+	constexpr double SasMinRateTime = 0.1;        // s
+	constexpr double MaxPhysicsStep = 0.1;        // s, matches MaxPhysicsDeltaTime
+	constexpr double KgM2ToUnreal = 1.0e4;        // kg m^2 -> kg cm^2 (and N m -> kg cm^2/s^2)
+	constexpr double WaterDensity = 1025.0;       // kg/m^3, sea water
+	constexpr double GroundFriction = 0.8;
+	constexpr double StandardGravity = 9.80665;
+
+	// Dome of unit radius (100 cm) opening towards -Z, apex at +Z.
+	void BuildCanopyMesh(UProceduralMeshComponent* Mesh)
+	{
+		constexpr int32 Rings = 6;
+		constexpr int32 Segments = 24;
+		TArray<FVector> Vertices;
+		TArray<FVector> Normals;
+		TArray<int32> Triangles;
+		for (int32 Ring = 0; Ring <= Rings; ++Ring)
+		{
+			const double Polar = UE_DOUBLE_HALF_PI * Ring / Rings;  // 0 at the apex
+			for (int32 Segment = 0; Segment <= Segments; ++Segment)
+			{
+				const double Azimuth = 2.0 * UE_DOUBLE_PI * Segment / Segments;
+				const FVector Normal(FMath::Sin(Polar) * FMath::Cos(Azimuth), FMath::Sin(Polar) * FMath::Sin(Azimuth), FMath::Cos(Polar) * 0.6);
+				Vertices.Add(FVector(Normal.X, Normal.Y, FMath::Cos(Polar) * 0.6) * 100.0);
+				Normals.Add(Normal.GetSafeNormal());
+			}
+		}
+		for (int32 Ring = 0; Ring < Rings; ++Ring)
+		{
+			for (int32 Segment = 0; Segment < Segments; ++Segment)
+			{
+				const int32 A = Ring * (Segments + 1) + Segment;
+				const int32 B = A + Segments + 1;
+				// Both windings so the canopy shows from inside and out.
+				Triangles.Append({A, B, A + 1, A + 1, B, B + 1, A, A + 1, B, A + 1, B + 1, B});
+			}
+		}
+		Mesh->CreateMeshSection(0, Vertices, Triangles, Normals, TArray<FVector2D>(), TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+	}
+}
+
+const TCHAR* SasModeName(ESasMode Mode)
+{
+	switch (Mode)
+	{
+	case ESasMode::Stability: return TEXT("Stability");
+	case ESasMode::Prograde: return TEXT("Prograde");
+	case ESasMode::Retrograde: return TEXT("Retrograde");
+	case ESasMode::Normal: return TEXT("Normal");
+	case ESasMode::AntiNormal: return TEXT("Anti-normal");
+	case ESasMode::RadialOut: return TEXT("Radial out");
+	case ESasMode::RadialIn: return TEXT("Radial in");
+	case ESasMode::Maneuver: return TEXT("Maneuver");
+	case ESasMode::Target: return TEXT("Target");
+	case ESasMode::AntiTarget: return TEXT("Anti-target");
+	default: return TEXT("?");
+	}
+}
+
+AVessel::AVessel()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+
+	Hull = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Hull"));
+	Hull->bUseAsyncCooking = false;  // collision must exist before the body simulates
+	Hull->bUseComplexAsSimpleCollision = false;
+	Hull->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+	Hull->BodyInstance.bEnableGravity = false;      // gravity comes from the universe director
+	Hull->BodyInstance.bUseCCD = true;
+	Hull->BodyInstance.LinearDamping = 0.0f;
+	Hull->BodyInstance.AngularDamping = 0.0f;
+	Hull->SetMobility(EComponentMobility::Movable);
+	RootComponent = Hull;
+
+	Camera = CreateDefaultSubobject<UOrbitCameraComponent>(TEXT("Camera"));
+	Camera->SetupAttachment(Hull);
+
+	AutoPossessPlayer = EAutoReceiveInput::Disabled;
+}
+
+void AVessel::InitializeFromCraft(const vessel::PartCatalog& Catalog, vessel::Craft Craft)
+{
+	Model = MakeUnique<vessel::VesselModel>(Catalog, MoveTemp(Craft));
+	RebuildHull();
+	// Keep the real inertia of long, thin rockets (Chaos would inflate it for stability).
+	Hull->BodyInstance.SetInertiaConditioningEnabled(false);
+	Hull->SetSimulatePhysics(true);
+	ApplyMassProperties();
+	Camera->DistanceMeters = static_cast<float>(FMath::Max(25.0, 1.4 * (Model->MaxZ() - Model->MinZ())));
+	const std::vector<vessel::StageInfo> Stages = Model->AnalyzeStages(0.0);
+	StageInfo = TArray<vessel::StageInfo>(Stages.data(), static_cast<int32>(Stages.size()));
+}
+
+void AVessel::SetDirector(AUniverseDirector* InDirector)
+{
+	Director = InDirector;
+	Camera->SetDirector(InDirector);
+}
+
+FString AVessel::GetVesselName() const
+{
+	return Model ? FString(UTF8_TO_TCHAR(Model->GetCraft().name.c_str())) : FString();
+}
+
+bool AVessel::HasCommand() const
+{
+	return Model && Model->ReactionTorque() > 0.0;
+}
+
+FVector AVessel::GetCenterOfMassWorld() const
+{
+	return Hull->GetComponentTransform().TransformPosition(PlanetSim::ToUnreal(MassProps.centerOfMass));
+}
+
+FVector AVessel::GetNoseDirection() const
+{
+	return Hull->GetComponentQuat().GetUpVector();
+}
+
+void AVessel::SetPointingTarget(const FVector& WorldDirection)
+{
+	PointTarget = WorldDirection.GetSafeNormal();
+	bHasPointTarget = !PointTarget.IsNearlyZero();
+}
+
+void AVessel::SetSasMode(ESasMode Mode)
+{
+	bSas = true;
+	SasMode = Mode;
+	if (Mode == ESasMode::Stability)
+	{
+		ClearPointingTarget();
+	}
+}
+
+int32 AVessel::AddManeuverNode(const astro::ManeuverNode& Node)
+{
+	ManeuverNodes.Add(Node);
+	return SetManeuverNode(ManeuverNodes.Num() - 1, Node);
+}
+
+int32 AVessel::SetManeuverNode(int32 Index, const astro::ManeuverNode& Node)
+{
+	if (!ManeuverNodes.IsValidIndex(Index))
+	{
+		return INDEX_NONE;
+	}
+	// Re-insert in time order and report where the node ended up.
+	ManeuverNodes.RemoveAt(Index);
+	int32 Insert = 0;
+	while (Insert < ManeuverNodes.Num() && ManeuverNodes[Insert].ut <= Node.ut)
+	{
+		++Insert;
+	}
+	ManeuverNodes.Insert(Node, Insert);
+	++NodeRevision;
+	return Insert;
+}
+
+void AVessel::RemoveManeuverNode(int32 Index)
+{
+	if (ManeuverNodes.IsValidIndex(Index))
+	{
+		ManeuverNodes.RemoveAt(Index);
+		++NodeRevision;
+	}
+}
+
+void AVessel::ClearManeuverNodes()
+{
+	ManeuverNodes.Reset();
+	++NodeRevision;
+}
+
+double AVessel::EstimateBurnTime(double DeltaV) const
+{
+	double Remaining = DeltaV;
+	double Seconds = 0.0;
+	for (const vessel::StageInfo& Stage : StageInfo)
+	{
+		if (Remaining <= 0.0)
+		{
+			break;
+		}
+		if (Stage.deltaV <= 0.0 || Stage.thrust <= 0.0 || Stage.endMass <= 0.0 || Stage.startMass <= Stage.endMass)
+		{
+			continue;
+		}
+		if (Remaining <= Stage.deltaV)
+		{
+			const double ExhaustVelocity = Stage.deltaV / std::log(Stage.startMass / Stage.endMass);
+			return Seconds + astro::EstimateBurnTime(Remaining, Stage.thrust, ExhaustVelocity, Stage.startMass);
+		}
+		Seconds += Stage.burnTime;
+		Remaining -= Stage.deltaV;
+	}
+	return Remaining <= 0.0 ? Seconds : std::numeric_limits<double>::infinity();
+}
+
+double AVessel::GetTotalDeltaV() const
+{
+	double Total = 0.0;
+	for (const vessel::StageInfo& Stage : StageInfo)
+	{
+		Total += Stage.deltaV;
+	}
+	return Total;
+}
+
+bool AVessel::IsThrusting() const
+{
+	return Throttle > 0.0f && Model && !AreEnginesStarved();
+}
+
+int32 AVessel::FindPartIndex(int32 PartId) const
+{
+	const std::vector<vessel::CraftPart>& Parts = Model->GetCraft().parts;
+	for (int32 Index = 0; Index < static_cast<int32>(Parts.size()); ++Index)
+	{
+		if (Parts[Index].id == PartId)
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
+}
+
+bool AVessel::AreEnginesStarved() const
+{
+	if (!Model)
+	{
+		return true;
+	}
+	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		if (Model->Definition(Index).engine && Part.activated && !Part.flamedOut)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// --- Hull and mass ---------------------------------------------------------------
+
+void AVessel::RebuildHull()
+{
+	Hull->ClearAllMeshSections();
+	TArray<TArray<FVector>> ConvexHulls;
+	PartContactPoints.Reset();
+	bDragDirty = true;
+	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	Materials.Reset();
+	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		const PlanetSim::FPartMesh Mesh = PlanetSim::BuildPartMesh(Definition, Part.position, Part.rotation);
+		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, TArray<FVector2D>(), TArray<FColor>(),
+			TArray<FProcMeshTangent>(), false);
+		if (BaseMaterial)
+		{
+			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+			Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Definition.color[0], Definition.color[1], Definition.color[2]));
+			Hull->SetMaterial(Index, Material);
+			Materials.Add(Material);
+		}
+		ConvexHulls.Add(Mesh.HullPoints);
+		PartContactPoints.Add(Mesh.HullPoints);
+	}
+	Hull->SetCollisionConvexMeshes(ConvexHulls);
+}
+
+void AVessel::ApplyMassProperties()
+{
+	if (!Model)
+	{
+		return;
+	}
+	MassProps = Model->ComputeMassProperties();
+	FBodyInstance* Body = Hull->GetBodyInstance();
+	if (!Body || !Body->IsValidBodyInstance() || MassProps.mass <= 0.0)
+	{
+		return;
+	}
+	const FVector CentreOfMass = PlanetSim::ToUnreal(MassProps.centerOfMass);
+	const FQuat RotationOfMass = PlanetSim::RotationToUnreal(MassProps.principalAxes);
+	const FVector Inertia = FVector(MassProps.principalMoments.x, MassProps.principalMoments.y, MassProps.principalMoments.z) *
+							VesselPrivate::KgM2ToUnreal;
+	const float Mass = static_cast<float>(MassProps.mass);
+	FPhysicsCommand::ExecuteWrite(Body->GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor) {
+		FPhysicsInterface::SetMass_AssumesLocked(Actor, Mass);
+		FPhysicsInterface::SetMassSpaceInertiaTensor_AssumesLocked(Actor, Inertia);
+		FPhysicsInterface::SetComLocalPose_AssumesLocked(Actor, FTransform(RotationOfMass, CentreOfMass));
+		// Vessels never sleep. A body with no velocity (back from rails, coasting at
+		// the frame origin) falls asleep, and a sleeping Chaos body ignores torque
+		// (forces wake it, torques don't), so SAS and reaction wheels stop working.
+		Chaos::FRigidBodyHandle_External& Handle = Actor->GetGameThreadAPI();
+		if (Handle.SleepType() != Chaos::ESleepType::NeverSleep)
+		{
+			Handle.SetSleepType(Chaos::ESleepType::NeverSleep);
+		}
+		if (Handle.ObjectState() == Chaos::EObjectStateType::Sleeping)
+		{
+			Handle.SetObjectState(Chaos::EObjectStateType::Dynamic);
+		}
+	});
+}
+
+void AVessel::ResumePhysics()
+{
+	Hull->SetSimulatePhysics(true);
+	ApplyMassProperties();
+}
+
+FString AVessel::DescribePhysicsBody() const
+{
+	FString Text;
+	const FBodyInstance* Body = Hull->GetBodyInstance();
+	if (!Body || !Body->IsValidBodyInstance())
+	{
+		return TEXT("no body");
+	}
+	FPhysicsCommand::ExecuteRead(Body->GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor) {
+		const Chaos::FRigidBodyHandle_External& Handle = Actor->GetGameThreadAPI();
+		const Chaos::FVec3f InvI = Handle.InvI();
+		const Chaos::FVec3f I = Handle.I();
+		Text = FString::Printf(TEXT("state %d, M %.0f, InvM %.3g, I (%.3g %.3g %.3g), InvI (%.3g %.3g %.3g), conditioning %d, CoM %s, RoM %s, gravity %d"),
+			static_cast<int32>(Handle.ObjectState()), Handle.M(), Handle.InvM(), I.X, I.Y, I.Z, InvI.X, InvI.Y, InvI.Z,
+			Handle.InertiaConditioningEnabled() ? 1 : 0, *FVector(Handle.CenterOfMass()).ToString(), *FQuat(Handle.RotationOfMass()).ToString(),
+			Handle.GravityEnabled() ? 1 : 0);
+	});
+	return Text;
+}
+
+// --- Staging ---------------------------------------------------------------------
+
+void AVessel::ActivateNextStage()
+{
+	if (!Model || !Director)
+	{
+		return;
+	}
+	const vessel::StageEvents Events = Model->ActivateNextStage();
+	if (Events.decoupled.empty())
+	{
+		return;
+	}
+
+	// Remember the motion of the whole vessel before it splits.
+	const bool bSimulating = Hull->IsSimulatingPhysics();
+	const FVector Velocity = bSimulating ? Hull->GetPhysicsLinearVelocity() : FVector::ZeroVector;
+	const FVector AngularVelocity = bSimulating ? Hull->GetPhysicsAngularVelocityInRadians() : FVector::ZeroVector;
+	const FVector CentreBefore = GetCenterOfMassWorld();
+	const FTransform Transform = Hull->GetComponentTransform();
+
+	TArray<int32> DecouplerIds;
+	for (const int Index : Events.decoupled)
+	{
+		DecouplerIds.Add(Model->GetCraft().parts[Index].id);
+	}
+	TArray<vessel::Craft> Pieces;
+	double Impulse = 0.0;
+	for (const int32 Id : DecouplerIds)
+	{
+		const int32 Index = FindPartIndex(Id);
+		if (Index == INDEX_NONE)
+		{
+			continue;  // already went away with an earlier piece
+		}
+		Impulse = FMath::Max(Impulse, Model->Definition(Index).decoupler->ejectionImpulse);
+		for (vessel::Craft& Craft : Model->Decouple(Index))
+		{
+			Pieces.Add(MoveTemp(Craft));
+		}
+	}
+	SpawnPieces(MoveTemp(Pieces), Velocity, AngularVelocity, CentreBefore, Transform, Impulse);
+	Camera->DistanceMeters = static_cast<float>(FMath::Max(25.0, 1.4 * (Model->MaxZ() - Model->MinZ())));
+	StageInfoTimer = 0.0f;
+}
+
+void AVessel::SpawnPieces(TArray<vessel::Craft> Pieces, const FVector& Velocity, const FVector& AngularVelocity, const FVector& CentreBefore,
+	const FTransform& Transform, double Impulse)
+{
+	RebuildHull();
+	ApplyMassProperties();
+	const FVector CentreAfter = GetCenterOfMassWorld();
+	FVector SelfVelocity = Velocity + FVector::CrossProduct(AngularVelocity, CentreAfter - CentreBefore);
+	for (vessel::Craft& Piece : Pieces)
+	{
+		AVessel* Spawned = Director->SpawnVesselFromCraft(Model->Catalog(), MoveTemp(Piece), Transform);
+		if (!Spawned)
+		{
+			continue;
+		}
+		const FVector PieceCentre = Spawned->GetCenterOfMassWorld();
+		FVector PieceVelocity = Velocity + FVector::CrossProduct(AngularVelocity, PieceCentre - CentreBefore);
+		if (Impulse > 0.0 && MassProps.mass > 0.0)
+		{
+			// Push the halves apart along the line between their centres of mass.
+			const FVector Direction = (CentreAfter - PieceCentre).GetSafeNormal();
+			const double ImpulseUnreal = Impulse * PlanetSim::UnrealUnitsPerMeter;  // N s -> kg cm/s
+			SelfVelocity += Direction * (ImpulseUnreal / MassProps.mass);
+			PieceVelocity -= Direction * (ImpulseUnreal / Spawned->GetMassProperties().mass);
+		}
+		Spawned->GetHull()->SetPhysicsLinearVelocity(PieceVelocity);
+		Spawned->GetHull()->SetPhysicsAngularVelocityInRadians(AngularVelocity);
+	}
+	if (Hull->IsSimulatingPhysics() && Model->PartCount() > 0)
+	{
+		Hull->SetPhysicsLinearVelocity(SelfVelocity);
+		Hull->SetPhysicsAngularVelocityInRadians(AngularVelocity);
+	}
+}
+
+void AVessel::DestroyParts(const TArray<int32>& PartIds, const FString& Cause)
+{
+	if (!Model || !Director || PartIds.Num() == 0)
+	{
+		return;
+	}
+	const bool bSimulating = Hull->IsSimulatingPhysics();
+	const FVector Velocity = bSimulating ? Hull->GetPhysicsLinearVelocity() : FVector::ZeroVector;
+	const FVector AngularVelocity = bSimulating ? Hull->GetPhysicsAngularVelocityInRadians() : FVector::ZeroVector;
+	const FVector CentreBefore = GetCenterOfMassWorld();
+	const FTransform Transform = Hull->GetComponentTransform();
+	TArray<FString> Names;
+	TArray<vessel::Craft> Pieces;
+	for (const int32 Id : PartIds)
+	{
+		const int32 Index = FindPartIndex(Id);
+		if (Index == INDEX_NONE)
+		{
+			continue;
+		}
+		Names.AddUnique(UTF8_TO_TCHAR(Model->Definition(Index).name.c_str()));
+		TouchingParts.Remove(Id);
+		if (TObjectPtr<UProceduralMeshComponent>* Canopy = Canopies.Find(Id))
+		{
+			if (*Canopy)
+			{
+				(*Canopy)->DestroyComponent();
+			}
+			Canopies.Remove(Id);
+		}
+		for (vessel::Craft& Piece : Model->RemovePart(Index))
+		{
+			Pieces.Add(MoveTemp(Piece));
+		}
+	}
+	if (Names.Num() == 0)
+	{
+		return;
+	}
+	const FString Message = FString::Printf(TEXT("%s: %s %s."), *GetVesselName(), *FString::Join(Names, TEXT(", ")), *Cause);
+	UE_LOG(LogTemp, Log, TEXT("%s"), *Message);
+	if (Director->GetActiveVesselActor() == this)
+	{
+		Director->SetStatusMessage(Message);
+	}
+	if (Model->PartCount() == 0)
+	{
+		// Nothing left of this vessel; the pieces fly on (they keep this motion).
+		for (vessel::Craft& Piece : Pieces)
+		{
+			if (AVessel* Spawned = Director->SpawnVesselFromCraft(Model->Catalog(), MoveTemp(Piece), Transform))
+			{
+				Spawned->GetHull()->SetPhysicsLinearVelocity(Velocity + FVector::CrossProduct(AngularVelocity, Spawned->GetCenterOfMassWorld() - CentreBefore));
+				Spawned->GetHull()->SetPhysicsAngularVelocityInRadians(AngularVelocity);
+			}
+		}
+		Director->OnVesselDestroyed(this, Message);
+		return;
+	}
+	SpawnPieces(MoveTemp(Pieces), Velocity, AngularVelocity, CentreBefore, Transform, 0.0);
+	StageInfoTimer = 0.0f;
+}
+
+// --- Per frame -------------------------------------------------------------------
+
+void AVessel::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (!Model || !Director || Model->PartCount() == 0)
+	{
+		return;
+	}
+	const float RealDelta = GetWorld()->DeltaRealTimeSeconds;
+	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+	{
+		HandleInput(PlayerController, RealDelta);
+	}
+	if (Autopilot && !Autopilot->IsComplete() && !Autopilot->Tick(*this, *Director, DeltaSeconds))
+	{
+		// Finished: keep the final status for the HUD but stop steering.
+		bHasPointTarget = false;
+		bHoldValid = false;
+	}
+	if ((!Autopilot || Autopilot->IsComplete()) && bSas && SasMode != ESasMode::Stability)
+	{
+		FVector Direction;
+		if (Director->GetSasDirection(this, SasMode, Direction))
+		{
+			PointTarget = Direction;
+			bHasPointTarget = true;
+		}
+		else
+		{
+			SetSasMode(ESasMode::Stability);
+		}
+	}
+
+	StageInfoTimer -= RealDelta;
+	if (StageInfoTimer <= 0.0f)
+	{
+		StageInfoTimer = 0.5f;
+		const std::vector<vessel::StageInfo> Stages = Model->AnalyzeStages(0.0);
+		StageInfo = TArray<vessel::StageInfo>(Stages.data(), static_cast<int32>(Stages.size()));
+	}
+
+	if (Director->IsOnRails() || Rails.bPacked || !Hull->IsSimulatingPhysics())
+	{
+		LastThrust = 0.0;
+		LastBurnDeltaV = FVector::ZeroVector;
+		return;
+	}
+
+	const double Dt = FMath::Min<double>(DeltaSeconds, VesselPrivate::MaxPhysicsStep);
+	astro::Vec3d GimbalCommand;
+	FVector WheelTorqueWorld;
+	UpdateControl(Dt, GimbalCommand, WheelTorqueWorld);
+
+	const vessel::EngineOutput Output = Model->UpdateEngines(Dt, Throttle, Director->GetAmbientPressure(this), GimbalCommand);
+	const FQuat Rotation = Hull->GetComponentQuat();
+	if (Output.burningEngines > 0)
+	{
+		Hull->AddForce(Rotation.RotateVector(PlanetSim::ToUnreal(Output.force)));
+	}
+	const FVector EngineTorque = Rotation.RotateVector(PlanetSim::AngularVelocityToUnreal(Output.torque) * VesselPrivate::KgM2ToUnreal);
+	Hull->AddTorqueInRadians(EngineTorque + WheelTorqueWorld);
+	LastThrust = Output.force.Length();
+	const FVector ThrustWorld = Rotation.RotateVector(PlanetSim::DirectionToUnreal(Output.force));  // N
+	LastBurnDeltaV = MassProps.mass > 0.0 ? ThrustWorld * (Dt / MassProps.mass) : FVector::ZeroVector;
+
+	TArray<int32> Destroyed;
+	TArray<FString> Causes;
+	const FVector AeroForce = UpdateAerodynamics(Dt, Destroyed, Causes);
+	const FVector ContactForce = UpdateSurfaceContact(Dt, Destroyed, Causes);
+	if (MassProps.mass > 0.0)
+	{
+		Conditions.GForce = (ThrustWorld + AeroForce + ContactForce).Size() / (MassProps.mass * VesselPrivate::StandardGravity);
+		Conditions.PeakGForce = FMath::Max(Conditions.PeakGForce, Conditions.GForce);
+	}
+	ApplyMassProperties();
+	GlowTimer -= RealDelta;
+	if (GlowTimer <= 0.0f)
+	{
+		GlowTimer = 0.1f;
+		UpdateHeatGlow();
+	}
+	if (Destroyed.Num() > 0)
+	{
+		DestroyParts(Destroyed, Causes.Num() > 0 ? Causes[0] : FString(TEXT("destroyed")));
+	}
+}
+
+FVector AVessel::UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses)
+{
+	const FAtmosphereState Air = Director->GetAtmosphereState(this);
+	if (bDragDirty || static_cast<int32>(DragCubes.size()) != Model->PartCount())
+	{
+		DragCubes = vessel::ComputeVesselDragCubes(*Model);
+		bDragDirty = false;
+	}
+	const FQuat Rotation = Hull->GetComponentQuat();
+	vessel::AeroEnvironment Environment;
+	Environment.airVelocity = PlanetSim::DirectionToAstro(Rotation.UnrotateVector(Air.AirVelocityWorld));
+	Environment.density = Air.Density;
+	Environment.speedOfSound = Air.SpeedOfSound;
+	Environment.ambientTemperature = Air.Temperature;
+	Environment.altitude = Air.Altitude;
+	Environment.suttonGraves = Air.SuttonGraves;
+	const vessel::AeroResult Aero = vessel::UpdateAerothermal(*Model, DragCubes, Environment, Dt);
+
+	Conditions.DynamicPressure = Aero.dynamicPressure;
+	Conditions.MaxDynamicPressure = FMath::Max(Conditions.MaxDynamicPressure, Aero.dynamicPressure);
+	Conditions.Mach = Aero.mach;
+	Conditions.PeakHeatFlux = Aero.peakHeatFlux;
+	Conditions.HottestFraction = Aero.hottestFraction;
+	Conditions.HottestPart = Aero.hottestPart;
+	Conditions.AblatorUsed += Aero.ablatorUsed;
+
+	// Drag can't take away more than half the air speed in one step (parachutes
+	// opening, coarse steps at physics warp).
+	astro::Vec3d Total;
+	for (const vessel::AppliedForce& Force : Aero.forces)
+	{
+		Total += Force.force;
+	}
+	const double Limit = MassProps.mass * 0.5 * Air.AirVelocityWorld.Size() / FMath::Max(Dt, 1e-3);
+	const double Scale = Total.Length() > Limit && Total.Length() > 0.0 ? Limit / Total.Length() : 1.0;
+	const FTransform& Transform = Hull->GetComponentTransform();
+	for (const vessel::AppliedForce& Force : Aero.forces)
+	{
+		const FVector World = Rotation.RotateVector(PlanetSim::ToUnreal(Force.force * Scale));
+		Hull->AddForceAtLocation(World, Transform.TransformPosition(PlanetSim::ToUnreal(Force.point)));
+	}
+	for (const int Index : Aero.destroyed)
+	{
+		OutDestroyed.AddUnique(Model->GetCraft().parts[Index].id);
+		OutCauses.Add(TEXT("burned up"));
+	}
+	if (!Aero.chutesTorn.empty() && Director->GetActiveVesselActor() == this)
+	{
+		Director->SetStatusMessage(TEXT("The parachute tore off: open it slower or lower."));
+	}
+	UpdateCanopies(Air.AirVelocityWorld);
+	return Rotation.RotateVector(PlanetSim::DirectionToUnreal(Total * Scale));
+}
+
+FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses)
+{
+	using namespace VesselPrivate;
+	const FAtmosphereState Air = Director->GetAtmosphereState(this);
+	const FTransform& Transform = Hull->GetComponentTransform();
+	const FVector Centre = Air.BodyCentreWorld;
+	const double Radius = Air.BodyRadius;
+	const FVector Omega = Hull->GetPhysicsAngularVelocityInRadians();
+	const FVector ComWorld = Hull->GetCenterOfMass();
+	// Ground-relative velocity of a point of the hull, m/s.
+	auto PointVelocity = [&](const FVector& Point) {
+		return Air.AirVelocityWorld + FVector::CrossProduct(Omega, Point - ComWorld) / PlanetSim::UnrealUnitsPerMeter;
+	};
+
+	// Quick reject: nothing within 100 m of the surface.
+	const double ComAltitude = (ComWorld - Centre).Size() / PlanetSim::UnrealUnitsPerMeter - Radius;
+	const double Reach = (Model->MaxZ() - Model->MinZ()) + 100.0;
+	if (ComAltitude > Reach)
+	{
+		TouchingParts.Reset();
+		Conditions.bSplashed = Conditions.bLanded = false;
+		return FVector::ZeroVector;
+	}
+
+	// Ground contact stiffness for the whole vessel, kept stable for this step.
+	const double Mass = FMath::Max(MassProps.mass, 1.0);
+	const double Omega0 = FMath::Min(2.0 * UE_DOUBLE_PI * 4.0, 0.5 / FMath::Max(Dt, 1e-3));
+	const double TotalStiffness = Mass * Omega0 * Omega0;
+	const double TotalDamping = 2.0 * 0.8 * FMath::Sqrt(TotalStiffness * Mass);
+
+	struct FContact
+	{
+		int32 Part;
+		FVector Point;
+		double Depth;
+	};
+	TArray<FContact> Contacts;
+	TArray<int32> PointsBelow;
+	PointsBelow.SetNumZeroed(Model->PartCount());
+	for (int32 Part = 0; Part < Model->PartCount() && Part < PartContactPoints.Num(); ++Part)
+	{
+		for (const FVector& Local : PartContactPoints[Part])
+		{
+			const FVector Point = Transform.TransformPosition(Local);
+			const double Depth = Radius - (Point - Centre).Size() / PlanetSim::UnrealUnitsPerMeter;
+			if (Depth > 0.0)
+			{
+				Contacts.Add({Part, Point, Depth});
+				++PointsBelow[Part];
+			}
+		}
+	}
+
+	FVector TotalForce = FVector::ZeroVector;  // N
+	TSet<int32> TouchingNow;
+	TMap<int32, double> ImpactSpeed;  // part id -> fastest point speed into the surface
+	for (const FContact& Contact : Contacts)
+	{
+		const int32 Id = Model->GetCraft().parts[Contact.Part].id;
+		TouchingNow.Add(Id);
+		const FVector Up = (Contact.Point - Centre).GetSafeNormal();
+		const FVector Velocity = PointVelocity(Contact.Point);
+		const double Into = -FVector::DotProduct(Velocity, Up);
+		double& Fastest = ImpactSpeed.FindOrAdd(Id);
+		Fastest = FMath::Max(Fastest, Into);
+		if (Air.bOcean)
+		{
+			continue;  // water forces are per part, below
+		}
+		const vessel::PartDefinition& Definition = Model->Definition(Contact.Part);
+		const int32 Below = FMath::Max(PointsBelow[Contact.Part], 1);
+		double Stiffness = TotalStiffness / FMath::Max(Contacts.Num(), 3);
+		double Damping = TotalDamping / FMath::Max(Contacts.Num(), 3);
+		if (Definition.leg)
+		{
+			Stiffness = FMath::Min(Stiffness, Definition.leg->stiffness / Below);
+			Damping = FMath::Min(Damping, Definition.leg->damping / Below);
+		}
+		const double Normal = FMath::Max(0.0, Stiffness * Contact.Depth + Damping * Into);
+		const FVector Tangential = Velocity + Up * Into;
+		FVector Friction = FVector::ZeroVector;
+		if (Tangential.SizeSquared() > 1e-8)
+		{
+			const double MaxFriction = Mass / FMath::Max(Contacts.Num(), 1) * Tangential.Size() / FMath::Max(Dt, 1e-3);
+			Friction = -Tangential.GetSafeNormal() * FMath::Min(GroundFriction * Normal, MaxFriction);
+		}
+		const FVector Force = Up * Normal + Friction;
+		Hull->AddForceAtLocation(Force * PlanetSim::UnrealUnitsPerMeter, Contact.Point);
+		TotalForce += Force;
+	}
+
+	if (Air.bOcean)
+	{
+		// Buoyancy and water drag on each wet part, by the share of its hull under water.
+		const double Gravity = Air.SurfaceGravity;
+		for (int32 Part = 0; Part < Model->PartCount() && Part < PartContactPoints.Num(); ++Part)
+		{
+			if (PointsBelow[Part] == 0)
+			{
+				continue;
+			}
+			const double Submerged = static_cast<double>(PointsBelow[Part]) / PartContactPoints[Part].Num();
+			const vessel::CraftPart& CraftPart = Model->GetCraft().parts[Part];
+			const vessel::PartDefinition& Definition = Model->Definition(Part);
+			const FVector PartCentre = Transform.TransformPosition(PlanetSim::ToUnreal(CraftPart.position + CraftPart.rotation.Rotate(vessel::ProfileCentroid(Definition.profile))));
+			const FVector Up = (PartCentre - Centre).GetSafeNormal();
+			const double Buoyancy = WaterDensity * Gravity * vessel::ProfileVolume(Definition.profile) * Submerged;
+			const FVector Velocity = PointVelocity(PartCentre);
+			const double Speed = Velocity.Size();
+			double DragArea = 0.0;
+			if (Speed > 1e-3 && Part < static_cast<int32>(DragCubes.size()))
+			{
+				const astro::Vec3d Local = CraftPart.rotation.Conjugate().Rotate(PlanetSim::DirectionToAstro(Transform.InverseTransformVectorNoScale(Velocity / Speed)));
+				DragArea = vessel::DragArea(DragCubes[Part], Local);
+			}
+			const double DragLimit = Mass * Speed / FMath::Max(Dt, 1e-3) * 0.5;
+			const double Drag = FMath::Min(0.5 * WaterDensity * Speed * Speed * DragArea * Submerged + 4.0 * Mass * Speed * Submerged, DragLimit);
+			const FVector Force = Up * Buoyancy - (Speed > 1e-3 ? Velocity / Speed * Drag : FVector::ZeroVector);
+			Hull->AddForceAtLocation(Force * PlanetSim::UnrealUnitsPerMeter, PartCentre);
+			TotalForce += Force;
+		}
+	}
+
+	// A part that has just touched down breaks if it came in faster than it can take.
+	for (const TPair<int32, double>& Impact : ImpactSpeed)
+	{
+		if (TouchingParts.Contains(Impact.Key))
+		{
+			continue;
+		}
+		const int32 Index = FindPartIndex(Impact.Key);
+		if (Index != INDEX_NONE && Impact.Value > Model->Definition(Index).crashTolerance)
+		{
+			OutDestroyed.AddUnique(Impact.Key);
+			OutCauses.Add(FString::Printf(TEXT("broke on impact at %.0f m/s"), Impact.Value));
+		}
+	}
+	TouchingParts = MoveTemp(TouchingNow);
+	Conditions.bSplashed = Air.bOcean && TouchingParts.Num() > 0;
+	Conditions.bLanded = !Air.bOcean && TouchingParts.Num() > 0;
+	return TotalForce;
+}
+
+void AVessel::UpdateCanopies(const FVector& AirVelocityWorld)
+{
+	const double AirSpeed = AirVelocityWorld.Size();
+	const FTransform& Transform = Hull->GetComponentTransform();
+	TSet<int32> Seen;
+	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		if (!Definition.parachute || Part.chuteCut || Part.chuteDeploy <= 0.0)
+		{
+			continue;
+		}
+		Seen.Add(Part.id);
+		TObjectPtr<UProceduralMeshComponent>& Canopy = Canopies.FindOrAdd(Part.id);
+		if (!Canopy)
+		{
+			Canopy = NewObject<UProceduralMeshComponent>(this);
+			Canopy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Canopy->SetupAttachment(Hull);
+			Canopy->SetUsingAbsoluteLocation(true);
+			Canopy->SetUsingAbsoluteRotation(true);
+			Canopy->SetUsingAbsoluteScale(true);
+			Canopy->RegisterComponent();
+			VesselPrivate::BuildCanopyMesh(Canopy);
+			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+			{
+				UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
+				Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.95f, 0.45f, 0.12f));
+				Canopy->SetMaterial(0, Material);
+			}
+		}
+		// The canopy trails the motion, its lines a little shorter than its diameter.
+		const bool bFlying = AirSpeed > 1.0 && !Conditions.bSplashed && !Conditions.bLanded;
+		Canopy->SetVisibility(bFlying);
+		if (!bFlying)
+		{
+			continue;
+		}
+		const FVector Back = -AirVelocityWorld / AirSpeed;
+		const double Size = 0.5 * Definition.parachute->diameter * Part.chuteDeploy;  // m
+		const FVector Top = Transform.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate({0.0, 0.0, Definition.MaxZ()})));
+		const FVector Location = Top + Back * (0.8 * Definition.parachute->diameter * PlanetSim::UnrealUnitsPerMeter);
+		Canopy->SetWorldLocationAndRotation(Location, FRotationMatrix::MakeFromZ(Back).Rotator());
+		Canopy->SetWorldScale3D(FVector(Size));
+	}
+	for (auto It = Canopies.CreateIterator(); It; ++It)
+	{
+		if (!Seen.Contains(It.Key()))
+		{
+			if (It.Value())
+			{
+				It.Value()->DestroyComponent();
+			}
+			It.RemoveCurrent();
+		}
+	}
+}
+
+void AVessel::UpdateHeatGlow()
+{
+	// Parts brighten towards orange and white as their skin heats past 800 K.
+	for (int32 Index = 0; Index < Model->PartCount() && Index < Materials.Num(); ++Index)
+	{
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		const double Skin = Model->GetCraft().parts[Index].skinTemperature;
+		const float Heat = static_cast<float>(FMath::Clamp((Skin - 800.0) / 1400.0, 0.0, 1.0));
+		const FLinearColor Base(Definition.color[0], Definition.color[1], Definition.color[2]);
+		const FLinearColor Hot = FMath::Lerp(FLinearColor(1.0f, 0.35f, 0.05f), FLinearColor(1.0f, 0.9f, 0.7f), FMath::Clamp(Heat * 1.5f - 0.5f, 0.0f, 1.0f));
+		if (Materials[Index])
+		{
+			Materials[Index]->SetVectorParameterValue(TEXT("Color"), FMath::Lerp(Base, Hot * 2.0f, Heat));
+		}
+	}
+}
+
+void AVessel::UpdateControl(double Dt, astro::Vec3d& OutGimbalCommand, FVector& OutWheelTorqueWorld)
+{
+	using namespace VesselPrivate;
+	const FQuat Rotation = Hull->GetComponentQuat();
+	const FVector Omega = Hull->GetPhysicsAngularVelocityInRadians();
+	FVector Command = RotationInput;
+
+	if (!Command.IsNearlyZero())
+	{
+		bHoldValid = false;
+	}
+	else if (bSas)
+	{
+		FVector DesiredOmega = FVector::ZeroVector;
+		if (bHasPointTarget)
+		{
+			const FVector Nose = Rotation.GetUpVector();
+			const FVector Axis = FVector::CrossProduct(Nose, PointTarget);
+			const double SinAngle = Axis.Size();
+			const double Angle = FMath::Atan2(SinAngle, FVector::DotProduct(Nose, PointTarget));
+			if (SinAngle > 1e-6)
+			{
+				DesiredOmega = Axis / SinAngle * FMath::Min(Angle * SasPointGain, SasMaxRate);
+			}
+			else if (Angle > 1.0)
+			{
+				DesiredOmega = Rotation.GetRightVector() * SasMaxRate;  // pointing exactly backwards
+			}
+			// Roll isn't constrained; the rate damping below stops any roll.
+		}
+		else
+		{
+			if (!bHoldValid)
+			{
+				HoldAttitude = Rotation;
+				bHoldValid = true;
+			}
+			FQuat Error = HoldAttitude * Rotation.Inverse();
+			Error.Normalize();
+			if (Error.W < 0.0)
+			{
+				Error = FQuat(-Error.X, -Error.Y, -Error.Z, -Error.W);
+			}
+			FVector Axis;
+			double Angle = 0.0;
+			Error.ToAxisAndAngle(Axis, Angle);
+			if (Angle > 1e-6)
+			{
+				DesiredOmega = Axis * FMath::Min(Angle * SasPointGain, SasMaxRate);
+			}
+		}
+
+		// Angular acceleration wanted, then torque, then normalised command.
+		const double RateTime = FMath::Max(SasRateSteps * Dt, SasMinRateTime);
+		const FVector AlphaLocal = Rotation.UnrotateVector((DesiredOmega - Omega) / RateTime);
+		const astro::Mat3d& I = MassProps.inertia;
+		const FVector TorqueNeeded(AlphaLocal.X * I.m[0][0], AlphaLocal.Y * I.m[1][1], AlphaLocal.Z * I.m[2][2]);  // N m
+		const double Wheels = FMath::Max(Model->ReactionTorque(), 1.0);
+		const double Lever = FMath::Max(MassProps.centerOfMass.z - Model->MinZ(), 1.0);
+		const double Gimbal = LastThrust * FMath::Sin(FMath::DegreesToRadians(5.0)) * Lever;
+		const FVector Capacity(Wheels + Gimbal, Wheels + Gimbal, Wheels);
+		Command = FVector(FMath::Clamp(TorqueNeeded.X / Capacity.X, -1.0, 1.0), FMath::Clamp(TorqueNeeded.Y / Capacity.Y, -1.0, 1.0),
+			FMath::Clamp(TorqueNeeded.Z / Capacity.Z, -1.0, 1.0));
+	}
+
+	OutWheelTorqueWorld = Rotation.RotateVector(Command * (Model->ReactionTorque() * KgM2ToUnreal));
+	OutGimbalCommand = PlanetSim::AngularVelocityToAstro(FVector(Command.X, Command.Y, 0.0));
+}
+
+void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
+{
+	using namespace VesselPrivate;
+	auto Down = [PC](const FKey& Key) { return PC->IsInputKeyDown(Key) ? 1.0f : 0.0f; };
+	auto Pressed = [PC](const FKey& Key) { return PC->WasInputKeyJustPressed(Key); };
+
+	const float ThrottleChange = Down(EKeys::LeftShift) - Down(EKeys::LeftControl);
+	if (ThrottleChange != 0.0f)
+	{
+		Throttle = FMath::Clamp(Throttle + ThrottleChange * ThrottleRate * RealDeltaSeconds, 0.0f, 1.0f);
+		StopAutopilot();
+	}
+	if (Pressed(EKeys::Z))
+	{
+		Throttle = 1.0f;
+		StopAutopilot();
+	}
+	if (Pressed(EKeys::X))
+	{
+		Throttle = 0.0f;
+		StopAutopilot();
+	}
+
+	RotationInput = FVector(Down(EKeys::A) - Down(EKeys::D), Down(EKeys::W) - Down(EKeys::S), Down(EKeys::Q) - Down(EKeys::E));
+	if (!RotationInput.IsNearlyZero())
+	{
+		StopAutopilot();
+	}
+	if (Pressed(EKeys::T))
+	{
+		SetSasEnabled(!bSas);
+	}
+	if (Pressed(EKeys::SpaceBar))
+	{
+		ActivateNextStage();
+	}
+
+	if (Pressed(EKeys::Period))
+	{
+		Director->RequestWarpIndex(Director->GetWarpIndex() + 1);
+	}
+	if (Pressed(EKeys::Comma))
+	{
+		Director->RequestWarpIndex(Director->GetWarpIndex() - 1);
+	}
+	if (Pressed(EKeys::Slash))
+	{
+		Director->RequestWarpIndex(0);
+	}
+	if (Pressed(EKeys::LeftBracket))
+	{
+		Director->SwitchToAdjacentVessel(-1);
+		return;
+	}
+	if (Pressed(EKeys::RightBracket))
+	{
+		Director->SwitchToAdjacentVessel(1);
+		return;
+	}
+	if (Pressed(EKeys::R))
+	{
+		Director->RelaunchCraft();
+		return;
+	}
+	if (Pressed(EKeys::H))
+	{
+		APlanetSimGameMode::TravelToHangar(this, Director->LaunchCraftName);
+		return;
+	}
+	if (Pressed(EKeys::M))
+	{
+		Director->ToggleMap();
+	}
+	if (Pressed(EKeys::F5))
+	{
+		Director->SaveGame(TEXT("quicksave"));
+	}
+	if (Pressed(EKeys::F9))
+	{
+		Director->LoadGame(TEXT("quicksave"));
+		return;
+	}
+	if (Pressed(EKeys::F8))
+	{
+		if (Autopilot && !Autopilot->IsComplete())
+		{
+			StopAutopilot();
+		}
+		else
+		{
+			StartAscentAutopilot(200e3);
+		}
+	}
+	if (Pressed(EKeys::F6))
+	{
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselInOrbit(400e3);
+	}
+	if (Pressed(EKeys::F7))
+	{
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselOnLunarTransfer();
+	}
+
+	// The map view has its own camera controls.
+	if (Director->IsMapActive())
+	{
+		return;
+	}
+	if (PC->IsInputKeyDown(EKeys::RightMouseButton))
+	{
+		float MouseX = 0.0f, MouseY = 0.0f;
+		PC->GetInputMouseDelta(MouseX, MouseY);
+		Camera->AddYawPitch(MouseX * 3.0f, -MouseY * 3.0f);
+	}
+	if (Pressed(EKeys::MouseScrollUp))
+	{
+		Camera->Zoom(0.85f);
+	}
+	if (Pressed(EKeys::MouseScrollDown))
+	{
+		Camera->Zoom(1.0f / 0.85f);
+	}
+}
+
+void AVessel::StartAscentAutopilot(double TargetAltitudeMeters)
+{
+	Autopilot = MakeUnique<FAscentAutopilot>(TargetAltitudeMeters);
+	bManeuverAutopilot = false;
+	bSas = true;
+}
+
+void AVessel::StartManeuverAutopilot()
+{
+	Autopilot = MakeUnique<FManeuverAutopilot>();
+	bManeuverAutopilot = true;
+	bSas = true;
+}
+
+const FManeuverAutopilot* AVessel::GetManeuverAutopilot() const
+{
+	return bManeuverAutopilot ? static_cast<const FManeuverAutopilot*>(Autopilot.Get()) : nullptr;
+}
+
+void AVessel::StopAutopilot()
+{
+	if (Autopilot)
+	{
+		if (!Autopilot->IsComplete())
+		{
+			Throttle = 0.0f;
+		}
+		Autopilot.Reset();
+		bManeuverAutopilot = false;
+		bHasPointTarget = false;
+		bHoldValid = false;
+	}
+}
+
+void AVessel::PsOrbit(float AltitudeKm)
+{
+	if (Director)
+	{
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselInOrbit(AltitudeKm * 1000.0);
+	}
+}
+
+void AVessel::PsMoon()
+{
+	if (Director)
+	{
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselOnLunarTransfer();
+	}
+}
+
+void AVessel::PsRelaunch()
+{
+	if (Director)
+	{
+		Director->RelaunchCraft();
+	}
+}
+
+void AVessel::PsWarp(int32 Index)
+{
+	if (Director)
+	{
+		Director->RequestWarpIndex(Index);
+	}
+}
+
+void AVessel::PsAscent(float TargetAltitudeKm)
+{
+	StartAscentAutopilot(TargetAltitudeKm * 1000.0);
+}
+
+void AVessel::PsSave(const FString& Name)
+{
+	if (Director)
+	{
+		Director->SaveGame(Name.IsEmpty() ? FString(TEXT("quicksave")) : Name);
+	}
+}
+
+void AVessel::PsLoad(const FString& Name)
+{
+	if (Director)
+	{
+		Director->LoadGame(Name.IsEmpty() ? FString(TEXT("quicksave")) : Name);
+	}
+}
+
+void AVessel::PsMoonTransfer(float PeriapsisKm)
+{
+	if (Director)
+	{
+		Director->PlanTransferToBody(astro::BodyId::Moon, (PeriapsisKm > 0.0f ? PeriapsisKm : 100.0f) * 1000.0);
+	}
+}
+
+void AVessel::PsExecuteNode()
+{
+	StartManeuverAutopilot();
+}
+
+void AVessel::PsMap()
+{
+	if (Director)
+	{
+		Director->ToggleMap();
+	}
+}
+
+void AVessel::PsWarpToNode()
+{
+	if (Director)
+	{
+		Director->WarpToNextNode();
+	}
+}
+
+void AVessel::PsReentry(float Speed, float FlightPathDeg)
+{
+	if (Director)
+	{
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselOnReentry(Speed > 0.0f ? Speed : 7800.0, FlightPathDeg != 0.0f ? FlightPathDeg : -1.2, 120e3);
+	}
+}
+
+void AVessel::PsStage()
+{
+	ActivateNextStage();
+}
+
+void AVessel::PsCraft(const FString& Name)
+{
+	if (Director && !Name.IsEmpty())
+	{
+		Director->LaunchCraftName = Name;
+		Director->RelaunchCraft();
+	}
+}

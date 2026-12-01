@@ -19,7 +19,10 @@ public class PlanetSimTests : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"UnrealEd",
+			"ProceduralMeshComponent",
 			"AstroCore",
+			"VesselCore",
 			"PlanetSim",
 		});
 	}

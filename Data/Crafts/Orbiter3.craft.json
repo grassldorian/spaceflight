@@ -1,0 +1,15 @@
+{
+	"_comment": "Orbiter 2 with a recoverable capsule: parachute and heat shield. Stage 0 lights the booster, 1 drops it and lights the upper stage, 2 drops the upper stage from the capsule, 3 arms the parachute.",
+	"name": "Orbiter 3",
+	"parts": [
+		{ "part": "pod_c1" },
+		{ "part": "parachute_p35", "parent": 0, "parentNode": "top", "node": "bottom", "stage": 3 },
+		{ "part": "heatshield_h37", "parent": 0, "parentNode": "bottom", "node": "top" },
+		{ "part": "decoupler_sd37", "parent": 2, "parentNode": "bottom", "node": "top", "stage": 2 },
+		{ "part": "tank_kt37_10", "parent": 3, "parentNode": "bottom", "node": "top" },
+		{ "part": "engine_kv980", "parent": 4, "parentNode": "bottom", "node": "top", "stage": 1 },
+		{ "part": "decoupler_sd37", "parent": 5, "parentNode": "bottom", "node": "top", "stage": 1 },
+		{ "part": "tank_kt37_36", "parent": 6, "parentNode": "bottom", "node": "top" },
+		{ "part": "engine_kl9", "parent": 7, "parentNode": "bottom", "node": "top", "stage": 0 }
+	]
+}

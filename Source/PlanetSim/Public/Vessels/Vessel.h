@@ -1,0 +1,271 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+
+#include "Astro/Orbit.h"
+#include "Astro/SolarSystem.h"
+#include "Astro/Trajectory.h"
+#include "Flight/VesselAutopilot.h"
+#include "Vessel/Aerothermal.h"
+#include "Vessel/VesselModel.h"
+
+#include "Vessel.generated.h"
+
+class AUniverseDirector;
+class FManeuverAutopilot;
+class UMaterialInstanceDynamic;
+class UOrbitCameraComponent;
+class UProceduralMeshComponent;
+
+// What SAS points the nose at. Prograde/retrograde follow the navball's speed
+// mode (surface or orbital velocity).
+enum class ESasMode : uint8
+{
+	Stability,  // hold the current attitude
+	Prograde,
+	Retrograde,
+	Normal,
+	AntiNormal,
+	RadialOut,
+	RadialIn,
+	Maneuver,   // along the next maneuver node's burn
+	Target,
+	AntiTarget,
+	Count
+};
+
+PLANETSIM_API const TCHAR* SasModeName(ESasMode Mode);
+
+// A vessel: one rigid body built from a craft's parts (welded into a single
+// procedural hull with one convex collision hull per part). VesselCore's model
+// supplies mass properties, fuel flow, engines, staging, drag, parachutes and
+// heating; this actor applies the resulting forces to Chaos. Decoupling, parts
+// burning up or breaking on impact spawn new AVessel actors for the pieces.
+// Surface contact is analytic against the body's sphere: Earth's surface is
+// ocean (buoyancy and water drag; the launch pad has real collision), airless
+// bodies are hard ground (spring-damper contact with friction, softer for legs).
+//
+// Controls when possessed: W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle,
+// Z full, X cut, Space stage, T SAS, comma/period/slash warp, [ ] switch vessel,
+// M map, R relaunch, H hangar, F5 quicksave, F9 quickload, F8 ascent autopilot,
+// F6 400 km orbit, F7 lunar transfer, right mouse drag + wheel camera.
+UCLASS()
+class PLANETSIM_API AVessel : public APawn
+{
+	GENERATED_BODY()
+
+public:
+	AVessel();
+
+	// Builds the hull, collision and mass from a craft. Craft space maps to the
+	// actor's component space (craft origin = actor origin, +z = actor up).
+	void InitializeFromCraft(const vessel::PartCatalog& Catalog, vessel::Craft Craft);
+	void SetDirector(AUniverseDirector* InDirector);
+
+	UProceduralMeshComponent* GetHull() const { return Hull; }
+	UOrbitCameraComponent* GetCamera() const { return Camera; }
+	const vessel::VesselModel& GetModel() const { return *Model; }
+	const vessel::MassProperties& GetMassProperties() const { return MassProps; }
+	FString GetVesselName() const;
+	bool HasCommand() const;
+	FVector GetCenterOfMassWorld() const;
+
+	// --- Controls
+	float GetThrottle() const { return Throttle; }
+	void SetThrottle(float Value) { Throttle = FMath::Clamp(Value, 0.0f, 1.0f); }
+	// Rotation command about the vessel's local axes (-1..1): X yaw, Y pitch, Z roll.
+	void SetRotationInput(const FVector& LocalInput) { RotationInput = LocalInput; }
+	bool IsSasEnabled() const { return bSas; }
+	void SetSasEnabled(bool bEnabled) { bSas = bEnabled; bHoldValid = false; }
+	ESasMode GetSasMode() const { return SasMode; }
+	// Also switches SAS on. Directional modes fall back to Stability when their
+	// direction doesn't exist (no node, no target).
+	void SetSasMode(ESasMode Mode);
+	// SAS points the nose (+Z) along a world direction until cleared.
+	void SetPointingTarget(const FVector& WorldDirection);
+	void ClearPointingTarget() { bHasPointTarget = false; bHoldValid = false; }
+	FVector GetNoseDirection() const;
+	bool IsThrusting() const;
+
+	// --- Staging
+	void ActivateNextStage();
+	int32 GetNextStage() const { return Model ? Model->NextStage() : -1; }
+	// True when every lit engine has run dry (or none is lit yet).
+	bool AreEnginesStarved() const;
+	// Remaining stages (vacuum delta-v), refreshed twice a second.
+	const TArray<vessel::StageInfo>& GetStageInfo() const { return StageInfo; }
+	double GetCurrentThrust() const { return LastThrust; }
+
+	// Seconds to deliver DeltaV with the remaining stages (vacuum figures);
+	// infinite if the vessel doesn't have that much.
+	double EstimateBurnTime(double DeltaV) const;
+	double GetTotalDeltaV() const;
+	// Velocity change the engines gave during the last physics step: world (Unreal)
+	// direction, length in m/s.
+	FVector GetLastBurnDeltaV() const { return LastBurnDeltaV; }
+
+	// --- Maneuver nodes, kept in time order
+	const TArray<astro::ManeuverNode>& GetManeuverNodes() const { return ManeuverNodes; }
+	// Each returns the node's index after sorting.
+	int32 AddManeuverNode(const astro::ManeuverNode& Node);
+	int32 SetManeuverNode(int32 Index, const astro::ManeuverNode& Node);
+	void RemoveManeuverNode(int32 Index);
+	void ClearManeuverNodes();
+	// Changes whenever the nodes change (for caching predictions).
+	uint32 GetNodeRevision() const { return NodeRevision; }
+
+	// --- Flight conditions (last physics step)
+	struct FFlightConditions
+	{
+		double DynamicPressure = 0.0;     // Pa
+		double MaxDynamicPressure = 0.0;  // Pa since this vessel appeared
+		double Mach = 0.0;
+		double GForce = 0.0;              // non-gravitational acceleration / g0
+		double PeakGForce = 0.0;
+		double PeakHeatFlux = 0.0;        // W/m^2
+		double HottestFraction = 0.0;     // hottest part temperature / its limit
+		int32 HottestPart = INDEX_NONE;   // part index
+		bool bSplashed = false;           // floating in water
+		bool bLanded = false;             // resting on solid ground
+		double AblatorUsed = 0.0;         // kg since this vessel appeared
+	};
+	const FFlightConditions& GetConditions() const { return Conditions; }
+	// Removes parts (by part id) as destroyed, spawning whatever comes away as new
+	// vessels. Reports to the director when nothing is left.
+	void DestroyParts(const TArray<int32>& PartIds, const FString& Cause);
+
+	// --- Autopilot
+	void StartAscentAutopilot(double TargetAltitudeMeters);
+	// Flies the first maneuver node.
+	void StartManeuverAutopilot();
+	void StopAutopilot();
+	const IVesselAutopilot* GetAutopilot() const { return Autopilot.Get(); }
+	const FManeuverAutopilot* GetManeuverAutopilot() const;
+
+	// --- On-rails state (managed by AUniverseDirector)
+	struct FRailsState
+	{
+		bool bPacked = false;
+		astro::BodyId Body = astro::BodyId::Earth;
+		astro::Orbit Orbit;
+		astro::Quatd AttitudeBci;  // vessel axes in body-centred inertial axes
+	};
+	FRailsState Rails;
+	// Pushes the current mass properties to the physics body.
+	void ApplyMassProperties();
+	// Turns physics back on after rails or packing.
+	void ResumePhysics();
+	// Debug: the Chaos particle's state as the game thread sees it.
+	FString DescribePhysicsBody() const;
+
+	virtual void Tick(float DeltaSeconds) override;
+
+	// Console commands (~ console).
+	UFUNCTION(Exec)
+	void PsOrbit(float AltitudeKm);
+
+	UFUNCTION(Exec)
+	void PsMoon();
+
+	UFUNCTION(Exec)
+	void PsRelaunch();
+
+	UFUNCTION(Exec)
+	void PsWarp(int32 Index);
+
+	UFUNCTION(Exec)
+	void PsAscent(float TargetAltitudeKm);
+
+	UFUNCTION(Exec)
+	void PsSave(const FString& Name);
+
+	UFUNCTION(Exec)
+	void PsLoad(const FString& Name);
+
+	// Plans a transfer to the Moon arriving at the given periapsis altitude.
+	UFUNCTION(Exec)
+	void PsMoonTransfer(float PeriapsisKm);
+
+	UFUNCTION(Exec)
+	void PsExecuteNode();
+
+	UFUNCTION(Exec)
+	void PsMap();
+
+	UFUNCTION(Exec)
+	void PsWarpToNode();
+
+	// Puts the active vessel on a reentry path: entry interface 120 km, speed (m/s)
+	// and flight-path angle (degrees, negative = descending), heat shield first.
+	UFUNCTION(Exec)
+	void PsReentry(float Speed, float FlightPathDeg);
+
+	// Relaunches with another craft (Data/Crafts/<Name>.craft.json).
+	UFUNCTION(Exec)
+	void PsCraft(const FString& Name);
+
+	// Fires the next stage (same as Space).
+	UFUNCTION(Exec)
+	void PsStage();
+
+private:
+	void RebuildHull();
+	void HandleInput(class APlayerController* Controller, float RealDeltaSeconds);
+	// Drag, parachutes, heating; returns the non-gravitational force applied (N, world).
+	FVector UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
+	// Water and ground contact; returns the force applied (N, world).
+	FVector UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
+	void UpdateCanopies(const FVector& AirVelocityWorld);
+	void UpdateHeatGlow();
+	// Spawns pieces split off this vessel with its motion (and an optional push apart).
+	void SpawnPieces(TArray<vessel::Craft> Pieces, const FVector& Velocity, const FVector& AngularVelocity, const FVector& CentreBefore,
+		const FTransform& Transform, double Impulse);
+	void UpdateControl(double Dt, astro::Vec3d& OutGimbalCommand, FVector& OutWheelTorqueWorld);
+	int32 FindPartIndex(int32 PartId) const;
+
+	UPROPERTY(VisibleAnywhere, Category = "Vessel")
+	TObjectPtr<UProceduralMeshComponent> Hull;
+
+	UPROPERTY(VisibleAnywhere, Category = "Vessel")
+	TObjectPtr<UOrbitCameraComponent> Camera;
+
+	UPROPERTY()
+	TObjectPtr<AUniverseDirector> Director;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
+
+	TUniquePtr<vessel::VesselModel> Model;
+	vessel::MassProperties MassProps;
+	TArray<vessel::StageInfo> StageInfo;
+	float StageInfoTimer = 0.0f;
+
+	float Throttle = 0.0f;
+	FVector RotationInput = FVector::ZeroVector;
+	bool bSas = true;
+	ESasMode SasMode = ESasMode::Stability;
+	bool bHasPointTarget = false;
+	FVector PointTarget = FVector::UpVector;
+	bool bHoldValid = false;
+	FQuat HoldAttitude = FQuat::Identity;
+	double LastThrust = 0.0;
+	FVector LastBurnDeltaV = FVector::ZeroVector;
+
+	TArray<astro::ManeuverNode> ManeuverNodes;
+	uint32 NodeRevision = 0;
+
+	TUniquePtr<IVesselAutopilot> Autopilot;
+	bool bManeuverAutopilot = false;
+
+	// Aerodynamics and contact.
+	std::vector<vessel::DragCube> DragCubes;
+	bool bDragDirty = true;
+	TArray<TArray<FVector>> PartContactPoints;  // per part, component space (cm)
+	TSet<int32> TouchingParts;                  // part ids touching water or ground last step
+	FFlightConditions Conditions;
+	float GlowTimer = 0.0f;
+
+	UPROPERTY()
+	TMap<int32, TObjectPtr<UProceduralMeshComponent>> Canopies;  // by parachute part id
+};

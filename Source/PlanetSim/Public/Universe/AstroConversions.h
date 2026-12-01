@@ -3,20 +3,24 @@
 // AstroCore: right-handed axes, metres, double precision.
 // Unreal:    left-handed axes (X forward, Y right, Z up), centimetres.
 //
-// The mapping flips Y and scales by 100. That keeps the physical picture
-// the same: an orbit that is counter-clockwise seen from +Z in AstroCore is
-// still counter-clockwise seen from above in the editor.
+// The mapping flips Y and scales positions by 100. That keeps the physical
+// picture the same: an orbit that is counter-clockwise seen from +Z in AstroCore
+// is still counter-clockwise seen from above in the editor.
 //
 // Rules:
 //  - Do all orbital maths (cross products, orbit normals, angular momentum) in
 //    AstroCore space. Because of the mirror, a cross product taken in Unreal
 //    space points the opposite way.
-//  - Subtract the floating origin in AstroCore doubles first, then convert the
-//    small relative vector. Never convert heliocentric positions directly.
+//  - Express things relative to the reference frame first (frame-local, in
+//    AstroCore doubles), then convert the small vector. Never convert
+//    heliocentric positions directly.
+//  - Angular velocities and rotation axes are pseudovectors: under the mirror
+//    they map as (-x, y, -z), unlike positions and directions.
 #pragma once
 
 #include "CoreMinimal.h"
 
+#include "Astro/SolarSystem.h"
 #include "Astro/Vec3d.h"
 
 namespace PlanetSim
@@ -24,6 +28,7 @@ namespace PlanetSim
 	// Unreal units per metre.
 	inline constexpr double UnrealUnitsPerMeter = 100.0;
 
+	// Positions, velocities and accelerations (metres -> centimetres).
 	inline FVector ToUnreal(const astro::Vec3d& Meters)
 	{
 		return FVector(Meters.x, -Meters.y, Meters.z) * UnrealUnitsPerMeter;
@@ -35,9 +40,30 @@ namespace PlanetSim
 		return astro::Vec3d(Meters.X, -Meters.Y, Meters.Z);
 	}
 
-	// Directions and velocities use the same axis flip and scale as positions.
 	inline FVector ToUnrealVelocity(const astro::Vec3d& MetersPerSecond) { return ToUnreal(MetersPerSecond); }
 	inline astro::Vec3d ToAstroVelocity(const FVector& UnrealUnitsPerSecond) { return ToAstro(UnrealUnitsPerSecond); }
+
+	// Unit directions (no scaling).
+	inline FVector DirectionToUnreal(const astro::Vec3d& Direction)
+	{
+		return FVector(Direction.x, -Direction.y, Direction.z);
+	}
+
+	inline astro::Vec3d DirectionToAstro(const FVector& Direction)
+	{
+		return astro::Vec3d(Direction.X, -Direction.Y, Direction.Z);
+	}
+
+	// Angular velocity in rad/s (pseudovector, no scaling).
+	inline FVector AngularVelocityToUnreal(const astro::Vec3d& Omega)
+	{
+		return FVector(-Omega.x, Omega.y, -Omega.z);
+	}
+
+	inline astro::Vec3d AngularVelocityToAstro(const FVector& Omega)
+	{
+		return astro::Vec3d(-Omega.X, Omega.Y, -Omega.Z);
+	}
 
 	// Mirroring Y turns a rotation about axis n into a rotation about (-nx, ny, -nz).
 	inline FQuat ToUnreal(const astro::Quatd& Q)
@@ -49,4 +75,14 @@ namespace PlanetSim
 	{
 		return astro::Quatd(Q.W, -Q.X, Q.Y, -Q.Z);
 	}
+
+	inline FQuat RotationToUnreal(const astro::Mat3d& Rotation)
+	{
+		return ToUnreal(astro::Quatd::FromMatrix(Rotation));
+	}
+}
+
+namespace PlanetSim
+{
+	inline FString BodyName(astro::BodyId Body) { return UTF8_TO_TCHAR(astro::GetBody(Body).name); }
 }

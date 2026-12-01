@@ -28,4 +28,8 @@ ASTROCORE_API AtmosphereSample SampleMars(double altitude);
 // and for bodies without an atmosphere.
 ASTROCORE_API AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude);
 
+// Sutton-Graves stagnation heating constant k of a body's atmosphere gas, for
+// q = k * sqrt(rho / nose radius) * v^3 in SI units (W/m^2). 0 without an atmosphere.
+ASTROCORE_API double SuttonGravesConstant(const BodyInfo& body);
+
 }  // namespace astro

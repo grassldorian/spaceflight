@@ -13,7 +13,16 @@ public class PlanetSim : ModuleRules
 			"Engine",
 			"InputCore",
 			"EnhancedInput",
+			"ProceduralMeshComponent",
+			"PhysicsCore",
+			"RenderCore",
+			"RHI",
+			"Chaos",
+			"Json",
+			"Slate",
+			"SlateCore",
 			"AstroCore",
+			"VesselCore",
 		});
 	}
 }

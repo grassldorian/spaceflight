@@ -4,6 +4,7 @@
 #include "Astro/AstroApi.h"
 
 #include "Astro/Orbit.h"
+#include "Astro/SolarSystem.h"
 
 #include <optional>
 
@@ -28,5 +29,12 @@ struct SoiSearchSettings {
 // Returns startTime if the vessel is already inside.
 ASTROCORE_API std::optional<double> FindSoiEntryTime(const Orbit& vessel, const Orbit& body, double soiRadius, double startTime,
                                        double endTime, const SoiSearchSettings& settings = {});
+
+// Same, against a Solar System body's own ephemeris (BodyStateRelativeToParent)
+// instead of a fixed conic, so the body's real motion (the Moon's turning orbit)
+// is kept over long searches. The vessel orbits the body's parent. Returns empty
+// at once when the vessel's radius range never comes near the body's orbit.
+ASTROCORE_API std::optional<double> FindBodySoiEntryTime(const Orbit& vessel, BodyId body, double startTime, double endTime,
+                                                         const SoiSearchSettings& settings = {});
 
 }  // namespace astro

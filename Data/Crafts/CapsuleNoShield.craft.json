@@ -1,0 +1,8 @@
+{
+	"_comment": "The reentry capsule without its heat shield, to show what the shield is for.",
+	"name": "Capsule (no shield)",
+	"parts": [
+		{ "part": "pod_c1" },
+		{ "part": "parachute_p35", "parent": 0, "parentNode": "top", "node": "bottom", "stage": 0 }
+	]
+}

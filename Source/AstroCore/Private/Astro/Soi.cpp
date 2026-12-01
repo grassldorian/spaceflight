@@ -27,10 +27,16 @@ std::optional<double> FindSoiExitTime(const Orbit& orbit, double soiRadius, doub
     return orbit.NextTimeAtTrueAnomaly(exitAnomaly, afterTime);
 }
 
-std::optional<double> FindSoiEntryTime(const Orbit& vessel, const Orbit& body, double soiRadius, double startTime,
-                                       double endTime, const SoiSearchSettings& settings) {
+namespace {
+
+// Steps forward from startTime until the vessel is inside the SOI, then bisects
+// the crossing. bodyState(t) gives the body's state relative to the vessel's
+// central body.
+template <typename BodyStateFn>
+std::optional<double> FindEntry(const Orbit& vessel, BodyStateFn bodyState, double soiRadius, double startTime, double endTime,
+                                double maxStep, const SoiSearchSettings& settings) {
     auto gap = [&](double t) {
-        return Distance(vessel.PositionAt(t), body.PositionAt(t)) - soiRadius;
+        return Distance(vessel.PositionAt(t), bodyState(t).position) - soiRadius;
     };
 
     double t = startTime;
@@ -38,21 +44,11 @@ std::optional<double> FindSoiEntryTime(const Orbit& vessel, const Orbit& body, d
     if (g <= 0.0) {
         return startTime;
     }
-
-    // Never step more than 1/100 of either orbit (or 1/50 of the window), so the
-    // search can't skip over a whole close approach.
-    double maxStep = (endTime - startTime) / 50.0;
-    if (vessel.IsElliptic()) {
-        maxStep = std::min(maxStep, vessel.Period() / 100.0);
-    }
-    if (body.IsElliptic()) {
-        maxStep = std::min(maxStep, body.Period() / 100.0);
-    }
     maxStep = std::max(maxStep, settings.minStep);
 
     for (int iteration = 0; iteration < settings.maxIterations && t < endTime; ++iteration) {
         const StateVector vs = vessel.StateAt(t);
-        const StateVector bs = body.StateAt(t);
+        const StateVector bs = bodyState(t);
         const double relativeSpeed = std::max((vs.velocity - bs.velocity).Length(), 1e-6);
         // Step at most the time needed to close half the remaining gap at the current
         // relative speed, so the distance can't jump past the SOI boundary.
@@ -78,6 +74,45 @@ std::optional<double> FindSoiEntryTime(const Orbit& vessel, const Orbit& body, d
         g = nextGap;
     }
     return std::nullopt;
+}
+
+// Never step more than 1/100 of either orbit (or 1/50 of the window), so the
+// search can't skip over a whole close approach.
+double MaxSearchStep(const Orbit& vessel, double bodyPeriod, double startTime, double endTime) {
+    double maxStep = (endTime - startTime) / 50.0;
+    if (vessel.IsElliptic()) {
+        maxStep = std::min(maxStep, vessel.Period() / 100.0);
+    }
+    if (std::isfinite(bodyPeriod)) {
+        maxStep = std::min(maxStep, bodyPeriod / 100.0);
+    }
+    return maxStep;
+}
+
+}  // namespace
+
+std::optional<double> FindSoiEntryTime(const Orbit& vessel, const Orbit& body, double soiRadius, double startTime,
+                                       double endTime, const SoiSearchSettings& settings) {
+    const double maxStep = MaxSearchStep(vessel, body.IsElliptic() ? body.Period() : std::numeric_limits<double>::infinity(), startTime, endTime);
+    return FindEntry(vessel, [&](double t) { return body.StateAt(t); }, soiRadius, startTime, endTime, maxStep, settings);
+}
+
+std::optional<double> FindBodySoiEntryTime(const Orbit& vessel, BodyId body, double startTime, double endTime,
+                                           const SoiSearchSettings& settings) {
+    if (endTime <= startTime || body == BodyId::Sun) {
+        return std::nullopt;
+    }
+    const double soi = BodySoiRadius(body);
+    const Orbit bodyOrbit = BodyOrbit(body, startTime);
+    // The body's orbit drifts slowly; a 10% margin covers that.
+    const double nearest = bodyOrbit.PeriapsisRadius() * 0.9 - soi;
+    const double farthest = bodyOrbit.ApoapsisRadius() * 1.1 + soi;
+    if (vessel.PeriapsisRadius() > farthest || (vessel.IsElliptic() && vessel.ApoapsisRadius() < nearest)) {
+        return std::nullopt;
+    }
+    const double maxStep = MaxSearchStep(vessel, bodyOrbit.Period(), startTime, endTime);
+    return FindEntry(vessel, [body](double t) { return BodyStateRelativeToParent(body, t); }, soi, startTime, endTime, maxStep,
+                     settings);
 }
 
 }  // namespace astro
