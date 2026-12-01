@@ -1,5 +1,6 @@
 #include "Universe/UniverseDirector.h"
 
+#include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -18,9 +19,13 @@
 #include "Astro/Trajectory.h"
 #include "Flight/ManeuverAutopilot.h"
 #include "Flight/MapView.h"
+#include "FX/FxManager.h"
 #include "Planets/CelestialBodyActor.h"
 #include "Planets/LaunchPadActor.h"
+#include "Planets/SkyActor.h"
+#include "Planets/TerrainSubsystem.h"
 #include "PlanetSim.h"
+#include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseSubsystem.h"
 #include "Vessels/Vessel.h"
@@ -42,9 +47,11 @@ namespace UniverseDirectorPrivate
 	constexpr double PackDistance = 2500.0;    // m
 	constexpr double UnpackDistance = 2200.0;  // m
 
-	// Bodies farther than this are hidden until scaled-space rendering (Phase 7);
-	// it keeps every actor well inside Unreal's large-world bounds.
-	constexpr double MaxRenderDistance = 1.0e9;  // m
+	// Bodies farther than this are drawn in scaled space: shrunk and moved in to
+	// half the render distance so they keep their apparent size, which keeps every actor
+	// well inside Unreal's large-world bounds.
+	constexpr double MaxRenderDistance = 1.0e9;       // m (the default; AUniverseDirector::RenderDistance)
+	constexpr double ScaledSpaceFraction = 0.5;       // of the render distance
 
 	// Must match MaxPhysicsDeltaTime in DefaultEngine.ini: physics never simulates
 	// more than this per frame, so universal time must not advance more either.
@@ -64,12 +71,6 @@ namespace UniverseDirectorPrivate
 		return Info.atmosphereHeight > 0.0 ? 0.7 * Info.atmosphereHeight : 0.01 * Info.meanRadius;
 	}
 
-	// On-rails warp is only allowed above this altitude (top of the atmosphere).
-	double RailsMinAltitude(astro::BodyId Body)
-	{
-		const astro::BodyInfo& Info = astro::GetBody(Body);
-		return Info.atmosphereHeight > 0.0 ? Info.atmosphereHeight : 10000.0;
-	}
 
 	std::vector<astro::BodyId> ChildrenOf(astro::BodyId Body)
 	{
@@ -156,24 +157,48 @@ void AUniverseDirector::InitializeAtLaunchSite(double LatitudeDeg, double Longit
 	LaunchSiteBodyFixed = astro::LatLonAltToBodyFixed(Latitude, Longitude, 0.0, Earth.meanRadius);
 	LaunchSiteAxes = astro::EastNorthUp(Latitude, Longitude);
 	Frame = astro::ReferenceFrame::MakeRotating(astro::BodyId::Earth, LaunchSiteBodyFixed, LaunchSiteAxes, GetUniversalTime());
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
 
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	Params.Owner = this;
 
+	const UTerrainSubsystem* Terrains = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTerrainSubsystem>() : nullptr;
 	ACelestialBodyActor* EarthActor = GetWorld()->SpawnActor<ACelestialBodyActor>(Params);
-	EarthActor->Setup(astro::BodyId::Earth, 256, LaunchSiteBodyFixed, FLinearColor(0.04f, 0.10f, 0.28f));
+	EarthActor->Setup(astro::BodyId::Earth, Terrains ? Terrains->GetTerrain(astro::BodyId::Earth) : nullptr, FLinearColor(0.04f, 0.10f, 0.28f));
 	Bodies.Add(EarthActor);
 
 	ACelestialBodyActor* MoonActor = GetWorld()->SpawnActor<ACelestialBodyActor>(Params);
-	MoonActor->Setup(astro::BodyId::Moon, 96, astro::Vec3d(1.0, 0.0, 0.0), FLinearColor(0.30f, 0.30f, 0.29f));
+	MoonActor->Setup(astro::BodyId::Moon, Terrains ? Terrains->GetTerrain(astro::BodyId::Moon) : nullptr, FLinearColor(0.30f, 0.30f, 0.29f));
 	Bodies.Add(MoonActor);
+
+	// The other planets: colour maps where we have them, flat colours otherwise.
+	const TPair<astro::BodyId, FLinearColor> Planets[] = {
+		{astro::BodyId::Mercury, FLinearColor(0.42f, 0.40f, 0.38f)}, {astro::BodyId::Venus, FLinearColor(0.85f, 0.78f, 0.6f)},
+		{astro::BodyId::Mars, FLinearColor(0.65f, 0.38f, 0.22f)}, {astro::BodyId::Jupiter, FLinearColor(0.78f, 0.68f, 0.55f)},
+		{astro::BodyId::Saturn, FLinearColor(0.82f, 0.74f, 0.56f)}, {astro::BodyId::Uranus, FLinearColor(0.62f, 0.84f, 0.88f)},
+		{astro::BodyId::Neptune, FLinearColor(0.32f, 0.46f, 0.92f)}};
+	for (const TPair<astro::BodyId, FLinearColor>& Planet : Planets)
+	{
+		ACelestialBodyActor* Actor = GetWorld()->SpawnActor<ACelestialBodyActor>(Params);
+		Actor->Setup(Planet.Key, Terrains ? Terrains->GetTerrain(Planet.Key) : nullptr, Planet.Value);
+		Bodies.Add(Actor);
+	}
+
+	Sky = GetWorld()->SpawnActor<ASkyActor>(Params);
+	Sky->Setup();
 
 	LaunchPad = GetWorld()->SpawnActor<ALaunchPadActor>(Params);
 	LaunchPad->Setup(astro::BodyId::Earth, Latitude, Longitude);
 
 	MapView = GetWorld()->SpawnActor<AMapView>(Params);
 	MapView->SetDirector(this);
+
+	Fx = GetWorld()->SpawnActor<AFxManager>(Params);
+	Fx->SetDirector(this);
 
 	UpdateScene();
 }
@@ -281,6 +306,10 @@ void AUniverseDirector::RelaunchCraft()
 		DestroyVessel(Vessel);
 	}
 	Frame = astro::ReferenceFrame::MakeRotating(astro::BodyId::Earth, LaunchSiteBodyFixed, LaunchSiteAxes, GetUniversalTime());
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
 	SpawnVesselOnPad(LaunchCraftName);
 	UpdateScene();
 }
@@ -334,6 +363,10 @@ void AUniverseDirector::SwitchToVessel(AVessel* Destination)
 			NewFrame = NewFrame.Switched(astro::FrameMode::Rotating, astro::FrameState(), Ut);
 		}
 		Frame = NewFrame;
+		if (Fx)
+		{
+			Fx->ClearAll();
+		}
 		UnpackVessel(Destination);
 	}
 	SetActive(Destination);
@@ -533,6 +566,12 @@ void AUniverseDirector::PostPhysicsTick(float DeltaSeconds)
 	CheckForCrash();
 	UpdateScene();
 	TrajectoryAge += GetWorld()->DeltaRealTimeSeconds;
+	if (Fx && ActiveVesselActor && !bOnRails && GetActiveVessel()->IsSimulatingPhysics())
+	{
+		const FAtmosphereState Air = GetAtmosphereState(ActiveVesselActor);
+		Fx->SetEnvironment(GetActiveVessel()->GetPhysicsLinearVelocity() - Air.AirVelocityWorld * PlanetSim::UnrealUnitsPerMeter,
+			(ActiveVesselActor->GetCenterOfMassWorld() - Air.BodyCentreWorld).GetSafeNormal());
+	}
 }
 
 void AUniverseDirector::ManageFrame()
@@ -630,6 +669,10 @@ void AUniverseDirector::ApplyFrame(const astro::ReferenceFrame& NewFrame)
 			Body->SetPhysicsAngularVelocityInRadians(PlanetSim::AngularVelocityToUnreal(NewAngular));
 		}
 	}
+	if (Fx)
+	{
+		Fx->ApplyFrameChange(Frame, NewFrame, Ut);
+	}
 	Frame = NewFrame;
 }
 
@@ -704,6 +747,10 @@ bool AUniverseDirector::RequestWarpIndex(int32 Index)
 
 void AUniverseDirector::EnterRails()
 {
+	if (Fx)
+	{
+		Fx->ClearAll();  // particles don't follow a warp
+	}
 	UPrimitiveComponent* Vessel = GetActiveVessel();
 	if (!Vessel)
 	{
@@ -792,7 +839,12 @@ void AUniverseDirector::AdvanceOnRails(double Seconds)
 		{
 			const double CosNu = (Orbit.SemiLatusRectum() / LowRadius - 1.0) / Orbit.eccentricity;
 			const double Inbound = -std::acos(FMath::Clamp(CosNu, -1.0, 1.0));
-			const std::optional<double> Low = Orbit.NextTimeAtTrueAnomaly(Inbound, T0);
+			std::optional<double> Low = Orbit.NextTimeAtTrueAnomaly(Inbound, T0);
+			if (!Low)
+			{
+				// Never warp past a low periapsis, whatever the crossing time says.
+				Low = astro::NextPeriapsisTime(Orbit, T0);
+			}
 			if (Low && *Low < EventTime)
 			{
 				EventTime = *Low;
@@ -809,6 +861,15 @@ void AUniverseDirector::AdvanceOnRails(double Seconds)
 		Universe->AdvanceTime(EventTime - T0);
 		Remaining -= EventTime - T0;
 		const double Now = Universe->GetUniversalTime();
+		// Safety net: already below the warp floor (an event was missed) - stop here.
+		if (Event != EEvent::LeaveSoi && Event != EEvent::EnterSoi && Frame.OriginOrbit().StateAt(Now).position.Length() < LowRadius - 2000.0)
+		{
+			RequestWarpIndex(0);
+			StatusMessage = FString::Printf(TEXT("Time warp stopped: approaching %s."), *PlanetSim::BodyName(Body));
+			UE_LOG(LogPlanetSim, Warning, TEXT("Rails warp went below %.0f km over %s; stopped"), (LowRadius - astro::GetBody(Body).meanRadius) / 1000.0,
+				*PlanetSim::BodyName(Body));
+			return;
+		}
 
 		switch (Event)
 		{
@@ -866,6 +927,10 @@ void AUniverseDirector::PlaceActiveVesselInOrbit(double AltitudeMeters)
 	const astro::StateVector Orbit{Up * Radius, East * astro::CircularSpeed(Radius, Info.mu)};
 
 	Frame = astro::ReferenceFrame::MakeFreeFall(Body, Orbit, Frame.Axes(Ut), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
 	InvalidateTrajectory();
 	if (!Vessel->IsSimulatingPhysics() && ActiveVesselActor)
 	{
@@ -923,6 +988,10 @@ void AUniverseDirector::PlaceActiveVesselOnLunarTransfer()
 		VelocityDirection * astro::VisVivaSpeed(PerigeeRadius, SemiMajorAxis, Mu)};
 
 	Frame = astro::ReferenceFrame::MakeFreeFall(astro::BodyId::Earth, Transfer, Frame.Axes(Ut), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
 	InvalidateTrajectory();
 	if (!Vessel->IsSimulatingPhysics() && ActiveVesselActor)
 	{
@@ -958,6 +1027,10 @@ void AUniverseDirector::PlaceActiveVesselOnReentry(double Speed, double FlightPa
 	const double Gamma = FMath::DegreesToRadians(FlightPathDeg);
 	const astro::Vec3d Velocity = (East * FMath::Cos(Gamma) + Up * FMath::Sin(Gamma)) * Speed;
 	Frame = astro::ReferenceFrame::MakeFreeFall(Body, {Up * (Info.meanRadius + Altitude), Velocity}, Frame.Axes(Ut), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
 	InvalidateTrajectory();
 
 	// Blunt end (the heat shield) into the flow: nose along the air-relative retrograde.
@@ -1019,7 +1092,198 @@ FAtmosphereState AUniverseDirector::GetAtmosphereState(const AVessel* Vessel) co
 	Air.BodyRadius = Info.meanRadius;
 	Air.SurfaceGravity = Info.mu / (Info.meanRadius * Info.meanRadius);
 	Air.bOcean = Body == astro::BodyId::Earth;
+	Air.Terrain = GetTerrain(Body);
+	Air.LocalToBodyFixed = astro::BodyFixedToEcliptic(Body, Ut).Transposed() * Frame.Axes(Ut);
+	Air.SurfaceAltitude = Air.Altitude;
+	if (Air.Terrain)
+	{
+		const astro::Vec3d BodyFixed = astro::BodyFixedToEcliptic(Body, Ut).Transposed() * State.position;
+		Air.SurfaceAltitude = Air.Altitude - Air.Terrain->SurfaceHeight(BodyFixed.Normalized(), Air.Terrain->Settings().finestFeature);
+	}
 	return Air;
+}
+
+const terrain::TerrainModel* AUniverseDirector::GetTerrain(astro::BodyId Body) const
+{
+	const UTerrainSubsystem* Terrains = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTerrainSubsystem>() : nullptr;
+	return Terrains ? Terrains->GetTerrain(Body).get() : nullptr;
+}
+
+ACelestialBodyActor* AUniverseDirector::GetBodyActor(astro::BodyId Body) const
+{
+	for (ACelestialBodyActor* Actor : Bodies)
+	{
+		if (Actor && Actor->GetBody() == Body)
+		{
+			return Actor;
+		}
+	}
+	return nullptr;
+}
+
+FVector AUniverseDirector::GetCameraLocation() const
+{
+	if (const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+	{
+		if (PC->PlayerCameraManager)
+		{
+			const FVector Location = PC->PlayerCameraManager->GetCameraLocation();
+			if (!Location.IsNearlyZero())
+			{
+				return Location;
+			}
+		}
+	}
+	const UPrimitiveComponent* Vessel = GetActiveVessel();
+	return Vessel ? Vessel->GetComponentLocation() : FVector::ZeroVector;
+}
+
+double AUniverseDirector::RailsMinAltitude(astro::BodyId Body) const
+{
+	const astro::BodyInfo& Info = astro::GetBody(Body);
+	if (Info.atmosphereHeight > 0.0)
+	{
+		return Info.atmosphereHeight;
+	}
+	const terrain::TerrainModel* Surface = GetTerrain(Body);
+	return FMath::Max(10000.0, Surface ? Surface->MaxSurfaceHeight() + 1000.0 : 0.0);
+}
+
+double AUniverseDirector::GetActiveVesselSurfaceAltitude() const
+{
+	const double Altitude = GetActiveVesselAltitude();
+	const terrain::TerrainModel* Surface = GetTerrain(Frame.Body());
+	if (!Surface)
+	{
+		return Altitude;
+	}
+	const astro::Vec3d BodyFixed = astro::BodyFixedToEcliptic(Frame.Body(), GetUniversalTime()).Transposed() * GetActiveVesselState().position;
+	return Altitude - Surface->SurfaceHeight(BodyFixed.Normalized(), Surface->Settings().finestFeature);
+}
+
+bool AUniverseDirector::PlaceActiveVesselInParkingOrbitFor(astro::BodyId TargetBody, double AltitudeMeters)
+{
+	UPrimitiveComponent* Hull = GetActiveVessel();
+	if (!Hull || !ActiveVesselActor)
+	{
+		return false;
+	}
+	const astro::BodyId Body = Frame.Body();
+	const astro::BodyInfo& Info = astro::GetBody(Body);
+	const double Ut = GetUniversalTime();
+	const double Radius = Info.meanRadius + AltitudeMeters;
+	const astro::TransferWindow Window = astro::FindTransferWindow(Body, TargetBody, Ut, 800.0 * 86400.0, Radius);
+	if (!Window.ok)
+	{
+		StatusMessage = TEXT("No transfer window to that body.");
+		return false;
+	}
+	RequestWarpIndex(0);
+	bCrashed = false;
+	StatusMessage.Reset();
+	PackAllExceptActive();
+	// Plane through the departure direction, prograde and as close to the ecliptic as it gets;
+	// the vessel starts a quarter turn before the asymptote.
+	const astro::Vec3d S = Window.departureExcess.Normalized();
+	const astro::Vec3d Normal = (astro::Vec3d(0.0, 0.0, 1.0) - S * S.z).Normalized();
+	const astro::Vec3d Radial = astro::Cross(S, Normal);
+	const astro::Vec3d Along = astro::Cross(Normal, Radial);
+	const astro::StateVector Orbit{Radial * Radius, Along * astro::CircularSpeed(Radius, Info.mu)};
+	Frame = astro::ReferenceFrame::MakeFreeFall(Body, Orbit, Frame.Axes(Ut), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
+	InvalidateTrajectory();
+	if (!Hull->IsSimulatingPhysics())
+	{
+		ActiveVesselActor->ResumePhysics();
+	}
+	PlaceBody(Hull, astro::FrameState(), Hull->GetComponentQuat());
+	Hull->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+	ActiveVesselActor->ApplyMassProperties();
+	UpdateScene();
+	StatusMessage = FString::Printf(TEXT("Parked for %s: window in %.1f days."), *PlanetSim::BodyName(TargetBody), (Window.departure - Ut) / 86400.0);
+	return true;
+}
+
+void AUniverseDirector::PlaceActiveVesselOnApproach(astro::BodyId Body, double ExcessSpeed, double PeriapsisAltitude, double Distance)
+{
+	UPrimitiveComponent* Hull = GetActiveVessel();
+	if (!Hull || !ActiveVesselActor)
+	{
+		return;
+	}
+	RequestWarpIndex(0);
+	bCrashed = false;
+	StatusMessage.Reset();
+	PackAllExceptActive();
+	const double Ut = GetUniversalTime();
+	const astro::BodyInfo& Info = astro::GetBody(Body);
+	const double Mu = Info.mu;
+	const double Rp = Info.meanRadius + PeriapsisAltitude;
+	const double E = 1.0 + Rp * ExcessSpeed * ExcessSpeed / Mu;
+	const double P = Rp * (1.0 + E);
+	const double Nu = -std::acos(FMath::Clamp((P / Distance - 1.0) / E, -1.0, 1.0));  // inbound
+	// Perifocal axes in the body's equator (prograde about its pole).
+	const astro::Mat3d Fixed = astro::BodyFixedToEcliptic(Body, Ut);
+	const astro::Vec3d X = Fixed * astro::Vec3d(1.0, 0.0, 0.0);
+	const astro::Vec3d Y = Fixed * astro::Vec3d(0.0, 1.0, 0.0);
+	const astro::Vec3d Position = (X * FMath::Cos(Nu) + Y * FMath::Sin(Nu)) * Distance;
+	const astro::Vec3d Velocity = (X * -FMath::Sin(Nu) + Y * (E + FMath::Cos(Nu))) * std::sqrt(Mu / P);
+	Frame = astro::ReferenceFrame::MakeFreeFall(Body, {Position, Velocity}, Frame.Axes(Ut), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
+	InvalidateTrajectory();
+	if (!Hull->IsSimulatingPhysics())
+	{
+		ActiveVesselActor->ResumePhysics();
+	}
+	// Blunt end first: nose along the retrograde.
+	PlaceBody(Hull, astro::FrameState(), FRotationMatrix::MakeFromZ(BciDirectionToWorld(-Velocity.Normalized())).ToQuat());
+	Hull->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+	ActiveVesselActor->ApplyMassProperties();
+	UpdateScene();
+}
+
+void AUniverseDirector::PlaceActiveVesselAboveSurface(astro::BodyId Body, double LatitudeDeg, double LongitudeDeg, double HeightAboveGround)
+{
+	UPrimitiveComponent* Hull = GetActiveVessel();
+	if (!Hull || !ActiveVesselActor)
+	{
+		return;
+	}
+	RequestWarpIndex(0);
+	bCrashed = false;
+	StatusMessage.Reset();
+	PackAllExceptActive();
+
+	const double Ut = GetUniversalTime();
+	const double Latitude = FMath::DegreesToRadians(LatitudeDeg);
+	const double Longitude = FMath::DegreesToRadians(LongitudeDeg);
+	const astro::BodyInfo& Info = astro::GetBody(Body);
+	const astro::Vec3d Direction = astro::LatLonAltToBodyFixed(Latitude, Longitude, 0.0, 1.0);
+	const terrain::TerrainModel* Surface = GetTerrain(Body);
+	const double Ground = Surface ? Surface->SurfaceHeight(Direction, Surface->Settings().finestFeature) : 0.0;
+	// The frame origin sits at the vessel's centre of mass, at rest on the rotating body.
+	Frame = astro::ReferenceFrame::MakeRotating(Body, Direction * (Info.meanRadius + Ground + HeightAboveGround),
+		astro::EastNorthUp(Latitude, Longitude), Ut);
+	if (Fx)
+	{
+		Fx->ClearAll();
+	}
+	InvalidateTrajectory();
+	if (!Hull->IsSimulatingPhysics())
+	{
+		ActiveVesselActor->ResumePhysics();
+	}
+	// Frame axes are east-north-up, so world up is the local vertical.
+	PlaceBody(Hull, astro::FrameState(), FQuat::Identity);
+	Hull->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+	ActiveVesselActor->ApplyMassProperties();
+	UpdateScene();
 }
 
 void AUniverseDirector::CheckForCrash()
@@ -1029,7 +1293,7 @@ void AUniverseDirector::CheckForCrash()
 	{
 		return;
 	}
-	if (GetActiveVesselAltitude() < UniverseDirectorPrivate::LostAltitude)
+	if (GetActiveVesselSurfaceAltitude() < UniverseDirectorPrivate::LostAltitude)
 	{
 		RequestWarpIndex(0);
 		bCrashed = true;
@@ -1130,6 +1394,8 @@ void AUniverseDirector::UpdateScene()
 	const astro::Vec3d Origin = Frame.Origin(Ut).position;
 	auto ToLocal = [&](const astro::Vec3d& Bci) { return AxesT * (Bci - Origin); };
 
+	const FVector Camera = GetCameraLocation();
+	TArray<astro::BodyId> Drawn;
 	for (ACelestialBodyActor* BodyActor : Bodies)
 	{
 		if (!BodyActor)
@@ -1137,13 +1403,22 @@ void AUniverseDirector::UpdateScene()
 			continue;
 		}
 		const astro::Vec3d Local = ToLocal(astro::BodyStateRelativeTo(BodyActor->GetBody(), Frame.Body(), Ut).position);
-		const bool bTooFar = Local.Length() > MaxRenderDistance;
-		BodyActor->SetActorHiddenInGame(bTooFar);
-		if (!bTooFar)
-		{
-			const astro::Mat3d Rotation = AxesT * astro::BodyFixedToEcliptic(BodyActor->GetBody(), Ut);
-			BodyActor->SetActorLocationAndRotation(PlanetSim::ToUnreal(Local), PlanetSim::RotationToUnreal(Rotation));
-		}
+		// Far bodies shrink towards the camera, keeping their apparent size from it
+		// (scaled space); measured from the camera so the map view sees them right too.
+		const astro::Vec3d CameraLocal = PlanetSim::ToAstro(Camera);
+		const double Distance = astro::Distance(Local, CameraLocal);
+		const double Scale = Distance > RenderDistance ? ScaledSpaceFraction * RenderDistance / Distance : 1.0;
+		const astro::Vec3d Placed = CameraLocal + (Local - CameraLocal) * Scale;
+		const astro::Mat3d Rotation = AxesT * astro::BodyFixedToEcliptic(BodyActor->GetBody(), Ut);
+		BodyActor->SetActorLocationAndRotation(PlanetSim::ToUnreal(Placed), PlanetSim::RotationToUnreal(Rotation));
+		BodyActor->SetActorScale3D(FVector(Scale));
+		BodyActor->UpdateTerrain(Camera);
+		Drawn.Add(BodyActor->GetBody());
+	}
+	if (Sky)
+	{
+		const astro::Vec3d Observer = astro::BodyStateRelativeTo(Frame.Body(), astro::BodyId::Sun, Ut).position + Origin;
+		Sky->UpdateSky(Camera, PlanetSim::RotationToUnreal(AxesT), Ut, Observer, Drawn);
 	}
 
 	if (LaunchPad)
@@ -1152,7 +1427,7 @@ void AUniverseDirector::UpdateScene()
 		const astro::Mat3d BodyRotation = astro::BodyFixedToEcliptic(PadBody, Ut);
 		const astro::Vec3d BodyCentre = astro::BodyStateRelativeTo(PadBody, Frame.Body(), Ut).position;
 		const astro::Vec3d Local = ToLocal(BodyCentre + BodyRotation * LaunchPad->GetBodyFixedPosition());
-		const bool bTooFar = Local.Length() > MaxRenderDistance;
+		const bool bTooFar = Local.Length() > RenderDistance;
 		LaunchPad->SetActorHiddenInGame(bTooFar);
 		LaunchPad->SetActorEnableCollision(!bTooFar);
 		if (!bTooFar)
@@ -1168,13 +1443,79 @@ void AUniverseDirector::UpdateScene()
 	const astro::Vec3d LightDirection = AxesT * (Origin - SunPosition).Normalized();
 	SunLight->SetWorldRotation(FRotationMatrix::MakeFromX(PlanetSim::DirectionToUnreal(LightDirection)).Rotator());
 
-	const astro::Vec3d EarthLocal = ToLocal(astro::BodyStateRelativeTo(astro::BodyId::Earth, Frame.Body(), Ut).position);
-	const bool bEarthVisible = EarthLocal.Length() < MaxRenderDistance;
-	Atmosphere->SetVisibility(bEarthVisible);
-	if (bEarthVisible)
+	// One sky atmosphere: on the nearest body that has one, unless that is in scaled
+	// space (it can't be scaled).
+	astro::BodyId Nearest = astro::BodyId::Earth;
+	double NearestDistance = 1e300;
+	for (const astro::BodyId Body : {astro::BodyId::Earth, astro::BodyId::Mars})
 	{
-		Atmosphere->SetWorldLocation(PlanetSim::ToUnreal(EarthLocal));
+		const double Distance = ToLocal(astro::BodyStateRelativeTo(Body, Frame.Body(), Ut).position).Length();
+		if (Distance < NearestDistance)
+		{
+			NearestDistance = Distance;
+			Nearest = Body;
+		}
 	}
+	if (Nearest != AtmosphereBody)
+	{
+		ConfigureAtmosphere(Nearest);
+	}
+	const astro::Vec3d AtmosphereLocal = ToLocal(astro::BodyStateRelativeTo(Nearest, Frame.Body(), Ut).position);
+	const bool bAtmosphereVisible = AtmosphereLocal.Length() < RenderDistance;
+	Atmosphere->SetVisibility(bAtmosphereVisible);
+	// The sky light captures the sky atmosphere; without one there is nothing to capture.
+	if (SkyLight->bRealTimeCapture != bAtmosphereVisible)
+	{
+		SkyLight->SetRealTimeCaptureEnabled(bAtmosphereVisible);
+	}
+	if (bAtmosphereVisible)
+	{
+		Atmosphere->SetWorldLocation(PlanetSim::ToUnreal(AtmosphereLocal));
+	}
+}
+
+void AUniverseDirector::ConfigureAtmosphere(astro::BodyId Body)
+{
+	AtmosphereBody = Body;
+	Atmosphere->SetBottomRadius(static_cast<float>(astro::GetBody(Body).meanRadius / 1000.0));
+	if (Body == astro::BodyId::Mars)
+	{
+		// Thin CO2 with suspended dust: weak blue Rayleigh scattering, strong Mie
+		// scattering by dust that absorbs blue (a butterscotch sky, bluish sunsets).
+		Atmosphere->SetAtmosphereHeight(80.0f);
+		Atmosphere->SetRayleighScatteringScale(0.0008f);
+		Atmosphere->SetRayleighExponentialDistribution(11.1f);
+		Atmosphere->SetMieScatteringScale(0.014f);
+		Atmosphere->SetMieScattering(FLinearColor(1.0f, 0.8f, 0.62f));
+		Atmosphere->SetMieAbsorptionScale(0.003f);
+		Atmosphere->SetMieAbsorption(FLinearColor(0.12f, 0.4f, 0.9f));
+		Atmosphere->SetMieAnisotropy(0.5f);
+		Atmosphere->SetMieExponentialDistribution(11.0f);
+		Atmosphere->SetOtherAbsorptionScale(0.0f);
+		Atmosphere->SetGroundAlbedo(FColor(110, 70, 45));
+	}
+	else
+	{
+		// Earth: the engine's defaults (US standard atmosphere, ozone).
+		Atmosphere->SetAtmosphereHeight(100.0f);
+		Atmosphere->SetRayleighScatteringScale(0.0331f);
+		Atmosphere->SetRayleighExponentialDistribution(8.0f);
+		Atmosphere->SetMieScatteringScale(0.003996f);
+		Atmosphere->SetMieScattering(FLinearColor::White);
+		Atmosphere->SetMieAbsorptionScale(0.000444f);
+		Atmosphere->SetMieAbsorption(FLinearColor::White);
+		Atmosphere->SetMieAnisotropy(0.8f);
+		Atmosphere->SetMieExponentialDistribution(1.2f);
+		Atmosphere->SetOtherAbsorptionScale(0.001881f);
+		Atmosphere->SetGroundAlbedo(FColor(170, 170, 170));
+	}
+}
+
+astro::TrajectorySettings AUniverseDirector::PredictionSettings()
+{
+	astro::TrajectorySettings Settings;
+	Settings.horizon = 500.0 * 86400.0;  // long enough to show an encounter with another planet
+	return Settings;
 }
 
 // --- Warp to a time ----------------------------------------------------------------
@@ -1222,7 +1563,7 @@ const std::vector<astro::TrajectoryPatch>& AUniverseDirector::GetActiveTrajector
 		const astro::StateVector State = Orbit.StateAt(Ut);
 		Nodes[0] = {Ut, astro::InertialToNode(State, Burn->GetRemaining())};
 	}
-	Trajectory = astro::PredictTrajectory(Body, Orbit, Ut, Nodes);
+	Trajectory = astro::PredictTrajectory(Body, Orbit, Ut, Nodes, PredictionSettings());
 	TrajectoryAge = 0.0;
 	TrajectoryVessel = Vessel;
 	TrajectoryNodeRevision = Vessel->GetNodeRevision();
@@ -1272,7 +1613,7 @@ bool AUniverseDirector::GetNodeBurnVector(const AVessel* Vessel, int32 NodeIndex
 		const astro::BodyId Body = GetVesselBody(Vessel);
 		const double Ut = GetUniversalTime();
 		const astro::Orbit Orbit = astro::Orbit::FromStateVector(GetVesselState(Vessel), astro::GetBody(Body).mu, Ut);
-		if (!StateBeforeNode(astro::PredictTrajectory(Body, Orbit, Ut, Nodes), NodeIndex, State))
+		if (!StateBeforeNode(astro::PredictTrajectory(Body, Orbit, Ut, Nodes, PredictionSettings()), NodeIndex, State))
 		{
 			return false;
 		}
@@ -1373,7 +1714,10 @@ bool AUniverseDirector::PlanTransferToBody(astro::BodyId TargetBody, double Peri
 		return false;
 	}
 	const double Now = FMath::Max(Patch->startTime, GetUniversalTime());
-	const astro::TransferPlan Plan = astro::PlanTransfer(Patch->body, Patch->orbit, Now, TargetBody, PeriapsisAltitude);
+	// A moon of this body, or another planet (around the same parent).
+	const bool bPlanet = astro::GetBody(TargetBody).parent == astro::GetBody(Patch->body).parent && TargetBody != Patch->body;
+	const astro::TransferPlan Plan = bPlanet ? astro::PlanInterplanetaryTransfer(Patch->body, Patch->orbit, Now, TargetBody, PeriapsisAltitude)
+											 : astro::PlanTransfer(Patch->body, Patch->orbit, Now, TargetBody, PeriapsisAltitude);
 	StatusMessage = UTF8_TO_TCHAR(Plan.message.c_str());
 	if (!Plan.ok)
 	{
@@ -1405,7 +1749,9 @@ bool AUniverseDirector::PlanCourseCorrection(double PeriapsisAltitude, double De
 		TargetBody = Encounter->body;
 	}
 	const double NodeUt = FMath::Max(Patch->startTime, GetUniversalTime()) + DelaySeconds;
-	const astro::TransferPlan Plan = astro::PlanCorrection(Patch->body, Patch->orbit, NodeUt, TargetBody, PeriapsisAltitude);
+	// Already inside the target's SOI: set the periapsis on this orbit directly.
+	const astro::TransferPlan Plan = Patch->body == TargetBody ? astro::PlanPeriapsisChange(Patch->body, Patch->orbit, NodeUt, PeriapsisAltitude)
+															   : astro::PlanCorrection(Patch->body, Patch->orbit, NodeUt, TargetBody, PeriapsisAltitude);
 	StatusMessage = UTF8_TO_TCHAR(Plan.message.c_str());
 	if (Plan.node.deltaV.Length() <= 0.0 || (!Plan.ok && Plan.encounter.patchIndex < 0))
 	{

@@ -30,6 +30,10 @@ public:
 
 	int32 GetSelectedNode() const { return SelectedNode; }
 
+	// Shows or hides the flight UI (same as F1).
+	UFUNCTION(Exec)
+	void PsHud(int32 bShow) { bShowUi = bShow != 0; }
+
 private:
 	// --- Immediate-mode widgets
 	bool Button(const FVector2D& Position, const FVector2D& Size, const FString& Label, bool bActive = false, bool bEnabled = true);

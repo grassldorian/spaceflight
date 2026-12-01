@@ -14,6 +14,7 @@
 
 class AUniverseDirector;
 class FManeuverAutopilot;
+class UVesselFxComponent;
 class UMaterialInstanceDynamic;
 class UOrbitCameraComponent;
 class UProceduralMeshComponent;
@@ -64,6 +65,8 @@ public:
 	void SetDirector(AUniverseDirector* InDirector);
 
 	UProceduralMeshComponent* GetHull() const { return Hull; }
+	AUniverseDirector* GetDirector() const { return Director; }
+	UVesselFxComponent* GetFx() const { return Fx; }
 	UOrbitCameraComponent* GetCamera() const { return Camera; }
 	const vessel::VesselModel& GetModel() const { return *Model; }
 	const vessel::MassProperties& GetMassProperties() const { return MassProps; }
@@ -90,6 +93,8 @@ public:
 
 	// --- Staging
 	void ActivateNextStage();
+	// Cuts every open (or opening) parachute, e.g. before a powered landing.
+	void CutParachutes();
 	int32 GetNextStage() const { return Model ? Model->NextStage() : -1; }
 	// True when every lit engine has run dry (or none is lit yet).
 	bool AreEnginesStarved() const;
@@ -209,6 +214,39 @@ public:
 	UFUNCTION(Exec)
 	void PsStage();
 
+	// Sets the throttle, 0..1.
+	UFUNCTION(Exec)
+	void PsThrottle(float Value);
+
+	// Places the flight camera: distance (m), pitch and yaw (degrees).
+	UFUNCTION(Exec)
+	void PsCamera(float Distance, float Pitch, float Yaw);
+
+	// Cuts the parachutes.
+	UFUNCTION(Exec)
+	void PsCutChute();
+
+	// Puts the vessel in a 300 km parking orbit lined up with the next transfer window to a planet ("Mars").
+	UFUNCTION(Exec)
+	void PsParking(const FString& BodyName);
+
+	// Hovers the vessel at rest above the Moon: latitude, longitude (degrees) and height above the ground (m).
+	UFUNCTION(Exec)
+	void PsLand(float LatitudeDeg, float LongitudeDeg, float HeightMeters);
+
+	// Hovers the vessel above a body where it is afternoon, the Sun SunElevationDeg above the horizon.
+	UFUNCTION(Exec)
+	void PsLandSunlit(const FString& BodyName, float SunElevationDeg, float HeightMeters);
+
+	// Hovers the vessel at rest above any body: "PsLandOn Mars 18.4 77.5 500".
+	UFUNCTION(Exec)
+	void PsLandOn(const FString& BodyName, float LatitudeDeg, float LongitudeDeg, float HeightMeters);
+
+	// Turns the flight camera to look past the vessel towards a body: "PsLook Mars" or
+	// "PsLook Mars 14" to put the body 14 degrees to the side of the vessel.
+	UFUNCTION(Exec)
+	void PsLook(const FString& BodyName, float OffsetDeg);
+
 private:
 	void RebuildHull();
 	void HandleInput(class APlayerController* Controller, float RealDeltaSeconds);
@@ -229,6 +267,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Vessel")
 	TObjectPtr<UOrbitCameraComponent> Camera;
+
+	UPROPERTY(VisibleAnywhere, Category = "Vessel")
+	TObjectPtr<UVesselFxComponent> Fx;
 
 	UPROPERTY()
 	TObjectPtr<AUniverseDirector> Director;

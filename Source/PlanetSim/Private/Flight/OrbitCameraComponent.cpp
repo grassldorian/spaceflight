@@ -2,6 +2,7 @@
 
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
+#include "Vessels/Vessel.h"
 
 UOrbitCameraComponent::UOrbitCameraComponent()
 {
@@ -9,6 +10,7 @@ UOrbitCameraComponent::UOrbitCameraComponent()
 	PrimaryComponentTick.TickGroup = TG_PostPhysics;
 	SetUsingAbsoluteLocation(true);
 	SetUsingAbsoluteRotation(true);
+	PlanetSim::ClampExposure(PostProcessSettings);
 }
 
 void UOrbitCameraComponent::SetDirector(AUniverseDirector* InDirector)
@@ -40,7 +42,9 @@ void UOrbitCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	{
 		return;
 	}
-	const FVector TargetLocation = Target->GetComponentLocation();
+	// Centre on the vessel's centre of mass: a tall rocket's origin is its capsule at the top.
+	const AVessel* Vessel = Cast<AVessel>(GetOwner());
+	const FVector TargetLocation = Vessel ? Vessel->GetCenterOfMassWorld() : Target->GetComponentLocation();
 	const FVector Up = Director.IsValid() ? Director->GetLocalUp(TargetLocation) : FVector::UpVector;
 
 	// Horizontal reference: world X projected onto the local horizon (or world Y near the poles of that axis).
@@ -53,5 +57,14 @@ void UOrbitCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	const FVector Horizontal = Forward * FMath::Cos(Yaw) + Right * FMath::Sin(Yaw);
 	const FVector Offset = (Horizontal * FMath::Cos(Pitch) + Up * FMath::Sin(Pitch)) * (DistanceMeters * PlanetSim::UnrealUnitsPerMeter);
 	const FVector CameraLocation = TargetLocation + Offset;
-	SetWorldLocationAndRotation(CameraLocation, FRotationMatrix::MakeFromXZ(TargetLocation - CameraLocation, Up).Rotator());
+	FRotator Rotation = FRotationMatrix::MakeFromXZ(TargetLocation - CameraLocation, Up).Rotator();
+	if (ShakeAmount > 0.001f)
+	{
+		// Layered sines at unrelated frequencies read as random buffeting.
+		const double T = GetWorld()->GetRealTimeSeconds();
+		const double Degrees = 0.6 * ShakeAmount;
+		Rotation.Pitch += Degrees * (FMath::Sin(T * 23.1) + 0.6 * FMath::Sin(T * 47.3 + 1.7) + 0.3 * FMath::Sin(T * 91.7 + 0.4));
+		Rotation.Yaw += Degrees * (FMath::Sin(T * 19.7 + 2.9) + 0.6 * FMath::Sin(T * 53.9 + 0.8) + 0.3 * FMath::Sin(T * 83.3 + 2.2));
+	}
+	SetWorldLocationAndRotation(CameraLocation, Rotation);
 }

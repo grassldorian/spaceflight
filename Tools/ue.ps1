@@ -4,12 +4,13 @@
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 test          # build, then run automation tests
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 editor        # open the project in the editor
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 projectfiles  # generate the Visual Studio solution
+#   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 content       # build, then regenerate Content/ assets (Tools/Content/make_assets.py)
 #
 # The engine is found from $env:PLANETSIM_UE_ROOT, then the Epic Launcher's
 # install list, then common install folders on every drive.
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('build', 'test', 'editor', 'projectfiles')]
+    [ValidateSet('build', 'test', 'editor', 'projectfiles', 'content')]
     [string]$Command = 'build',
     [ValidateSet('Development', 'DebugGame')]
     [string]$Config = 'Development',
@@ -65,6 +66,19 @@ switch ($Command) {
         $buildBat = Join-Path $engine 'Engine\Build\BatchFiles\Build.bat'
         & $buildBat -ProjectFiles "-Project=$uproject" -Game -Progress
         exit $LASTEXITCODE
+    }
+    'content' {
+        Invoke-Build
+        $editorCmd = Join-Path $engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+        $script = Join-Path $root 'Tools\Content\make_assets.py'
+        $logFile = Join-Path $root 'Saved\Logs\MakeAssets.log'
+        $arguments = @("`"$uproject`"", '-run=pythonscript', "-script=`"$script`"", '-unattended', '-nopause', '-nosplash', '-NullRHI', '-NoSound', "-abslog=`"$logFile`"")
+        Write-Host 'Generating assets...'
+        $process = Start-Process -FilePath $editorCmd -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+        $log = Get-Content $logFile
+        $log | Select-String -Pattern 'PlanetSimAssets|Error' | ForEach-Object { Write-Host $_.Line }
+        if (-not ($log | Select-String -Pattern 'PlanetSimAssets: done')) { throw "Asset generation failed (editor exit code $($process.ExitCode))." }
+        exit 0
     }
     'editor' {
         Start-Process -FilePath (Join-Path $engine 'Engine\Binaries\Win64\UnrealEditor.exe') -ArgumentList "`"$uproject`""

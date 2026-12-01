@@ -1,0 +1,40 @@
+{
+  "resolution": 1537,
+  "heightScale": 1.0,
+  "heightOffset": 0.0,
+  "minHeight": -8153.1,
+  "maxHeight": 21161.1,
+  "source": "MGS MOLA MEGDR 16 px/deg (megt90n000eb), PDS Geosciences",
+  "probes": [
+    {
+      "name": "Olympus Mons",
+      "latitude": 18.65,
+      "longitude": -133.8,
+      "height": 20037.8
+    },
+    {
+      "name": "Hellas floor",
+      "latitude": -42.4,
+      "longitude": 70.5,
+      "height": -6050.0
+    },
+    {
+      "name": "Gale crater",
+      "latitude": -5.4,
+      "longitude": 137.8,
+      "height": -1104.2
+    },
+    {
+      "name": "Jezero crater",
+      "latitude": 18.38,
+      "longitude": 77.58,
+      "height": -2642.9
+    },
+    {
+      "name": "Utopia Planitia",
+      "latitude": 47.7,
+      "longitude": 134.0,
+      "height": -4549.0
+    }
+  ]
+}

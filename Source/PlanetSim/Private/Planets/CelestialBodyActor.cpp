@@ -1,125 +1,512 @@
 #include "Planets/CelestialBodyActor.h"
 
+#include "Engine/Texture.h"
+#include "HAL/PlatformProcess.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
+#include "Tasks/Task.h"
 
+#include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
 
-#include <cmath>
+#include <algorithm>
 
-namespace
+namespace CelestialBodyPrivate
 {
-	// Maps a point on the [-1, 1] cube onto the unit sphere with near-uniform cells.
-	astro::Vec3d Spherify(const astro::Vec3d& c)
+	constexpr int32 MaxJobs = 16;
+	constexpr int32 MaxUploadsPerFrame = 16;
+	constexpr int32 ChunkBudget = 2500;   // built chunks kept for reuse
+	constexpr int32 KeepLevels = 4;       // levels this coarse are never evicted (fallbacks)
+	constexpr int32 ShadowLevels = 6;     // the deepest levels cast shadows
+	constexpr int32 CloudQuads = 96;
+	constexpr double CloudAltitude = 6000.0;      // m
+	constexpr double CloudFadeLow = 12000.0;      // m: no clouds drawn below this camera altitude
+	constexpr double CloudFadeHigh = 40000.0;     // m: fully drawn above
+
+	terrain::ChunkKey Unpack(uint64 Packed)
 	{
-		const double x2 = c.x * c.x, y2 = c.y * c.y, z2 = c.z * c.z;
-		return {c.x * std::sqrt(1.0 - y2 / 2.0 - z2 / 2.0 + y2 * z2 / 3.0),
-			c.y * std::sqrt(1.0 - x2 / 2.0 - z2 / 2.0 + x2 * z2 / 3.0),
-			c.z * std::sqrt(1.0 - x2 / 2.0 - y2 / 2.0 + x2 * y2 / 3.0)};
+		return {static_cast<int>(Packed >> 61), static_cast<int>((Packed >> 52) & 0x1FF), static_cast<int>((Packed >> 26) & 0x3FFFFFF),
+			static_cast<int>(Packed & 0x3FFFFFF)};
+	}
+
+	// Indices in the engine's winding: front faces have (P1 - P2) x (P0 - P2) towards the viewer.
+	void AppendTriangles(const TArray<FVector>& Vertices, const std::vector<uint32_t>& Indices, const FVector& Outward, TArray<int32>& Out)
+	{
+		Out.Reset(static_cast<int32>(Indices.size()));
+		bool bFlip = false;
+		if (Indices.size() >= 3)
+		{
+			const FVector& P0 = Vertices[Indices[0]];
+			const FVector& P1 = Vertices[Indices[1]];
+			const FVector& P2 = Vertices[Indices[2]];
+			bFlip = FVector::DotProduct((P1 - P2) ^ (P0 - P2), Outward) < 0.0;
+		}
+		for (size_t Index = 0; Index + 2 < Indices.size(); Index += 3)
+		{
+			Out.Add(static_cast<int32>(Indices[Index]));
+			Out.Add(static_cast<int32>(Indices[Index + (bFlip ? 2 : 1)]));
+			Out.Add(static_cast<int32>(Indices[Index + (bFlip ? 1 : 2)]));
+		}
+	}
+
+	UTexture* LoadBodyTexture(astro::BodyId Body, const TCHAR* Kind, int32 Face)
+	{
+		const FString Name = FString::Printf(TEXT("T_%s_%s_F%d"), *PlanetSim::BodyName(Body), Kind, Face);
+		const FString Path = FString::Printf(TEXT("/Game/PlanetSim/Bodies/%s/%s.%s"), *PlanetSim::BodyName(Body), *Name, *Name);
+		return LoadObject<UTexture>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
 	}
 }
 
 ACelestialBodyActor::ACelestialBodyActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
-
-	Mesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Mesh"));
-	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Mesh->bUseAsyncCooking = true;
-	Mesh->SetMobility(EComponentMobility::Movable);
-	RootComponent = Mesh;
+	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	RootComponent = Root;
 }
 
-void ACelestialBodyActor::Setup(astro::BodyId InBody, int32 Resolution, const astro::Vec3d& FaceCentre, const FLinearColor& Color)
+void ACelestialBodyActor::Setup(astro::BodyId InBody, std::shared_ptr<const terrain::TerrainModel> InTerrain, const FLinearColor& FallbackColor)
 {
 	Body = InBody;
-	const double Radius = astro::GetBody(Body).meanRadius;
-	const int32 N = FMath::Max(2, Resolution & ~1);
-
-	// Local basis whose +z is FaceCentre, so that direction is a face-centre vertex.
-	const astro::Vec3d Up = FaceCentre.Normalized();
-	astro::Vec3d East = astro::Cross(astro::Vec3d(0.0, 0.0, 1.0), Up);
-	if (East.LengthSquared() < 1e-12)
+	Terrain = InTerrain;
+	if (!Terrain)
 	{
-		East = astro::Cross(astro::Vec3d(1.0, 0.0, 0.0), Up);
+		terrain::TerrainSettings Smooth;
+		Smooth.radius = astro::GetBody(Body).meanRadius;
+		Smooth.finestFeature = 50.0;
+		Terrain = std::make_shared<terrain::TerrainModel>(Smooth, nullptr);
 	}
-	East = East.Normalized();
-	const astro::Vec3d North = astro::Cross(Up, East);
-	auto ToBodyFixed = [&](const astro::Vec3d& Local) { return East * Local.x + North * Local.y + Up * Local.z; };
-
-	struct FFace
+	Lod.maxLevel = terrain::MaxUsefulLevel(Terrain->Radius(), Terrain->Settings().finestFeature);
+	Lod.splitFactor = 1.6;
+	BuildMaterials(FallbackColor);
+	if (Body == astro::BodyId::Earth)
 	{
-		astro::Vec3d Normal, AxisA, AxisB;
-	};
-	const FFace Faces[6] = {
-		{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
-		{{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
-		{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
-		{{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
-		{{0, 1, 0}, {0, 0, 1}, {1, 0, 0}},
-		{{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
-	};
-
-	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	UMaterialInstanceDynamic* Material = BaseMaterial ? UMaterialInstanceDynamic::Create(BaseMaterial, this) : nullptr;
-	if (Material)
-	{
-		Material->SetVectorParameterValue(TEXT("Color"), Color);
+		BuildClouds();
 	}
-
-	const int32 Row = N + 1;
-	for (int32 FaceIndex = 0; FaceIndex < 6; ++FaceIndex)
+	if (Body == astro::BodyId::Saturn)
 	{
-		const FFace& Face = Faces[FaceIndex];
+		BuildRings();
+	}
+}
+
+void ACelestialBodyActor::BuildRings()
+{
+	// Saturn's main rings in its equatorial plane (body-fixed xy), with the real
+	// structure: faint C ring, dense B ring, the Cassini division, the A ring.
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Rings.M_Rings"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Base)
+	{
+		return;
+	}
+	struct FBand
+	{
+		double Inner, Outer;  // km
+		float Opacity;
+		FLinearColor Color;
+	};
+	const FBand Bands[] = {{74500.0, 92000.0, 0.12f, FLinearColor(0.55f, 0.52f, 0.48f)}, {92000.0, 117580.0, 0.85f, FLinearColor(0.86f, 0.79f, 0.66f)},
+		{117580.0, 122170.0, 0.06f, FLinearColor(0.5f, 0.48f, 0.45f)}, {122170.0, 136780.0, 0.55f, FLinearColor(0.8f, 0.75f, 0.66f)}};
+	constexpr int32 Radial = 200;
+	constexpr int32 Around = 256;
+	const double Inner = Bands[0].Inner * 1000.0;
+	const double Outer = Bands[3].Outer * 1000.0;
+	TArray<FVector> Vertices;
+	TArray<FVector> Normals;
+	TArray<FLinearColor> Colors;
+	TArray<FVector2D> Uvs;
+	std::vector<uint32_t> Indices;
+	for (int32 I = 0; I <= Radial; ++I)
+	{
+		const double R = Inner + (Outer - Inner) * I / Radial;
+		FLinearColor Color(0.0f, 0.0f, 0.0f, 0.0f);
+		for (const FBand& Band : Bands)
+		{
+			if (R >= Band.Inner * 1000.0 && R <= Band.Outer * 1000.0)
+			{
+				// Fine ringlets within each band.
+				const float Ringlets = 0.8f + 0.2f * static_cast<float>(FMath::Sin(R / 1.3e6) * FMath::Sin(R / 0.37e6));
+				Color = Band.Color;
+				Color.A = Band.Opacity * Ringlets;
+			}
+		}
+		for (int32 J = 0; J <= Around; ++J)
+		{
+			const double Angle = 2.0 * UE_DOUBLE_PI * J / Around;
+			Vertices.Add(PlanetSim::ToUnreal(astro::Vec3d(R * FMath::Cos(Angle), R * FMath::Sin(Angle), 0.0)));
+			Normals.Add(FVector::UpVector);
+			Colors.Add(Color);
+			Uvs.Add(FVector2D(static_cast<double>(I) / Radial, static_cast<double>(J) / Around));
+		}
+	}
+	for (int32 I = 0; I < Radial; ++I)
+	{
+		for (int32 J = 0; J < Around; ++J)
+		{
+			const uint32_t A = static_cast<uint32_t>(I * (Around + 1) + J);
+			const uint32_t B = A + static_cast<uint32_t>(Around + 1);
+			Indices.insert(Indices.end(), {A, B, A + 1, A + 1, B, B + 1});
+		}
+	}
+	TArray<int32> Triangles;
+	for (const uint32_t Index : Indices)
+	{
+		Triangles.Add(static_cast<int32>(Index));
+	}
+	Rings = NewObject<UProceduralMeshComponent>(this, TEXT("Rings"));
+	Rings->SetupAttachment(Root);
+	Rings->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Rings->SetCastShadow(false);
+	Rings->RegisterComponent();
+	Rings->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, Uvs, Colors, TArray<FProcMeshTangent>(), false);
+	Rings->SetMaterial(0, UMaterialInstanceDynamic::Create(Base, this));
+}
+
+void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
+{
+	using namespace CelestialBodyPrivate;
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Terrain.M_Terrain"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	const bool bTerrainMaterial = Base != nullptr;
+	if (!Base)
+	{
+		Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	}
+	UTexture* White = LoadObject<UTexture>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
+	FaceMaterials.Reset();
+	for (int32 Face = 0; Face < terrain::kFaceCount; ++Face)
+	{
+		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
+		UTexture* Color = bTerrainMaterial ? LoadBodyTexture(Body, TEXT("Color"), Face) : nullptr;
+		if (bTerrainMaterial)
+		{
+			Material->SetTextureParameterValue(TEXT("ColorMap"), Color ? Color : White);
+			Material->SetVectorParameterValue(TEXT("Tint"), Color ? FLinearColor::White : FallbackColor);
+			Material->SetScalarParameterValue(TEXT("WaterAmount"), Terrain->HasOcean() && Color ? 1.0f : 0.0f);
+			// The LROC colour map is warmer than the Moon looks to the eye.
+			Material->SetScalarParameterValue(TEXT("Saturation"), Body == astro::BodyId::Moon ? 0.35f : 1.0f);
+			Material->SetScalarParameterValue(TEXT("ShadeAmount"), Body == astro::BodyId::Moon ? 0.2f : 0.35f);
+		}
+		else
+		{
+			Material->SetVectorParameterValue(TEXT("Color"), FallbackColor);
+		}
+		FaceMaterials.Add(Material);
+	}
+}
+
+void ACelestialBodyActor::BuildClouds()
+{
+	using namespace CelestialBodyPrivate;
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Clouds.M_Clouds"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Base || !LoadBodyTexture(Body, TEXT("Clouds"), 0))
+	{
+		return;
+	}
+	Clouds = NewObject<UProceduralMeshComponent>(this, TEXT("Clouds"));
+	Clouds->SetupAttachment(Root);
+	Clouds->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Clouds->SetCastShadow(false);
+	Clouds->RegisterComponent();
+	const double Radius = Terrain->Radius() + CloudAltitude;
+	constexpr int32 N = CloudQuads;
+	for (int32 Face = 0; Face < terrain::kFaceCount; ++Face)
+	{
 		TArray<FVector> Vertices;
 		TArray<FVector> Normals;
-		TArray<int32> Triangles;
-		Vertices.Reserve(Row * Row);
-		Normals.Reserve(Row * Row);
-		Triangles.Reserve(N * N * 6);
-
+		TArray<FVector2D> Uvs;
+		std::vector<uint32_t> Indices;
 		for (int32 J = 0; J <= N; ++J)
 		{
 			for (int32 I = 0; I <= N; ++I)
 			{
-				const double A = 2.0 * I / N - 1.0;
-				const double B = 2.0 * J / N - 1.0;
-				const astro::Vec3d Direction = ToBodyFixed(Spherify(Face.Normal + Face.AxisA * A + Face.AxisB * B));
+				const double U = -1.0 + 2.0 * I / N;
+				const double V = -1.0 + 2.0 * J / N;
+				const astro::Vec3d Direction = terrain::FaceToDirection(Face, U, V);
 				Vertices.Add(PlanetSim::ToUnreal(Direction * Radius));
 				Normals.Add(PlanetSim::DirectionToUnreal(Direction));
+				Uvs.Add(FVector2D(terrain::FaceTextureU(U), terrain::FaceTextureV(V)));
 			}
 		}
-
-		// The engine treats a triangle as front-facing when (P1 - P2) x (P0 - P2)
-		// points at the viewer. The Y mirror can flip that, so test it once per face.
-		const int32 V00 = 0, V10 = 1, V11 = Row + 1;
-		const FVector FaceNormal = (Vertices[V10] - Vertices[V11]) ^ (Vertices[V00] - Vertices[V11]);
-		const bool bFlip = FVector::DotProduct(FaceNormal, Vertices[V00]) < 0.0;
-
 		for (int32 J = 0; J < N; ++J)
 		{
 			for (int32 I = 0; I < N; ++I)
 			{
-				const int32 P00 = J * Row + I;
-				const int32 P10 = P00 + 1;
-				const int32 P01 = P00 + Row;
-				const int32 P11 = P01 + 1;
-				if (bFlip)
-				{
-					Triangles.Append({P00, P11, P10, P00, P01, P11});
-				}
-				else
-				{
-					Triangles.Append({P00, P10, P11, P00, P11, P01});
-				}
+				const uint32_t P00 = static_cast<uint32_t>(J * (N + 1) + I);
+				const uint32_t P01 = P00 + static_cast<uint32_t>(N + 1);
+				Indices.insert(Indices.end(), {P00, P00 + 1, P01 + 1, P00, P01 + 1, P01});
 			}
 		}
+		TArray<int32> Triangles;
+		AppendTriangles(Vertices, Indices, Vertices[0], Triangles);
+		Clouds->CreateMeshSection(Face, Vertices, Triangles, Normals, Uvs, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
+		Material->SetTextureParameterValue(TEXT("CloudMap"), LoadBodyTexture(Body, TEXT("Clouds"), Face));
+		Clouds->SetMaterial(Face, Material);
+		CloudMaterials.Add(Material);
+	}
+}
 
-		Mesh->CreateMeshSection(FaceIndex, Vertices, Triangles, Normals, TArray<FVector2D>(), TArray<FColor>(),
-			TArray<FProcMeshTangent>(), false);
-		if (Material)
+astro::Vec3d ACelestialBodyActor::CameraBodyFixed(const FVector& CameraWorld) const
+{
+	return PlanetSim::ToAstro(GetActorTransform().InverseTransformPosition(CameraWorld));
+}
+
+void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
+{
+	using namespace CelestialBodyPrivate;
+	++FrameCounter;
+	CompleteBuilds(MaxUploadsPerFrame);
+	const astro::Vec3d Camera = CameraBodyFixed(CameraWorld);
+
+	std::vector<terrain::ChunkKey> Wanted;
+	terrain::SelectChunks(*Terrain, Camera, Lod, Wanted, [this](const terrain::ChunkKey& Key, double& Lo, double& Hi) {
+		const auto Found = Chunks.find(Key.Packed());
+		if (Found == Chunks.end())
 		{
-			Mesh->SetMaterial(FaceIndex, Material);
+			return false;
+		}
+		Lo = Found->second.MinHeight;
+		Hi = Found->second.MaxHeight;
+		return true;
+	});
+
+	// Each wanted chunk, or its nearest built ancestor until it is ready.
+	TSet<uint64> Display;
+	TArray<terrain::ChunkKey> Missing;
+	for (const terrain::ChunkKey& Key : Wanted)
+	{
+		const uint64 Packed = Key.Packed();
+		if (Chunks.count(Packed))
+		{
+			Display.Add(Packed);
+			continue;
+		}
+		Missing.Add(Key);
+		for (terrain::ChunkKey Ancestor = Key; Ancestor.level > 0;)
+		{
+			Ancestor = Ancestor.Parent();
+			if (Chunks.count(Ancestor.Packed()))
+			{
+				Display.Add(Ancestor.Packed());
+				break;
+			}
 		}
 	}
+	// A chunk under a displayed ancestor is covered by it.
+	TSet<uint64> Final;
+	DeepestVisible = 0;
+	for (const uint64 Packed : Display)
+	{
+		bool bCovered = false;
+		for (terrain::ChunkKey Ancestor = Unpack(Packed); Ancestor.level > 0 && !bCovered;)
+		{
+			Ancestor = Ancestor.Parent();
+			bCovered = Display.Contains(Ancestor.Packed());
+		}
+		if (!bCovered)
+		{
+			Final.Add(Packed);
+			DeepestVisible = FMath::Max(DeepestVisible, Unpack(Packed).level);
+		}
+	}
+	for (const uint64 Packed : Displayed)
+	{
+		if (!Final.Contains(Packed))
+		{
+			const auto Found = Chunks.find(Packed);
+			if (Found != Chunks.end())
+			{
+				ChunkComponents[Found->second.Component]->SetVisibility(false);
+			}
+		}
+	}
+	for (const uint64 Packed : Final)
+	{
+		FChunk& Chunk = Chunks[Packed];
+		Chunk.LastUsed = FrameCounter;
+		if (!Displayed.Contains(Packed))
+		{
+			ChunkComponents[Chunk.Component]->SetVisibility(true);
+		}
+	}
+	Displayed = MoveTemp(Final);
+	VisibleCount = Displayed.Num();
+	WantedMissing = Missing.Num();
+
+	LaunchBuilds(Missing, Camera);
+	if (static_cast<int32>(Chunks.size()) > ChunkBudget)
+	{
+		EvictChunks(Displayed);
+	}
+
+	if (Clouds)
+	{
+		const double Altitude = Camera.Length() - Terrain->Radius();
+		const float Fade = static_cast<float>(FMath::SmoothStep(CloudFadeLow, CloudFadeHigh, Altitude));
+		if (FMath::Abs(Fade - CloudFade) > 0.01f || (Fade == 0.0f) != (CloudFade == 0.0f))
+		{
+			CloudFade = Fade;
+			for (UMaterialInstanceDynamic* Material : CloudMaterials)
+			{
+				Material->SetScalarParameterValue(TEXT("Fade"), Fade);
+			}
+			Clouds->SetVisibility(Fade > 0.0f);
+		}
+	}
+}
+
+void ACelestialBodyActor::FlushTerrain(const FVector& CameraWorld, double TimeoutSeconds)
+{
+	const double Start = FPlatformTime::Seconds();
+	while (FPlatformTime::Seconds() - Start < TimeoutSeconds)
+	{
+		CompleteBuilds(1000);
+		UpdateTerrain(CameraWorld);
+		if (WantedMissing == 0 && Jobs.Num() == 0)
+		{
+			return;
+		}
+		FPlatformProcess::Sleep(0.002f);
+	}
+}
+
+void ACelestialBodyActor::LaunchBuilds(const TArray<terrain::ChunkKey>& Missing, const astro::Vec3d& Camera)
+{
+	using namespace CelestialBodyPrivate;
+	if (Jobs.Num() >= MaxJobs || Missing.Num() == 0)
+	{
+		return;
+	}
+	// Coarse chunks first (they fill holes fastest), then nearest first.
+	TArray<TPair<double, terrain::ChunkKey>> Order;
+	Order.Reserve(Missing.Num());
+	for (const terrain::ChunkKey& Key : Missing)
+	{
+		if (PendingKeys.Contains(Key.Packed()))
+		{
+			continue;
+		}
+		const terrain::ChunkBounds Bounds = terrain::ComputeChunkBounds(Key, Terrain->Radius(), 0.0, 0.0);
+		Order.Add({Key.level * 1e12 + astro::Distance(Camera, Bounds.centre), Key});
+	}
+	Order.Sort([](const TPair<double, terrain::ChunkKey>& A, const TPair<double, terrain::ChunkKey>& B) { return A.Key < B.Key; });
+	for (const TPair<double, terrain::ChunkKey>& Item : Order)
+	{
+		if (Jobs.Num() >= MaxJobs)
+		{
+			break;
+		}
+		TSharedPtr<FBuildJob, ESPMode::ThreadSafe> Job = MakeShared<FBuildJob, ESPMode::ThreadSafe>();
+		Job->Key = Item.Value;
+		PendingKeys.Add(Item.Value.Packed());
+		Jobs.Add(Job);
+		std::shared_ptr<const terrain::TerrainModel> Model = Terrain;
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Job, Model]() {
+			terrain::BuildChunkMesh(*Model, Job->Key, Job->Mesh);
+			Job->bDone.store(true, std::memory_order_release);
+		});
+	}
+}
+
+int32 ACelestialBodyActor::CompleteBuilds(int32 MaxUploads)
+{
+	int32 Uploaded = 0;
+	for (int32 Index = 0; Index < Jobs.Num() && Uploaded < MaxUploads;)
+	{
+		FBuildJob& Job = *Jobs[Index];
+		if (!Job.bDone.load(std::memory_order_acquire))
+		{
+			++Index;
+			continue;
+		}
+		UploadChunk(Job);
+		PendingKeys.Remove(Job.Key.Packed());
+		Jobs.RemoveAtSwap(Index);
+		++Uploaded;
+	}
+	return Uploaded;
+}
+
+void ACelestialBodyActor::UploadChunk(FBuildJob& Job)
+{
+	using namespace CelestialBodyPrivate;
+	const terrain::ChunkMesh& Mesh = Job.Mesh;
+	const int32 Count = static_cast<int32>(Mesh.positions.size() / 3);
+	TArray<FVector> Vertices;
+	TArray<FVector> Normals;
+	TArray<FVector2D> Uvs;
+	TArray<FColor> Colors;
+	Vertices.SetNumUninitialized(Count);
+	Normals.SetNumUninitialized(Count);
+	Uvs.SetNumUninitialized(Count);
+	Colors.SetNumUninitialized(Count);
+	for (int32 V = 0; V < Count; ++V)
+	{
+		Vertices[V] = PlanetSim::ToUnreal(astro::Vec3d(Mesh.positions[V * 3], Mesh.positions[V * 3 + 1], Mesh.positions[V * 3 + 2]));
+		Normals[V] = PlanetSim::DirectionToUnreal(astro::Vec3d(Mesh.normals[V * 3], Mesh.normals[V * 3 + 1], Mesh.normals[V * 3 + 2]));
+		Uvs[V] = FVector2D(Mesh.uvs[V * 2], Mesh.uvs[V * 2 + 1]);
+		Colors[V] = FColor(Mesh.colors[V * 4], Mesh.colors[V * 4 + 1], Mesh.colors[V * 4 + 2], Mesh.colors[V * 4 + 3]);
+	}
+	TArray<int32> Triangles;
+	AppendTriangles(Vertices, Mesh.indices, PlanetSim::DirectionToUnreal(Mesh.origin.Normalized()), Triangles);
+
+	int32 ComponentIndex = INDEX_NONE;
+	if (FreeComponents.Num() > 0)
+	{
+		ComponentIndex = FreeComponents.Pop(EAllowShrinking::No);
+	}
+	else
+	{
+		UProceduralMeshComponent* Component = NewObject<UProceduralMeshComponent>(this);
+		Component->SetupAttachment(Root);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetCanEverAffectNavigation(false);
+		Component->bUseAsyncCooking = false;
+		Component->RegisterComponent();
+		ComponentIndex = ChunkComponents.Add(Component);
+	}
+	UProceduralMeshComponent* Component = ChunkComponents[ComponentIndex];
+	Component->SetRelativeLocation(PlanetSim::ToUnreal(Mesh.origin));
+	Component->CreateMeshSection(0, Vertices, Triangles, Normals, Uvs, Colors, TArray<FProcMeshTangent>(), false);
+	Component->SetMaterial(0, FaceMaterials.IsValidIndex(Job.Key.face) ? FaceMaterials[Job.Key.face] : nullptr);
+	Component->SetCastShadow(Job.Key.level >= Lod.maxLevel - ShadowLevels);
+	Component->SetVisibility(false);
+
+	FChunk Chunk;
+	Chunk.Component = ComponentIndex;
+	Chunk.MinHeight = Mesh.minHeight;
+	Chunk.MaxHeight = Mesh.maxHeight;
+	Chunk.LastUsed = FrameCounter;
+	Chunks[Job.Key.Packed()] = Chunk;
+}
+
+void ACelestialBodyActor::EvictChunks(const TSet<uint64>& Keep)
+{
+	using namespace CelestialBodyPrivate;
+	TArray<TPair<uint64, uint64>> Candidates;  // last used, key
+	for (const auto& Entry : Chunks)
+	{
+		if (!Keep.Contains(Entry.first) && Unpack(Entry.first).level > KeepLevels)
+		{
+			Candidates.Add({Entry.second.LastUsed, Entry.first});
+		}
+	}
+	Candidates.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
+	const int32 Excess = static_cast<int32>(Chunks.size()) - ChunkBudget * 9 / 10;
+	for (int32 Index = 0; Index < Excess && Index < Candidates.Num(); ++Index)
+	{
+		const auto Found = Chunks.find(Candidates[Index].Value);
+		UProceduralMeshComponent* Component = ChunkComponents[Found->second.Component];
+		Component->ClearAllMeshSections();
+		Component->SetVisibility(false);
+		FreeComponents.Add(Found->second.Component);
+		Chunks.erase(Found);
+	}
+}
+
+void ACelestialBodyActor::EndPlay(const EEndPlayReason::Type Reason)
+{
+	// Running builds only touch their own job and the shared terrain model.
+	Jobs.Reset();
+	PendingKeys.Reset();
+	Super::EndPlay(Reason);
 }

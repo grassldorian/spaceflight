@@ -36,7 +36,7 @@ public:
 	// Only stores the index; AUniverseDirector decides whether a level is allowed.
 	void SetWarpIndex(int32 Index);
 
-	// Default campaign start: 2026-12-01 12:00 UTC.
+	// Default campaign start: 2026-12-01 15:00 UTC (mid-morning at the Florida pad).
 	static double DefaultStartTime();
 
 private:

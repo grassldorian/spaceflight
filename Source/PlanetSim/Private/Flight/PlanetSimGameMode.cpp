@@ -1,6 +1,7 @@
 #include "Flight/PlanetSimGameMode.h"
 
 #include "Engine/World.h"
+#include "Camera/PlayerCameraManager.h"
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -9,10 +10,14 @@
 #include "RHI.h"
 #include "UnrealClient.h"
 
+#include "EngineUtils.h"
 #include "Hangar/HangarDirector.h"
+#include "Planets/SkyActor.h"
+#include "Universe/AstroConversions.h"
 #include "PlanetSim.h"
 #include "Hangar/HangarPawn.h"
 #include "UI/FlightHUD.h"
+#include "UI/MainMenuHUD.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
 
@@ -31,7 +36,10 @@ APlanetSimGameMode::APlanetSimGameMode()
 void APlanetSimGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
-	bHangarMode = UGameplayStatics::ParseOption(Options, TEXT("mode")).Equals(TEXT("hangar"), ESearchCase::IgnoreCase);
+	const FString Mode = UGameplayStatics::ParseOption(Options, TEXT("mode"));
+	bHangarMode = Mode.Equals(TEXT("hangar"), ESearchCase::IgnoreCase);
+	// The standalone game opens on the main menu; play-in-editor and tests go straight to flight.
+	bMenuMode = Mode.Equals(TEXT("menu"), ESearchCase::IgnoreCase) || (Mode.IsEmpty() && !GIsEditor);
 	const FString Craft = UGameplayStatics::ParseOption(Options, TEXT("craft"));
 	if (!Craft.IsEmpty())
 	{
@@ -40,6 +48,10 @@ void APlanetSimGameMode::InitGame(const FString& MapName, const FString& Options
 	if (bHangarMode)
 	{
 		HUDClass = AHUD::StaticClass();
+	}
+	else if (bMenuMode)
+	{
+		HUDClass = AMainMenuHUD::StaticClass();
 	}
 }
 
@@ -126,8 +138,31 @@ void APlanetSimGameMode::StartPlay()
 	float Delay = 8.0f;
 	FParse::Value(FCommandLine::Get(), TEXT("PsScreenshotDelay="), Delay);
 	FTimerHandle ShotTimer, ExitTimer;
-	GetWorldTimerManager().SetTimer(ShotTimer, FTimerDelegate::CreateLambda([ShotPath]() {
+	GetWorldTimerManager().SetTimer(ShotTimer, FTimerDelegate::CreateWeakLambda(this, [this, ShotPath]() {
 		FScreenshotRequest::RequestScreenshot(ShotPath, /*bShowUI=*/true, /*bAddFilenameSuffix=*/false);
+		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+		{
+			if (Controller->PlayerCameraManager)
+			{
+				UE_LOG(LogPlanetSim, Display, TEXT("Screenshot view: %s, %s, target %s"), *Controller->PlayerCameraManager->GetCameraLocation().ToString(),
+					*Controller->PlayerCameraManager->GetCameraRotation().ToString(), *GetNameSafe(Controller->GetViewTarget()));
+			}
+			// Where the planets appear on screen, to check sky shots.
+			for (TActorIterator<ASkyActor> It(GetWorld()); It; ++It)
+			{
+				for (const ASkyActor::FPlanetPoint& Point : It->GetPlanetPoints())
+				{
+					FVector2D Screen;
+					const FVector World = Controller->PlayerCameraManager->GetCameraLocation() +
+						It->GetActorQuat().RotateVector(PlanetSim::DirectionToUnreal(Point.Direction)) * 1.0e8;
+					if (Point.bShown && Controller->ProjectWorldLocationToScreen(World, Screen))
+					{
+						UE_LOG(LogPlanetSim, Display, TEXT("  %s at (%.0f, %.0f), magnitude %.1f"), *PlanetSim::BodyName(Point.Body), Screen.X, Screen.Y,
+							Point.Magnitude);
+					}
+				}
+			}
+		}
 		// Frame timing at the moment of the shot, for performance checks.
 		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms)"), FApp::GetDeltaTime() * 1000.0,
 			FPlatformTime::ToMilliseconds(GGameThreadTime), FPlatformTime::ToMilliseconds(GRenderThreadTime),

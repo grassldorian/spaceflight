@@ -18,6 +18,7 @@
 #include "Flight/ManeuverAutopilot.h"
 #include "Flight/MapView.h"
 #include "UI/HudDraw.h"
+#include "UI/MainMenuHUD.h"
 #include "UI/Navball.h"
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
@@ -150,6 +151,12 @@ void APlanetSimFlightHUD::DrawHUD()
 	bMouseDown = PlayerOwner->IsInputKeyDown(EKeys::LeftMouseButton);
 	bClickUsed = false;
 	bMouseOverUi = false;
+	// Esc (F10 in the editor, where Esc stops play) opens the main menu.
+	if (PlayerOwner->WasInputKeyJustPressed(EKeys::Escape) || PlayerOwner->WasInputKeyJustPressed(EKeys::F10))
+	{
+		AMainMenuHUD::OpenMenu(PlayerOwner);
+		return;
+	}
 	if (PlayerOwner->WasInputKeyJustPressed(EKeys::F1))
 	{
 		bShowUi = !bShowUi;
@@ -219,8 +226,10 @@ void APlanetSimFlightHUD::DrawTopBar(AUniverseDirector& D)
 		PlanetSimHud::FillRect(Canvas, Pip, FVector2D(10.0f * S, 6.0f * S), bLit ? Color : FLinearColor(0.2f, 0.2f, 0.22f, 0.8f));
 	}
 	const double Altitude = D.GetActiveVesselAltitude();
-	Label(FString::Printf(TEXT("Altitude  %s"), *FormatAltitude(Altitude)), Position + FVector2D(Width - 10.0f * S, 34.0f * S), FLinearColor::White,
-		1.6f, 1.0f);
+	const double Radar = D.GetActiveVesselSurfaceAltitude();
+	const FString AltitudeText = Radar < 20000.0 ? FString::Printf(TEXT("Altitude  %s   Ground  %s"), *FormatAltitude(Altitude), *FormatAltitude(Radar))
+												 : FString::Printf(TEXT("Altitude  %s"), *FormatAltitude(Altitude));
+	Label(AltitudeText, Position + FVector2D(Width - 10.0f * S, 34.0f * S), FLinearColor::White, 1.6f, 1.0f);
 
 	const FString& Status = D.GetStatusMessage();
 	if (!Status.IsEmpty())
@@ -611,7 +620,7 @@ void APlanetSimFlightHUD::DrawNodePanel(AUniverseDirector& D, AVessel& Vessel)
 	}
 
 	// Planners.
-	Label(FString::Printf(TEXT("Plan a maneuver   (Moon periapsis %.0f km)"), PlanPeriapsisKm), FVector2D(X, Y), DimText);
+	Label(FString::Printf(TEXT("Plan a maneuver   (target periapsis %.0f km)"), PlanPeriapsisKm), FVector2D(X, Y), DimText);
 	if (Button(FVector2D(Position.X + Width - 2.0f * Small.X - 16.0f * S, Y - 2.0f * S), Small, TEXT("-")))
 	{
 		PlanPeriapsisKm = FMath::Max(10.0, PlanPeriapsisKm - (PlanPeriapsisKm > 200.0 ? 50.0 : 10.0));
@@ -621,13 +630,13 @@ void APlanetSimFlightHUD::DrawNodePanel(AUniverseDirector& D, AVessel& Vessel)
 		PlanPeriapsisKm = FMath::Min(20000.0, PlanPeriapsisKm + (PlanPeriapsisKm >= 200.0 ? 50.0 : 10.0));
 	}
 	Y += LineHeight + 6.0f * S;
-	const FVector2D PlanSize(66.0f * S, 24.0f * S);
+	const FVector2D PlanSize(56.0f * S, 24.0f * S);
 	struct FPlan
 	{
 		const TCHAR* Label;
 		int32 Kind;
 	};
-	const FPlan Plans[] = {{TEXT("Circ. Ap"), 0}, {TEXT("Circ. Pe"), 1}, {TEXT("To Moon"), 2}, {TEXT("Correct"), 3}, {TEXT("Capture"), 4}};
+	const FPlan Plans[] = {{TEXT("Circ Ap"), 0}, {TEXT("Circ Pe"), 1}, {TEXT("Moon"), 2}, {TEXT("Mars"), 5}, {TEXT("Correct"), 3}, {TEXT("Capture"), 4}};
 	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Plans); ++Index)
 	{
 		if (Button(FVector2D(X + Index * (PlanSize.X + 2.0f * S), Y), PlanSize, Plans[Index].Label))
@@ -639,6 +648,7 @@ void APlanetSimFlightHUD::DrawNodePanel(AUniverseDirector& D, AVessel& Vessel)
 			case 1: D.PlanCircularizeAtApsis(false); break;
 			case 2: D.PlanTransferToBody(astro::BodyId::Moon, PlanPeriapsisKm * 1000.0); break;
 			case 3: D.PlanCourseCorrection(PlanPeriapsisKm * 1000.0); break;
+			case 5: D.PlanTransferToBody(astro::BodyId::Mars, PlanPeriapsisKm * 1000.0); break;
 			default: D.PlanCapture(); break;
 			}
 			if (Vessel.GetManeuverNodes().Num() > Before)

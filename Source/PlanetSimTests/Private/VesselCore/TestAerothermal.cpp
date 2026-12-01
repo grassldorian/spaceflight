@@ -331,3 +331,93 @@ ASTRO_TEST("Aero/a capsule tilted off its heat shield is pushed back") {
         ASTRO_CHECK(astro::Dot(total, env.airVelocity) < 0.0);
     }
 }
+
+ASTRO_TEST("Aero/a Mars entry behind a 9 m aeroshell slows to parachute speed") {
+    // The MarsLander's entry stack: 9 m shield, then 8 t of lander under the pod.
+    PartCatalog catalog = CapsuleCatalog();
+    PartDefinition wide;
+    wide.id = "shield9";
+    wide.name = "9 m shield";
+    wide.dryMass = 1800.0;
+    wide.profile = {{-0.25, 4.5}, {0.25, 4.5}};
+    wide.nodes = {{"top", {0.0, 0.0, 0.25}, {0.0, 0.0, 1.0}, 3.7}, {"bottom", {0.0, 0.0, -0.25}, {0.0, 0.0, -1.0}, 3.7}};
+    TankModule ablator;
+    ablator.capacity[static_cast<int>(Resource::Ablator)] = 700.0;
+    wide.tank = ablator;
+    wide.heatShield = HeatShieldModule{};
+    wide.maxTemperature = 3300.0;
+    wide.skinMassPerArea = 25.0;
+    catalog.Add(wide);
+    PartDefinition lander;
+    lander.id = "lander";
+    lander.name = "Lander";
+    lander.dryMass = 8300.0;  // tank, propellant, engine, legs, decoupler, parachute
+    lander.profile = {{-1.5, 1.5}, {1.5, 1.5}};
+    lander.nodes = {{"top", {0.0, 0.0, 1.5}, {0.0, 0.0, 1.0}, 3.0}, {"bottom", {0.0, 0.0, -1.5}, {0.0, 0.0, -1.0}, 3.0}};
+    catalog.Add(lander);
+    Craft craft;
+    craft.name = "MarsEntry";
+    CraftPart pod;
+    pod.definition = "pod";
+    craft.parts.push_back(pod);
+    CraftPart body;
+    body.definition = "lander";
+    body.parent = 0;
+    body.parentNode = "bottom";
+    body.node = "top";
+    craft.parts.push_back(body);
+    CraftPart shield;
+    shield.definition = "shield9";
+    shield.parent = 1;
+    shield.parentNode = "bottom";
+    shield.node = "top";
+    craft.parts.push_back(shield);
+    for (size_t i = 0; i < craft.parts.size(); ++i) {
+        craft.parts[i].id = static_cast<int>(i);
+    }
+    std::string error;
+    ResolveAttachments(craft, catalog, &error);
+    FillTanks(craft, catalog);
+    VesselModel model(catalog, craft);
+    const std::vector<DragCube> cubes = ComputeVesselDragCubes(model);
+    const astro::BodyInfo& mars = astro::GetBody(astro::BodyId::Mars);
+    const double ground = -3700.0;  // northern plains
+    double r = mars.meanRadius + 125e3;
+    const double gamma = -11.0 * astro::kDegToRad;
+    double vr = 5750.0 * std::sin(gamma), vt = 5750.0 * std::cos(gamma);
+    double speedAt12 = 0.0, speedAt8 = 0.0, peakG = 0.0, peakShield = 0.0;
+    const double dt = 0.05;
+    for (int step = 0; step < 400000 && r > mars.meanRadius + ground; ++step) {
+        const double altitude = r - mars.meanRadius;
+        const astro::AtmosphereSample air = astro::SampleAtmosphere(mars, altitude);
+        const double v = std::sqrt(vr * vr + vt * vt);
+        AeroEnvironment env;
+        env.airVelocity = {0.0, 0.0, -v};
+        env.density = air.density;
+        env.speedOfSound = air.speedOfSound > 0.0 ? air.speedOfSound : 240.0;
+        env.ambientTemperature = air.temperature;
+        env.altitude = altitude - ground;
+        env.suttonGraves = astro::SuttonGravesConstant(mars);
+        const AeroResult aero = UpdateAerothermal(model, cubes, env, dt);
+        double drag = 0.0;
+        for (const AppliedForce& f : aero.forces) {
+            drag += f.force.z;
+        }
+        const double a = drag / model.ComputeMassProperties().mass;
+        peakG = std::max(peakG, a / astro::kG0);
+        peakShield = std::max(peakShield, model.GetCraft().parts[2].skinTemperature);
+        const double height = altitude - ground;
+        if (speedAt12 == 0.0 && height < 12000.0) speedAt12 = v;
+        if (speedAt8 == 0.0 && height < 8000.0) speedAt8 = v;
+        const double g = mars.mu / (r * r);
+        const double ar = -g + vt * vt / r - a * vr / std::max(v, 1e-9);
+        const double at = -vr * vt / r - a * vt / std::max(v, 1e-9);
+        vr += ar * dt;
+        vt += at * dt;
+        r += vr * dt;
+    }
+    std::printf("Mars entry: %.0f m/s at 12 km above the ground, %.0f m/s at 8 km, %.0f m/s at the ground; peak %.1f g, shield %.0f K\n", speedAt12,
+                speedAt8, std::sqrt(vr * vr + vt * vt), peakG, peakShield);
+    ASTRO_CHECK(speedAt8 < 600.0);   // inside the supersonic parachute's envelope by then
+    ASTRO_CHECK(peakG > 3.0 && peakG < 20.0);
+}

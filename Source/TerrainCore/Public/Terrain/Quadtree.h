@@ -1,0 +1,90 @@
+// TerrainCore: quadtree level of detail and chunk meshes.
+//
+// Each cube face is a quadtree. A chunk splits into four while the camera is
+// closer than splitFactor times its edge length, down to the level where vertices
+// are about finestFeature apart; chunks beyond the horizon stay coarse. A chunk is
+// a 32 x 32 quad grid (positions relative to its centre, so floats stay precise)
+// with a skirt hanging down its edges to hide cracks against coarser neighbours.
+#pragma once
+
+#include "Terrain/Terrain.h"
+#include "Terrain/TerrainApi.h"
+
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace terrain {
+
+inline constexpr int kChunkQuads = 32;
+
+struct ChunkKey {
+    int face = 0;
+    int level = 0;
+    int x = 0;  // [0, 2^level)
+    int y = 0;
+
+    bool operator==(const ChunkKey& o) const { return face == o.face && level == o.level && x == o.x && y == o.y; }
+    ChunkKey Child(int index) const { return {face, level + 1, x * 2 + (index & 1), y * 2 + (index >> 1)}; }
+    ChunkKey Parent() const { return {face, level - 1, x >> 1, y >> 1}; }
+    uint64_t Packed() const {
+        return (static_cast<uint64_t>(face) << 61) | (static_cast<uint64_t>(level) << 52) | (static_cast<uint64_t>(x) << 26) |
+               static_cast<uint64_t>(y);
+    }
+};
+
+struct ChunkKeyHash {
+    size_t operator()(const ChunkKey& k) const { return std::hash<uint64_t>()(k.Packed()); }
+};
+
+struct ChunkBounds {
+    astro::Vec3d centre;  // body-fixed, m
+    double radius = 0.0;  // bounding sphere, m
+    double edgeLength = 0.0;  // m along the surface
+    double u0 = 0.0, v0 = 0.0, size = 0.0;  // face rectangle
+};
+
+TERRAINCORE_API ChunkBounds ComputeChunkBounds(const ChunkKey& key, double radius, double minHeight, double maxHeight);
+
+struct LodSettings {
+    double splitFactor = 1.6;
+    int maxLevel = 16;
+};
+
+// Deepest useful level: vertices about finestFeature apart.
+TERRAINCORE_API int MaxUsefulLevel(double radius, double finestFeature);
+
+// Surface height range of a chunk (m), if known (from its built mesh). Chunks
+// without one inherit their parent's.
+using ChunkRangeLookup = std::function<bool(const ChunkKey& key, double& minHeight, double& maxHeight)>;
+
+// Estimates a chunk's surface height range from 3 x 3 samples, plus a margin.
+TERRAINCORE_API void EstimateChunkRange(const TerrainModel& terrain, const ChunkKey& key, double& minHeight, double& maxHeight);
+
+// The chunks to draw for a camera at a body-fixed position (m). Without a lookup,
+// ranges are estimated (slower; for tests and tools).
+TERRAINCORE_API void SelectChunks(const TerrainModel& terrain, const astro::Vec3d& camera, const LodSettings& lod,
+                                  std::vector<ChunkKey>& out, const ChunkRangeLookup& lookup = nullptr);
+
+struct ChunkMesh {
+    astro::Vec3d origin;               // body-fixed, m: positions are relative to this
+    std::vector<float> positions;      // x, y, z per vertex, m
+    std::vector<float> normals;        // x, y, z per vertex, unit, body-fixed
+    std::vector<float> uvs;            // face texture u, v per vertex
+    std::vector<float> heights;        // terrain height per vertex (m, below zero under water)
+    // Per vertex RGBA: R water (0-1), G how much finer than the height data this chunk
+    // is (1 = the vertices, not the textures, should decide water and shading),
+    // B brightness variation (0.5 = none), A unused.
+    std::vector<uint8_t> colors;
+    std::vector<uint32_t> indices;     // counter-clockwise seen from outside (right-handed axes)
+    int surfaceVertexCount = 0;        // the rest are skirt vertices
+    double minHeight = 0.0;            // surface height range of the chunk, m
+    double maxHeight = 0.0;
+};
+
+TERRAINCORE_API void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh& out);
+
+// Vertex spacing of a chunk, m (also the feature size its heights are filtered to).
+TERRAINCORE_API double ChunkVertexSpacing(const ChunkKey& key, double radius);
+
+}  // namespace terrain

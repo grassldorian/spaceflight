@@ -15,6 +15,8 @@
 #include "UniverseDirector.generated.h"
 
 class ACelestialBodyActor;
+class AFxManager;
+class ASkyActor;
 class ALaunchPadActor;
 class AMapView;
 class AVessel;
@@ -24,6 +26,11 @@ class UPrimitiveComponent;
 class USkyAtmosphereComponent;
 class USkyLightComponent;
 class UUniverseSubsystem;
+
+namespace terrain
+{
+	class TerrainModel;
+}
 
 // What the navball's speed and prograde marker refer to.
 enum class ENavSpeedMode : uint8
@@ -73,7 +80,12 @@ struct FAtmosphereState
 	FVector BodyCentreWorld = FVector::ZeroVector;
 	double BodyRadius = 0.0;     // m
 	double SurfaceGravity = 9.81;
-	bool bOcean = false;         // the surface is water (Earth; the launch pad has its own collision)
+	bool bOcean = false;         // the body has oceans (Earth; the launch pad has its own collision)
+	// The body's surface (null: a smooth sphere at BodyRadius) and the rotation from
+	// frame-local axes (astro convention) to the body's body-fixed axes.
+	const terrain::TerrainModel* Terrain = nullptr;
+	astro::Mat3d LocalToBodyFixed;
+	double SurfaceAltitude = 0.0;  // m above the ground or sea below
 };
 
 // Runs AUniverseDirector's post-physics work (TG_PostPhysics).
@@ -133,7 +145,18 @@ public:
 	astro::FrameState GetActiveVesselFrameState() const;
 	astro::Orbit GetActiveVesselOrbit() const;
 	double GetActiveVesselAltitude() const;
+	// Height above the ground or sea directly below (radar altitude), m.
+	double GetActiveVesselSurfaceAltitude() const;
 	double GetActiveVesselSurfaceSpeed() const;
+	// A body's surface, or null for a smooth sphere.
+	const terrain::TerrainModel* GetTerrain(astro::BodyId Body) const;
+	ACelestialBodyActor* GetBodyActor(astro::BodyId Body) const;
+	ASkyActor* GetSky() const { return Sky; }
+	// Bodies farther than this are drawn in scaled space (m); a test hook.
+	double GetRenderDistance() const { return RenderDistance; }
+	void SetRenderDistance(double Meters) { RenderDistance = Meters; UpdateScene(); }
+	// Where the player's camera is (world), or the active vessel if there is no camera yet.
+	FVector GetCameraLocation() const;
 	// Any vessel: the body it orbits and its state relative to that body.
 	astro::BodyId GetVesselBody(const AVessel* Vessel) const;
 	astro::StateVector GetVesselState(const AVessel* Vessel) const;
@@ -209,6 +232,8 @@ public:
 	void SetMapActive(bool bActive);
 	bool IsMapActive() const { return bMapActive; }
 	AMapView* GetMapView() const { return MapView; }
+	// Particle effects for the world.
+	AFxManager* GetFx() const { return Fx; }
 
 	// --- Saves: Saved/Saves/<Name>.json
 	bool SaveGame(const FString& Name);
@@ -221,6 +246,16 @@ public:
 	// Reentry: altitude (m) above the surface, inertial speed (m/s) and flight-path
 	// angle (degrees, negative descending), eastwards, heat shield first, SAS retrograde.
 	void PlaceActiveVesselOnReentry(double Speed, double FlightPathDeg, double Altitude);
+	// Hovers the active vessel at rest above a body's surface (latitude and longitude in
+	// degrees, height above the ground in m), upright, in the body's rotating frame.
+	void PlaceActiveVesselAboveSurface(astro::BodyId Body, double LatitudeDeg, double LongitudeDeg, double HeightAboveGround);
+	// A circular parking orbit around the current planet whose plane contains the
+	// departure direction of the next transfer window to Target (what a launch timed
+	// for the window gives). False if there is no window.
+	bool PlaceActiveVesselInParkingOrbitFor(astro::BodyId Target, double AltitudeMeters);
+	// On a hyperbolic approach to a body: excess speed (m/s), periapsis altitude (m) and
+	// distance from its centre (m), in the body's equatorial plane, eastwards.
+	void PlaceActiveVesselOnApproach(astro::BodyId Body, double ExcessSpeed, double PeriapsisAltitude, double Distance);
 	// Advances universal time on rails, handling SOI and low-altitude events. Only valid on rails.
 	void AdvanceOnRails(double Seconds);
 
@@ -254,6 +289,12 @@ private:
 	void PlaceBody(UPrimitiveComponent* Body, const astro::FrameState& CentreOfMass, const FQuat& Rotation);
 	void CheckForCrash();
 	void UpdateScene();
+	// Lowest altitude for on-rails warp: the top of the atmosphere, or clear of the highest ground.
+	double RailsMinAltitude(astro::BodyId Body) const;
+	// Sets the sky atmosphere up for a body (Earth or Mars).
+	void ConfigureAtmosphere(astro::BodyId Body);
+	// How far ahead trajectories are predicted.
+	static astro::TrajectorySettings PredictionSettings();
 	// Spawns a vessel straight onto rails (used when loading a save).
 	AVessel* SpawnPackedVessel(const vessel::PartCatalog& Catalog, vessel::Craft Craft, astro::BodyId Body, const astro::StateVector& State,
 		const astro::Quatd& AttitudeBci);
@@ -283,6 +324,15 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<AMapView> MapView;
+
+	UPROPERTY()
+	TObjectPtr<AFxManager> Fx;
+
+	UPROPERTY()
+	TObjectPtr<ASkyActor> Sky;
+
+	double RenderDistance = 1.0e9;  // m, see UniverseDirectorPrivate::MaxRenderDistance
+	astro::BodyId AtmosphereBody = astro::BodyId::Earth;
 
 	UPROPERTY()
 	TArray<TObjectPtr<AVessel>> Vessels;

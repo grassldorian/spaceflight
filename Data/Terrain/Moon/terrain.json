@@ -1,0 +1,40 @@
+{
+  "resolution": 1537,
+  "heightScale": 0.5,
+  "heightOffset": 0.0,
+  "minHeight": -8936.3,
+  "maxHeight": 10638.0,
+  "source": "NASA SVS CGI Moon Kit (LRO LOLA), ldem_16_uint.tif",
+  "probes": [
+    {
+      "name": "Apollo 11",
+      "latitude": 0.67408,
+      "longitude": 23.47297,
+      "height": -1921.5
+    },
+    {
+      "name": "Tycho centre",
+      "latitude": -43.31,
+      "longitude": -11.36,
+      "height": -1710.1
+    },
+    {
+      "name": "Mons Huygens",
+      "latitude": 19.92,
+      "longitude": -2.86,
+      "height": 1029.3
+    },
+    {
+      "name": "Copernicus floor",
+      "latitude": 9.62,
+      "longitude": -20.08,
+      "height": -3302.5
+    },
+    {
+      "name": "South pole",
+      "latitude": -89.9,
+      "longitude": 0.0,
+      "height": 594.8
+    }
+  ]
+}

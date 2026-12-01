@@ -19,6 +19,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/Scene.h"
 
 #include "Astro/SolarSystem.h"
 #include "Astro/Vec3d.h"
@@ -85,4 +86,15 @@ namespace PlanetSim
 namespace PlanetSim
 {
 	inline FString BodyName(astro::BodyId Body) { return UTF8_TO_TCHAR(astro::GetBody(Body).name); }
+
+	// Limits how far auto exposure brightens a dark scene (scene luminance, cd/m^2),
+	// so a vessel in a planet's shadow doesn't brighten until every glow saturates
+	// to white.
+	inline void ClampExposure(FPostProcessSettings& Settings)
+	{
+		Settings.bOverride_AutoExposureMinBrightness = true;
+		Settings.AutoExposureMinBrightness = 0.35f;
+		Settings.bOverride_AutoExposureMaxBrightness = true;
+		Settings.AutoExposureMaxBrightness = 20.0f;
+	}
 }

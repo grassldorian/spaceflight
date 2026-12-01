@@ -23,6 +23,7 @@ public class PlanetSimTests : ModuleRules
 			"ProceduralMeshComponent",
 			"AstroCore",
 			"VesselCore",
+			"TerrainCore",
 			"PlanetSim",
 		});
 	}

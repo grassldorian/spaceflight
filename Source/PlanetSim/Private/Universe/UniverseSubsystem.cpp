@@ -11,7 +11,7 @@ void UUniverseSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 double UUniverseSubsystem::DefaultStartTime()
 {
-	return astro::SecondsSinceJ2000FromCalendar({2026, 12, 1, 12, 0, 0.0});
+	return astro::SecondsSinceJ2000FromCalendar({2026, 12, 1, 15, 0, 0.0});
 }
 
 FString UUniverseSubsystem::GetDateTimeString() const

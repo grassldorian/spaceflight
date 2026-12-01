@@ -31,11 +31,14 @@ $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
 # run as Unreal automation tests; this script only adds the standalone main().
 $testCaseDir = Join-Path $root 'Source\PlanetSimTests\Private\AstroCore'
 $vesselTestDir = Join-Path $root 'Source\PlanetSimTests\Private\VesselCore'
+$terrainTestDir = Join-Path $root 'Source\PlanetSimTests\Private\TerrainCore'
 $sources = @()
 $sources += Get-ChildItem -Path (Join-Path $root 'Source\AstroCore\Private\Astro') -Filter '*.cpp'
 $sources += Get-ChildItem -Path (Join-Path $root 'Source\VesselCore\Private\Vessel') -Filter '*.cpp'
+$sources += Get-ChildItem -Path (Join-Path $root 'Source\TerrainCore\Private\Terrain') -Filter '*.cpp'
 $sources += Get-ChildItem -Path $testCaseDir -Filter '*.cpp'
 if (Test-Path $vesselTestDir) { $sources += Get-ChildItem -Path $vesselTestDir -Filter '*.cpp' }
+if (Test-Path $terrainTestDir) { $sources += Get-ChildItem -Path $terrainTestDir -Filter '*.cpp' }
 $sources += Get-Item -Path (Join-Path $PSScriptRoot 'TestMain.cpp')
 
 $configFlags = if ($Config -eq 'Debug') { @('/Od', '/Zi', '/MDd', '/RTC1') } else { @('/O2', '/MD', '/DNDEBUG') }
@@ -44,6 +47,7 @@ $configFlags = if ($Config -eq 'Debug') { @('/Od', '/Zi', '/MDd', '/RTC1') } els
 $rspLines = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/permissive-', '/utf-8', '/fp:precise') + $configFlags
 $rspLines += '/I"' + (Join-Path $root 'Source\AstroCore\Public') + '"'
 $rspLines += '/I"' + (Join-Path $root 'Source\VesselCore\Public') + '"'
+$rspLines += '/I"' + (Join-Path $root 'Source\TerrainCore\Public') + '"'
 $rspLines += '/I"' + $testCaseDir + '"'
 $rspLines += '/FeAstroTests.exe'
 $rspLines += $sources | ForEach-Object { '"' + $_.FullName + '"' }

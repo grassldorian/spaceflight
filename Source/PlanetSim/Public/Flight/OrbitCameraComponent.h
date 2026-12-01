@@ -21,6 +21,8 @@ public:
 	void SetDirector(AUniverseDirector* InDirector);
 	void AddYawPitch(float DeltaYawDeg, float DeltaPitchDeg);
 	void Zoom(float Factor);
+	// Buffeting, 0 (none) .. ~1.5 (violent); the vessel's effects set it every frame.
+	void SetShake(float Amount) { ShakeAmount = Amount; }
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -36,4 +38,5 @@ public:
 
 private:
 	TWeakObjectPtr<AUniverseDirector> Director;
+	float ShakeAmount = 0.0f;
 };

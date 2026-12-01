@@ -1,0 +1,18 @@
+{
+	"_comment": "Mars lander on a transfer stage. Stage 0 lights the transfer engine, 1 drops the transfer stage before entry, 2 drops the 9 m heat shield and arms the parachute, 3 lights the descent engine. Start it in a parking orbit with PsParking Mars.",
+	"name": "MarsLander",
+	"parts": [
+		{ "part": "pod_c1" },
+		{ "part": "parachute_m40", "parent": 0, "parentNode": "top", "node": "bottom", "stage": 2 },
+		{ "part": "tank_proc_hypergolic", "parent": 0, "parentNode": "bottom", "node": "top", "diameter": 3.0, "length": 0.8 },
+		{ "part": "engine_ld120", "parent": 2, "parentNode": "bottom", "node": "top", "stage": 3 },
+		{ "part": "leg_l3", "parent": 2, "surface": true, "offset": [1.5000, 0.0000, -0.35], "rotation": [1.000000, 0, 0, 0.000000], "symmetry": 0 },
+		{ "part": "leg_l3", "parent": 2, "surface": true, "offset": [-0.7500, 1.2990, -0.35], "rotation": [0.500000, 0, 0, 0.866025], "symmetry": 0 },
+		{ "part": "leg_l3", "parent": 2, "surface": true, "offset": [-0.7500, -1.2990, -0.35], "rotation": [-0.500000, 0, 0, 0.866025], "symmetry": 0 },
+		{ "part": "decoupler_sd37", "parent": 3, "parentNode": "bottom", "node": "top", "stage": 2 },
+		{ "part": "heatshield_h90", "parent": 7, "parentNode": "bottom", "node": "top" },
+		{ "part": "decoupler_sd37", "parent": 8, "parentNode": "bottom", "node": "top", "stage": 1 },
+		{ "part": "tank_kt37_10", "parent": 9, "parentNode": "bottom", "node": "top" },
+		{ "part": "engine_kv980", "parent": 10, "parentNode": "bottom", "node": "top", "stage": 0 }
+	]
+}

@@ -17,12 +17,14 @@ public class PlanetSim : ModuleRules
 			"PhysicsCore",
 			"RenderCore",
 			"RHI",
+			"AudioExtensions",
 			"Chaos",
 			"Json",
 			"Slate",
 			"SlateCore",
 			"AstroCore",
 			"VesselCore",
+			"TerrainCore",
 		});
 	}
 }

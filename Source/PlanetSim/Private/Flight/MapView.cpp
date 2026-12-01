@@ -10,7 +10,7 @@
 
 namespace MapViewPrivate
 {
-	constexpr double MaxDistance = 3.0e9;  // m: the whole Earth-Moon system with room to spare
+	constexpr double MaxDistance = 6.0e11;  // m: out past Mars's orbit
 	constexpr double ZoomStep = 1.25;
 }
 
@@ -21,6 +21,7 @@ AMapView::AMapView()
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	RootComponent = Camera;
 	Camera->SetFieldOfView(60.0f);
+	PlanetSim::ClampExposure(Camera->PostProcessSettings);
 }
 
 void AMapView::SetDirector(AUniverseDirector* InDirector)
@@ -64,6 +65,10 @@ void AMapView::CycleFocus()
 	else if (FocusedBody == astro::BodyId::Earth)
 	{
 		FocusBody(astro::BodyId::Moon);
+	}
+	else if (FocusedBody == astro::BodyId::Moon)
+	{
+		FocusBody(astro::BodyId::Mars);
 	}
 	else
 	{

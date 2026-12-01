@@ -9,6 +9,9 @@ Source/AstroCore/                 Plain C++20, no UE types: orbits, Kepler solve
                                   planet positions and rotation, atmosphere models, rocketry maths.
                                   Built two ways: as a UE module, and as the standalone test exe
                                   in Tools/AstroTests.
+Source/TerrainCore/               Plain C++20, no UE types: cube-sphere mapping, height maps,
+                                  noise and craters (ported from SebLague), quadtree LOD, chunk
+                                  meshes. Also built into the standalone test exe.
 Source/VesselCore/                Plain C++20, no UE types: resources, part definitions, crafts,
                                   mass properties, fuel flow, engines, staging, splitting, delta-v.
                                   Also built into the standalone test exe.
@@ -19,7 +22,12 @@ Source/PlanetSimEditor/           Editor tools: elevation → cube-face tiles, d
                                   cloud-noise baker, part validator
 Source/PlanetSimTests/            Automation tests; Private/AstroCore/ and Private/VesselCore/ hold
                                   the cases shared with the standalone runner
-Tools/ue.ps1                      build / test / editor / projectfiles helper
+Tools/ue.ps1                      build / test / editor / projectfiles / content helper
+Tools/Content/make_assets.py      Builds the materials under Content/PlanetSim (editor Python)
+Tools/shots.ps1                   Captures named screenshot scenes (pad, liftoff, reentry, ...)
+Tools/Terrain/make_tiles.py       Raw downloads -> cube-face heights, colour and cloud textures, star CSV
+Data/Terrain/<Body>/              heights.r16 (6 faces x 1537^2 int16) + terrain.json
+Data/Stars/bsc5.csv               Yale Bright Star Catalog
 Data/Parts/*.json                 Part catalog (loaded at startup by UPartCatalogSubsystem)
 Data/Crafts/*.craft.json          Craft designs (the hangar will save here in Phase 3)
 Shaders/                          Ported SebLague HLSL (.ush/.usf), registered with
@@ -173,23 +181,76 @@ Pure logic lives in `Vessel/Aerothermal.h` (VesselCore) and is tested standalone
   - Earth's surface is ocean: buoyancy from each part's submerged share of its profile volume, plus water drag. The launch pad keeps its real collision.
   - Airless bodies are hard ground: spring-damper contact per point, stiffness bounded for the step size, with friction. Landing legs (the `leg` module) are softer and survive harder landings.
   - A part that touches down faster than its `crashTolerance` breaks.
-- **Flight conditions** (`AVessel::GetConditions`): dynamic pressure and max-Q, Mach, g-force (thrust + aero + contact), hottest part, ablator used, splashed or landed. The HUD shows them. Parts glow orange to white as their skin passes 800 K (a stand-in for Phase 6's plasma).
+- **Flight conditions** (`AVessel::GetConditions`): dynamic pressure and max-Q, Mach, g-force (thrust + aero + contact), hottest part, ablator used, splashed or landed. The HUD shows them.
 - **SAS stiffness:** the rate loop closes in 2.5 physics steps (at least 0.1 s), and pointing asks for 1.2 rad/s per radian of error, capped at 0.25 rad/s. Before, a capsule's small inertia gave SAS only ~8 kN·m per radian of error, against ~30 kN·m per radian of aerodynamic torque.
 - **Vessels never sleep.** A body with zero velocity (off rails, coasting at the frame origin) would fall asleep, and a sleeping Chaos body ignores torque (forces wake it, torques don't). SAS then barely turned the vessel after a time warp. `ApplyMassProperties` sets `ESleepType::NeverSleep`.
 - **Not built yet:** wings and fins (lift), joint stress, terrain (contact is against the smooth sphere), wind.
 
-## Rendering
-- **Terrain:** cube-sphere quadtree of 33×33-vertex chunks with skirts, split by on-screen error (max depth about 18 for Earth). Generated asynchronously; positions stored as doubles relative to the origin. Collision only near the vessel.
-- **Heights:** real elevation data (16-bit cube-face tiles) plus SebLague's ported fractal, ridge and crater noise.
-- **Shading:** global colour maps (streaming virtual textures) seen from orbit, blending to SebLague's ported slope/height triplanar biome shading up close.
-- **Atmosphere:** UE SkyAtmosphere moves to the current SOI body. SebLague's ported post-process atmosphere covers every other body.
-- **Clouds:** UE Volumetric Cloud on Earth, with noise baked by the ported Clouds generator, plus a 2D shell for distant views.
-- **Ocean:** SebLague's ported post-process ocean.
-- **Sky and light:** sun light aimed from the sun to the origin; planet-shadow maths; star field from the Yale Bright Star Catalog.
-- **GTX 1060 budget:** Lumen and Nanite off, cascaded shadows, TSR, scalability presets.
+## VFX and audio (built in Phase 6)
+The colour and shape maths is in `FX/FxMath.h` (`PlanetSimFx`), free of actors and tested on its own. Everything is drawn without Niagara or MetaSounds, so it all lives in C++ and needs no hand-made assets.
+- **Materials** are scripted: `Tools/ue.ps1 content` runs `Tools/Content/make_assets.py` in a headless editor and writes them to `Content/PlanetSim/Materials` (stored with git-lfs). Rerun it after changing the script.
+  - `M_Part`: the lit part material, with `Color` and `Emissive` parameters.
+  - `M_FxMesh`: additive, unlit, two-sided. Vertex colour × alpha × `Intensity`, blended between a soft core and a Fresnel rim by `RimMix`. Used by plumes, plasma and the vapour cone.
+  - `M_ParticleAdditive` / `M_ParticleTranslucent`: soft round sprites that take colour and alpha from per-instance custom data.
+- **Particles** (`AFxManager`, one per world, owned by the director): a CPU pool of up to 5,000 billboards drawn through two instanced static meshes (additive and translucent), turned to face the camera every frame. Each particle has a lifetime, start/end size and colour, drag towards the local air and buoyant rise. They move with the floating origin (`ApplyFrameChange`) and are cleared when the frame is rebuilt or the game goes on rails.
+- **Per vessel** (`UVesselFxComponent`, updated from the vessel's physics tick):
+  - **Plumes:** one procedural mesh per burning engine, from the nozzle along the exhaust. Ambient pressure sets the shape: a column 1.15× the exit radius wide with up to five shock diamonds at sea level, opening to 7× the exit radius and 24 exit radii long in vacuum, and dimmer as it spreads. Colour comes from the propellants (kerolox orange, hydrolox and methalox blue, solids pale yellow). One point light stands in for all the engines.
+  - **Smoke and steam** from the end of each flame, thick in dense air (solids and kerosene smoke, hydrogen and methane steam). Below 150 m, ground clouds billow out across the pad or the sea.
+  - **Plasma:** a glowing envelope sized from the vessel's extent along and across the airflow: a bright shock layer standing off the front, wrapping the body and trailing a wake up to 4× longer as heating rises. Its strength comes from the peak Sutton–Graves flux (none below 50 kW/m², full at 650 kW/m²). Its colour shifts from orange at orbital speed to pink by 9.5 km/s and violet by 11 km/s. Sparks stream off the hot side.
+  - **Heat glow:** each part's `Emissive` follows its skin temperature as a black-body colour, from 750 K (dull red) towards white.
+  - **Vapour cone** around Mach 1 in dense air.
+  - **Camera shake** from dynamic pressure, plasma, engines near the ground, and kicks from staging, explosions and splashdown.
+  - **Events:** an explosion when a part is destroyed (larger with more propellant aboard, smaller for a burn-up), a puff at each separation, a splash on touchdown in water.
+- **Audio:** `UPlanetSimSynth` is a procedural sound wave (white/brown noise through a low-pass filter, plus a low sine), so there are no sound files. Only the active vessel is heard, from the cockpit (not spatialised).
+  - Engine rumble grows with thrust. With falling air pressure it gets quieter and duller (35% level in vacuum, only what carries through the structure).
+  - Wind and plasma roar with dynamic pressure and heating, and brighten with Mach.
+  - Staging thumps, explosions and splashes are one-shot decays.
+- **Exposure** is clamped (EV100 0.35–20, `PlanetSim::ClampExposure`) so a vessel in shadow doesn't brighten until every glow turns white.
+- **Not built yet:** heat haze, a ribbon wake trail, RCS puffs, landing dust, sound files (the synth is a placeholder).
+
+## Planets (built in Phase 7)
+Pure logic is in TerrainCore (`terrain::`), tested standalone; Unreal side in `Planets/`.
+- **Data pipeline:** `Tools/Terrain/make_tiles.py` (numpy + Pillow) reads the raw downloads in `Data/Raw` and resamples them onto the six cube faces:
+  - Heights: 1537 × 1537 int16 per face on grid nodes, so neighbouring faces share their edges (`Data/Terrain/<Body>/heights.r16`, git-lfs). Moon from LOLA (half-metre steps, about 1.8 km apart), Earth from ETOPO1 (metres, about 6.5 km apart). `terrain.json` records probe heights read straight from the source (the Apollo 11 site is −1,921 m), which the tests compare against.
+  - Colour: 2048² textures per face on texel centres (`Data/Raw/derived`, imported by `Tools/ue.ps1 content` into `Content/PlanetSim/Bodies/<Body>`). Earth's alpha is the water mask.
+  - Clouds: procedural 2048² faces (domain-warped noise shaped by the climate belts: wet tropics, dry subtropics, stormy mid-latitudes).
+- **Cube sphere:** equal-angle mapping `normalize(n + a·tan(πu/4) + b·tan(πv/4))`; the equatorial faces have east along u and north along v (`Terrain/CubeSphere.h`).
+- **Surface height** (`TerrainModel::Height`): the height map (Catmull-Rom within a face) plus detail finer than the data, then flattened around launch sites:
+  - Moon: fractal simplex relief (4 km down to metres, a few degrees of slope at every scale) and craters from 1.2 km radius down to 3 m. Craters come from a hashed 3D cell lattice per octave: each cell may own one crater, centred on the sphere, with SebLague's crater shape (cavity, flat floor, raised rim, smooth min/max). Sizes halve each octave with the cell size, which gives the lunar N ∝ D⁻² size distribution.
+  - Earth: fractal relief scaled up inland and with height, ridge noise above 800 m, flat coastal plains, nothing under the sea. The pad sits on a disc flattened to sea level (1.5 km, blended out to 4 km).
+  - A feature size drops octaves and craters finer than it (fading out between 4× and 2× the size), so coarse chunks are prefiltered.
+  - Earth's water is wherever the height is below zero; the visible and solid surface there is sea level.
+- **Quadtree** (`Terrain/Quadtree.h`): each face splits while the camera is closer than 1.6 chunk edges, down to about 1.2 m between vertices (level 19 on Earth, 17 on the Moon); chunks beyond the horizon stay coarse. A chunk's height range comes from its built mesh (children inherit it); a chunk whose range is only inherited can split at most two levels further, so refinement advances level by level instead of exploding with the whole planet's height range. About 700 chunks are drawn standing on the pad, about 180 from 400 km.
+- **Chunks** are 32 × 32 quads plus a skirt, built on worker threads (`UE::Tasks`, 16 at a time, 16 uploads per frame) into pooled `UProceduralMeshComponent`s. Positions are relative to each chunk's centre, the chunk is placed relative to the body actor, and the actor at the body's centre in body-fixed axes, so floats stay precise at 1:1. Until a chunk is built its nearest built ancestor is drawn in its place; up to 2,500 built chunks are kept and the least recently used are evicted. The deepest six levels cast shadows.
+- **Vertex colours** carry shading hints: R water (any height below zero), G how much finer the chunk is than the height data, B brightness variation. `M_Terrain` takes water and coastlines from the vertices close up and from the texture's alpha far away, so coastlines follow the smooth heights instead of 5 km texels.
+- **Shading** (`M_Terrain`): colour texture × tint × vertex brightness, desaturated for the Moon (the LROC map is warmer than the eye sees it); water gets a dark sea colour close up and low roughness with higher specular, which gives the sun glint from orbit.
+- **Clouds:** Earth has a lit translucent shell 6 km up (96 × 96 quads per face, grayscale face textures with a finer copy of the map breaking up the edges), drawn from 40 km up and fading out by 12 km so it doesn't sit flat over the launch site.
+- **Atmosphere:** the UE SkyAtmosphere at Earth (Phase 1). It can't be scaled, so Earth in scaled space has none.
+- **Contact** uses the same surface: each hull point is tested against `SurfaceHeight` at its body-fixed direction, pushes along the terrain normal, and counts as water (buoyancy) where the height is below zero. The HUD shows the height above the ground below 20 km; crashes and lost vessels are judged against the ground, and on-rails warp around airless bodies stays above the highest terrain.
+- **Sky** (`ASkyActor`): the Yale Bright Star Catalog as small additive quads on a sphere 4 million km out (beyond every body drawn in 3D, so planets hide the stars behind them), centred on the camera and rotated from ecliptic J2000 each frame. Colour from B−V, brightness 10^(−0.24 m) (compressed like the eye). The planets are points at their ephemeris directions with Mallama & Hilton (2018) magnitudes; on 2026-12-01 Mars is magnitude 0.5, beside Jupiter. Daylight and a sunlit planet in view hide them through auto exposure.
+- **Scaled space:** a body farther than the render distance (1 million km) is shrunk towards the camera to half that distance, keeping its apparent size; its terrain still refines for the true camera distance (a handful of coarse chunks).
+- **Not built yet:** normal maps for far views, the ported post-process atmosphere for bodies other than Earth, the post-process ocean (waves, depth colour), volumetric clouds, cloud shadows, other planets' surfaces (Phase 8), terrain textures up close beyond vertex shading.
+- **GTX 1060:** about 10–12 ms per frame in every planet scene captured (pad, low orbit, high orbit, on the Moon).
 
 ## SebLague reuse map
 See `ThirdParty/SebLague/NOTICE.md` for the file-by-file list and status.
+
+## Solar System and missions (built in Phase 8)
+- **Interplanetary planning** (`Astro/Planner.h`):
+  - `SolveLambert`: universal-variable Lambert solver (prograde about the ecliptic pole, no extra revolutions).
+  - `FindTransferWindow`: a grid over departure dates and flight times (Hohmann ±50%) polished by Nelder–Mead, minimising ejection delta-v from the parking orbit plus half the arrival speed, plus 1.5 m/s per day of waiting so the nearest good window wins. From 2026-12-01 the Mars window is open at once: 260-day flight, 2.94 km/s arriving.
+  - `PlanInterplanetaryTransfer`: the ejection hyperbola for the window's departure excess velocity. A burn point needs to lie within the hyperbola's turn angle of the asymptote; points closer need an outward flight-path angle, solved from the hyperbola's geometry. The planner scans one parking orbit for the cheapest point (the asymptote is usually out of the parking plane), then Newton steps on the burn until the predicted trajectory enters the target's SOI near the wanted periapsis. From a parking orbit lined up with the window it is 3.97 km/s; from a badly tilted one it still works but costs far more.
+  - `PlanCorrection` aims at a sibling planet from a planet's SOI or at a planet from the Sun's SOI (prediction horizons scale with the target's year), and `PlanPeriapsisChange` sets the periapsis directly once inside the target's SOI (final entry aim).
+  - The director picks the interplanetary planner for a planet target, predicts trajectories 500 days ahead, and `PlaceActiveVesselInParkingOrbitFor` (cheat `PsParking`) parks the vessel in the plane of the next window, as a launch timed for it would.
+  - Flown in the test: ejection (a five-minute finite burn that misses slightly), a 90 m/s correction a month out, 0.1 m/s two weeks out, 0.3 m/s inside Mars's SOI: periapsis 24 km against an aim of 25 km.
+- **Mars:** MOLA heights (about 3.5 km apart) with Mars detail (rolling relief, fewer and softer craters), the Viking colour mosaic, and the sky atmosphere moved to Mars whenever it is the nearest atmosphere: thin Rayleigh scattering, strong dust (Mie) scattering that absorbs blue, so the sky is butterscotch with a bright glow around the Sun.
+- **Mars entry, descent and landing:** the MarsLander (transfer stage, 9 m H-90 aeroshell, pod, M-40 supersonic parachute, hypergolic tank, LD-120 descent engine, three legs). The aeroshell keeps the ballistic coefficient near 195 kg/m²: in the test the entry peaks at 4.3 g and 204 kW/m² at 37 km; the shield comes off and the parachute opens at 8.6 km and 520 m/s, slows the lander to 82 m/s; the engine lights at 1.2 km, the parachute is cut, and the lander touches down on MOLA terrain. A standalone aero test flies the same entry stack through the Mars atmosphere model.
+- **Parachutes** open by height above the ground (Mars's surface spans −8 to +21 km). Rails warp never passes a low periapsis and stops at once if it finds itself below the atmosphere.
+- **Every planet** has a body actor: Mercury with procedural craters, Venus, Jupiter, Saturn and Neptune with colour maps, Uranus flat; gas giants are smooth spheres with shallow quadtrees. Saturn has its main rings (C, B, Cassini division, A) as a lit translucent annulus.
+- **Scaled space** is measured from the camera, so the map view (now out to 600 million km, with Mars in its focus cycle) sees far bodies where they are.
+- **Main menu / Space Center** (`AMainMenuHUD`, `mode=menu`, the standalone game's default): the live launch site behind a panel of choices; Esc (F10 in the editor) returns from flight.
+- **Not built yet:** docking, rovers and wheels, moons other than ours (Phobos, Deimos, the Galilean moons, Titan), gas giant atmospheres and their crushing depths, atmospheres for more than one body at a time (only the nearest of Earth and Mars has one), launch-window guidance for timing a launch from the pad.
+- **GTX 1060:** 9–12 ms per frame in every scene captured, including Mars orbit, the Martian surface and Saturn.
 
 ## Verification
 - **AstroCore + VesselCore standalone:** `Tools/AstroTests/build_tests.ps1` builds and runs the tests with MSVC only.
@@ -202,6 +263,10 @@ See `ThirdParty/SebLague/NOTICE.md` for the file-by-file list and status.
   - The Phase 4 milestone: from a 200 km parking orbit, plan the Moon transfer, warp to it and fly it, plan and fly a mid-course correction, then capture into low lunar orbit, all with maneuver nodes.
   - The torque response after a rails warp (the sleeping-body bug).
   - Phase 5 (`PlanetSim.Aero.*`): realistic max-Q on the ascent. The capsule survives LEO and 11 km/s reentries with its shield and splashes down under the parachute; without the shield it burns up.
+  - Phase 6 (`PlanetSim.Fx.*`): the plume is far wider in vacuum than at sea level and the engine sounds muffled; 7.8 and 11 km/s reentries glow, throw sparks, shake and roar; separations and explosions make particles that die away.
+  - Phase 8 (`PlanetSim.Mars.*`): from a parking orbit lined up with the window, plan and fly the ejection, two mid-course corrections and a final one inside Mars's SOI (periapsis within 10 km of the aim); and from that approach, entry behind the aeroshell, parachute, powered landing on MOLA terrain. Standalone tests cover the Lambert solver, the December 2026 window, the transfer and correction planners, the final periapsis correction and a Mars entry in the aero model.
+  - Phase 7 (`PlanetSim.Planets.*`): terrain refines to full detail around the pad and coarsens from orbit; a lander descends under a simple controller and touches down at Tranquility Base on LOLA terrain (ground 1,894 m below the reference sphere, LOLA 1,920 m); the star catalogue loads and Mars sits within 0.002° of its ephemeris direction at a believable magnitude; the Moon in scaled space keeps its apparent size. Standalone TerrainCore tests cover the cube mapping, noise, craters (no seams), height-map sampling across face edges, quadtree tiling and chunk meshes, and check the Moon and Earth data at known places.
+- **Screenshots:** `Tools/shots.ps1 <names>` runs the game for each named scene (pad, liftoff, ascent, vacuum, map, reentry, lunarreturn, chute) and saves `Saved/Shots/<name>.png`. The effects were tuned this way, since the automation tests run without rendering.
 - **UE automation:** `Tools/ue.ps1 test` builds the editor and runs every `PlanetSim.*` test headless (`-NullRHI`). It reads the results from `Saved/Logs/AutomationTests.log`.
 - **Functional test maps:** scripted ascent to orbit, reentry with and without a shield, staging splits, craft JSON round trip, long-warp drift.
 

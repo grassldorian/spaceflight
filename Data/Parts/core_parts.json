@@ -304,6 +304,83 @@
 			],
 			"leg": { "stiffness": 60000, "damping": 12000 },
 			"crashTolerance": 15
+		},
+		{
+			"id": "engine_ld45",
+			"name": "LD-45 Descent Engine",
+			"category": "Propulsion",
+			"description": "Pressure-fed hypergolic landing engine: 45 kN, throttles down to 10% so a lander can hover.",
+			"dryMass": 250,
+			"color": [0.55, 0.5, 0.42],
+			"profile": [[-0.9, 0.6], [-0.1, 0.3], [0.3, 0.3], [0.5, 0.45]],
+			"nodes": [
+				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 2.4 },
+				{ "id": "bottom", "position": [0, 0, -0.9], "direction": [0, 0, -1], "size": 1.2 }
+			],
+			"engine": { "thrustVacuum": 45000, "ispVacuum": 311, "ispSeaLevel": 220, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.1, "gimbal": 6.0, "thrustPoint": [0, 0, -0.9] }
+		},
+		{
+			"id": "tank_proc_hypergolic",
+			"name": "Procedural Hypergolic Tank",
+			"category": "Fuel",
+			"description": "NTO/UDMH tank (O/F 1.6) of any diameter and length: storable propellants for landers and spacecraft.",
+			"dryMass": 0,
+			"color": [0.82, 0.8, 0.74],
+			"profile": [[-0.5, 1.5], [0.5, 1.5]],
+			"nodes": [
+				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
+				{ "id": "bottom", "position": [0, 0, -0.5], "direction": [0, 0, -1], "size": 3.0 }
+			],
+			"tank": {},
+			"procedural": { "kind": "tank", "diameter": [0.6, 10.0, 3.0], "length": [0.5, 30.0, 1.0], "mixture": { "NTO": 1.6, "UDMH": 1.0 }, "fill": 0.95, "dryMassPerVolume": 60 }
+		},
+		{
+			"id": "engine_ld120",
+			"name": "LD-120 Descent Engine",
+			"category": "Propulsion",
+			"description": "Hypergolic landing engine for heavier landers: 120 kN, throttles down to 12%.",
+			"dryMass": 500,
+			"color": [0.55, 0.5, 0.42],
+			"profile": [[-1.2, 0.9], [-0.2, 0.45], [0.3, 0.45], [0.5, 0.6]],
+			"nodes": [
+				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
+				{ "id": "bottom", "position": [0, 0, -1.2], "direction": [0, 0, -1], "size": 1.8 }
+			],
+			"engine": { "thrustVacuum": 120000, "ispVacuum": 318, "ispSeaLevel": 250, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.12, "gimbal": 6.0, "thrustPoint": [0, 0, -1.2] }
+		},
+		{
+			"id": "heatshield_h90",
+			"name": "H-90 Heat Shield",
+			"category": "Thermal",
+			"description": "Wide 9 m aeroshell for landing on Mars: the large area keeps the ballistic coefficient low enough to slow down in thin air. 700 kg of ablator.",
+			"dryMass": 1800,
+			"color": [0.35, 0.22, 0.15],
+			"profile": [[-0.25, 4.5], [0.25, 4.5]],
+			"nodes": [
+				{ "id": "top", "position": [0, 0, 0.25], "direction": [0, 0, 1], "size": 3.7 },
+				{ "id": "bottom", "position": [0, 0, -0.25], "direction": [0, 0, -1], "size": 3.7 }
+			],
+			"tank": { "Ablator": 700 },
+			"heatShield": { "ablationStart": 1200, "heatOfAblation": 25000000.0, "ablationConductance": 2000 },
+			"maxTemperature": 3300,
+			"skinMassPerArea": 25,
+			"emissivity": 0.9,
+			"crashTolerance": 12
+		},
+		{
+			"id": "parachute_m40",
+			"name": "M-40 Supersonic Parachute",
+			"category": "Utility",
+			"description": "40 m disk-gap-band parachute for Mars: opens below 9 km while still supersonic (under 550 m/s). Cut it (PsCutChute) before the powered landing.",
+			"dryMass": 220,
+			"color": [0.92, 0.92, 0.9],
+			"profile": [[0.0, 0.35], [0.35, 0.3], [0.5, 0.1]],
+			"nodes": [
+				{ "id": "bottom", "position": [0, 0, 0.0], "direction": [0, 0, -1], "size": 0.7 }
+			],
+			"parachute": { "diameter": 40, "dragCoefficient": 0.6, "deployAltitude": 9000, "maxDeploySpeed": 550, "deployTime": 3, "maxDynamicPressure": 15000 },
+			"maxTemperature": 1600,
+			"crashTolerance": 10
 		}
 	]
 }

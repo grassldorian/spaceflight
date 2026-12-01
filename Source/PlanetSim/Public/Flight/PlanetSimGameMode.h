@@ -14,7 +14,9 @@ class AUniverseDirector;
 //  - mode=flight (default): the universe director spawns Earth, Moon and the
 //    launch pad, then stands the craft (?craft=<name>) on the pad;
 //  - mode=hangar: the hangar director builds the assembly yard and loads the
-//    craft for editing.
+//    craft for editing;
+//  - mode=menu: the flight scene with the main menu over it (the default for the
+//    standalone game).
 UCLASS()
 class PLANETSIM_API APlanetSimGameMode : public AGameModeBase
 {
@@ -56,4 +58,5 @@ private:
 	TObjectPtr<AHangarDirector> Hangar;
 
 	bool bHangarMode = false;
+	bool bMenuMode = false;
 };
