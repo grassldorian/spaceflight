@@ -76,7 +76,9 @@ bool FTerrainRefinesTest::RunTest(const FString& Parameters)
 		AddInfo(FString::Printf(TEXT("Earth from 400 km: %d chunks, deepest level %d"), EarthActor->GetVisibleChunkCount(),
 			EarthActor->GetDeepestVisibleLevel()));
 		TestTrue(TEXT("coarser from orbit"), EarthActor->GetDeepestVisibleLevel() < EarthActor->GetMaxLevel() - 4);
-		TestEqual(TEXT("clouds drawn from orbit"), EarthActor->GetCloudFade(), 1.0f);
+		// From low orbit the volumetric clouds draw the weather; the flat shell is for far views.
+		TestEqual(TEXT("volumetric clouds from orbit"), Director.GetVolumetricCloudFade(), 1.0f);
+		TestEqual(TEXT("no flat shell from low orbit"), EarthActor->GetCloudFade(), 0.0f);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

@@ -5,12 +5,14 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Containers/Ticker.h"
 #include "Misc/CommandLine.h"
 #include "TimerManager.h"
 #include "RHI.h"
 #include "UnrealClient.h"
 
 #include "EngineUtils.h"
+#include "Flight/QualitySettings.h"
 #include "Hangar/HangarDirector.h"
 #include "Planets/SkyActor.h"
 #include "Universe/AstroConversions.h"
@@ -112,6 +114,7 @@ void APlanetSimGameMode::HandleStartingNewPlayer_Implementation(APlayerControlle
 void APlanetSimGameMode::StartPlay()
 {
 	Super::StartPlay();
+	PlanetSimQuality::ApplySaved();
 	// Dev aid: -PsCommands="PsOrbit 200;PsMap" runs console commands once the scene is up.
 	FString Commands;
 	if (FParse::Value(FCommandLine::Get(), TEXT("PsCommands="), Commands, false))
@@ -137,8 +140,71 @@ void APlanetSimGameMode::StartPlay()
 	}
 	float Delay = 8.0f;
 	FParse::Value(FCommandLine::Get(), TEXT("PsScreenshotDelay="), Delay);
-	FTimerHandle ShotTimer, ExitTimer;
-	GetWorldTimerManager().SetTimer(ShotTimer, FTimerDelegate::CreateWeakLambda(this, [this, ShotPath]() {
+	// -PsPauseAt=<s> pauses the game that many seconds in (after the scene is set up), so
+	// the shot shows a still scene the renderer has had time to settle on. The shot then
+	// runs on real time, since game-time timers stop while paused.
+	float PauseAt = -1.0f;
+	FParse::Value(FCommandLine::Get(), TEXT("PsPauseAt="), PauseAt);
+	const bool bRealTime = PauseAt > 0.0f;
+	TWeakObjectPtr<APlanetSimGameMode> WeakThis(this);
+	auto Schedule = [this, bRealTime, WeakThis](float Seconds, TFunction<void()> Action) {
+		if (bRealTime)
+		{
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, Action](float) {
+				if (WeakThis.IsValid())
+				{
+					Action();
+				}
+				return false;
+			}), Seconds);
+		}
+		else
+		{
+			FTimerHandle Handle;
+			GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [Action]() { Action(); }), Seconds, false);
+		}
+	};
+	if (bRealTime)
+	{
+		FTimerHandle PauseTimer;
+		GetWorldTimerManager().SetTimer(PauseTimer, FTimerDelegate::CreateWeakLambda(this, [this]() {
+			if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+			{
+				SetPause(Controller);
+				UE_LOG(LogPlanetSim, Display, TEXT("Paused for the screenshot"));
+			}
+		}), PauseAt, false);
+	}
+	// Frame times averaged over the frames before the shot (a single frame wobbles by a
+	// millisecond); -PsProfileGPU also logs a GPU profile of one of them.
+	struct FFrameAverage
+	{
+		int32 Frames = 0;
+		double Seconds = 0.0, GameThread = 0.0, RenderThread = 0.0, Gpu = 0.0;
+		FTSTicker::FDelegateHandle Handle;
+	};
+	TSharedRef<FFrameAverage> Average = MakeShared<FFrameAverage>();
+	Schedule(FMath::Max(Delay - 2.0f, 0.1f), [Average]() {
+		Average->Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Average](float DeltaTime) {
+			++Average->Frames;
+			Average->Seconds += FApp::GetDeltaTime();
+			Average->GameThread += FPlatformTime::ToMilliseconds(GGameThreadTime);
+			Average->RenderThread += FPlatformTime::ToMilliseconds(GRenderThreadTime);
+			Average->Gpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+			return true;
+		}));
+	});
+	if (FParse::Param(FCommandLine::Get(), TEXT("PsProfileGPU")))
+	{
+		// Before the averaged frames: the profiled frame itself is slow.
+		Schedule(FMath::Max(Delay - 3.0f, 0.1f), [this]() {
+			if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+			{
+				Controller->ConsoleCommand(TEXT("ProfileGPU"));
+			}
+		});
+	}
+	Schedule(Delay, [this, ShotPath, Average]() {
 		FScreenshotRequest::RequestScreenshot(ShotPath, /*bShowUI=*/true, /*bAddFilenameSuffix=*/false);
 		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
 		{
@@ -163,12 +229,14 @@ void APlanetSimGameMode::StartPlay()
 				}
 			}
 		}
-		// Frame timing at the moment of the shot, for performance checks.
-		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms)"), FApp::GetDeltaTime() * 1000.0,
-			FPlatformTime::ToMilliseconds(GGameThreadTime), FPlatformTime::ToMilliseconds(GRenderThreadTime),
-			FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
-	}), Delay, false);
-	GetWorldTimerManager().SetTimer(ExitTimer, FTimerDelegate::CreateLambda([]() { FPlatformMisc::RequestExit(false); }), Delay + 2.0f, false);
+		// Frame timing before the shot, for performance checks.
+		FTSTicker::GetCoreTicker().RemoveTicker(Average->Handle);
+		const double Frames = FMath::Max(Average->Frames, 1);
+		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms; mean of %d frames)"),
+			Average->Frames > 0 ? Average->Seconds * 1000.0 / Frames : FApp::GetDeltaTime() * 1000.0, Average->GameThread / Frames,
+			Average->RenderThread / Frames, Average->Gpu / Frames, Average->Frames);
+	});
+	Schedule(Delay + 2.0f, []() { FPlatformMisc::RequestExit(false); });
 }
 
 void APlanetSimGameMode::TravelToHangar(const UObject* WorldContext, const FString& CraftName)

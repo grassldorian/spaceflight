@@ -8,6 +8,7 @@
 			"description": "Uncrewed control capsule with reaction wheels. 3.7 m base.",
 			"dryMass": 3000,
 			"color": [0.86, 0.86, 0.83],
+			"finish": "paint",
 			"profile": [[-1.0, 1.85], [-0.85, 1.85], [0.9, 0.75], [1.1, 0.35], [1.2, 0.0]],
 			"nodes": [
 				{ "id": "bottom", "position": [0, 0, -1.0], "direction": [0, 0, -1], "size": 3.7 },
@@ -24,6 +25,7 @@
 			"description": "3.7 m kerolox tank, 10 m long. 95 t of propellant.",
 			"dryMass": 4500,
 			"color": [0.92, 0.92, 0.94],
+			"finish": "paint",
 			"profile": [[-5.0, 1.85], [5.0, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 5.0], "direction": [0, 0, 1], "size": 3.7 },
@@ -38,6 +40,7 @@
 			"description": "3.7 m kerolox booster tank, 36 m long. 380 t of propellant.",
 			"dryMass": 22000,
 			"color": [0.93, 0.93, 0.95],
+			"finish": "paint",
 			"profile": [[-18.0, 1.85], [18.0, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 18.0], "direction": [0, 0, 1], "size": 3.7 },
@@ -52,6 +55,7 @@
 			"description": "Kerolox upper-stage engine with a large nozzle: 980 kN in vacuum, poor at sea level.",
 			"dryMass": 900,
 			"color": [0.25, 0.25, 0.27],
+			"finish": "metal",
 			"profile": [[-1.5, 1.55], [-0.2, 0.75], [0.6, 0.45], [1.0, 0.9], [1.5, 1.2]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 1.5], "direction": [0, 0, 1], "size": 3.7 },
@@ -74,6 +78,7 @@
 			"description": "Nine kerolox booster engines on one thrust structure: 7.6 MN at sea level, 8.3 MN in vacuum.",
 			"dryMass": 4500,
 			"color": [0.22, 0.22, 0.24],
+			"finish": "metal",
 			"profile": [[-1.6, 1.75], [-0.6, 1.5], [0.4, 1.6], [1.6, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 1.6], "direction": [0, 0, 1], "size": 3.7 },
@@ -96,6 +101,7 @@
 			"description": "Separates the stage below. Blocks fuel flow.",
 			"dryMass": 800,
 			"color": [0.55, 0.55, 0.58],
+			"finish": "metal",
 			"profile": [[-0.25, 1.85], [0.25, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.25], "direction": [0, 0, 1], "size": 3.7 },
@@ -110,6 +116,7 @@
 			"description": "Small solid rocket motor: 450 kN, burns about 60 s, cannot be throttled.",
 			"dryMass": 1800,
 			"color": [0.88, 0.88, 0.86],
+			"finish": "paint",
 			"profile": [[-6.0, 0.5], [-5.6, 0.6], [5.4, 0.6], [6.0, 0.15]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 6.0], "direction": [0, 0, 1], "size": 1.2 },
@@ -133,6 +140,7 @@
 			"description": "Small uncrewed control unit for satellites and upper stages.",
 			"dryMass": 150,
 			"color": [0.75, 0.68, 0.35],
+			"finish": "metal",
 			"profile": [[-0.25, 0.6], [0.25, 0.6]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.25], "direction": [0, 0, 1], "size": 1.2 },
@@ -147,6 +155,7 @@
 			"description": "Efficient hydrogen/oxygen upper-stage engine: 110 kN, Isp 451 s in vacuum.",
 			"dryMass": 300,
 			"color": [0.3, 0.3, 0.33],
+			"finish": "metal",
 			"profile": [[-1.2, 0.8], [-0.2, 0.35], [0.4, 0.3], [0.8, 0.5]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.8], "direction": [0, 0, 1], "size": 1.2 },
@@ -169,6 +178,7 @@
 			"description": "RP-1/LOX tank of any diameter (0.6-10 m) and length (0.5-60 m).",
 			"dryMass": 0,
 			"color": [0.92, 0.92, 0.94],
+			"finish": "paint",
 			"profile": [[-5.0, 1.85], [5.0, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 5.0], "direction": [0, 0, 1], "size": 3.7 },
@@ -190,7 +200,8 @@
 			"category": "Fuel",
 			"description": "LH2/LOX tank (O/F 6) of any diameter and length. Bulky: hydrogen is very light.",
 			"dryMass": 0,
-			"color": [0.96, 0.82, 0.62],
+			"color": [0.78, 0.4, 0.17],
+			"finish": "foam",
 			"profile": [[-2.0, 1.2], [2.0, 1.2]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 2.0], "direction": [0, 0, 1], "size": 2.4 },
@@ -213,6 +224,7 @@
 			"description": "Conical adapter between two diameters.",
 			"dryMass": 0,
 			"color": [0.7, 0.7, 0.72],
+			"finish": "paint",
 			"profile": [[-1.0, 1.85], [1.0, 1.2]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 1.0], "direction": [0, 0, 1], "size": 2.4 },
@@ -233,6 +245,7 @@
 			"description": "Ogive nose cone of any base diameter and length.",
 			"dryMass": 0,
 			"color": [0.9, 0.9, 0.9],
+			"finish": "paint",
 			"profile": [[-1.5, 0.6], [1.5, 0.0]],
 			"nodes": [
 				{ "id": "bottom", "position": [0, 0, -1.5], "direction": [0, 0, -1], "size": 1.2 }
@@ -251,6 +264,7 @@
 			"description": "Surface-mounted decoupler for side boosters. Attach it to a tank, then the booster to it.",
 			"dryMass": 120,
 			"color": [0.55, 0.55, 0.58],
+			"finish": "metal",
 			"profile": [[-0.8, 0.25], [0.8, 0.25]],
 			"nodes": [
 				{ "id": "srf", "position": [-0.25, 0, 0], "direction": [-1, 0, 0], "size": 0.5 }
@@ -264,6 +278,7 @@
 			"description": "Ablative heat shield for the 3.7 m capsule: 400 kg of ablator boils away above 1200 K and carries the heat with it. Fit it under the capsule, blunt face first on reentry.",
 			"dryMass": 600,
 			"color": [0.35, 0.22, 0.15],
+			"finish": "ablator",
 			"profile": [[-0.2, 1.85], [0.2, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.2], "direction": [0, 0, 1], "size": 3.7 },
@@ -283,6 +298,7 @@
 			"description": "35 m main parachute for the capsule's nose. Stage it to arm: it opens below 3 km once slower than 300 m/s and brings the capsule down at about 9 m/s.",
 			"dryMass": 150,
 			"color": [0.9, 0.45, 0.15],
+			"finish": "paint",
 			"profile": [[0.0, 0.35], [0.35, 0.3], [0.5, 0.1]],
 			"nodes": [
 				{ "id": "bottom", "position": [0, 0, 0.0], "direction": [0, 0, -1], "size": 0.7 }
@@ -298,6 +314,7 @@
 			"description": "Sprung landing strut. Attach it to the side of a lower stage (3 or 4 with symmetry) so its foot sits below the engine.",
 			"dryMass": 120,
 			"color": [0.45, 0.45, 0.5],
+			"finish": "metal",
 			"profile": [[-2.0, 0.15], [1.0, 0.12]],
 			"nodes": [
 				{ "id": "srf", "position": [-0.15, 0, 0], "direction": [-1, 0, 0], "size": 0.3 }
@@ -312,6 +329,7 @@
 			"description": "Pressure-fed hypergolic landing engine: 45 kN, throttles down to 10% so a lander can hover.",
 			"dryMass": 250,
 			"color": [0.55, 0.5, 0.42],
+			"finish": "metal",
 			"profile": [[-0.9, 0.6], [-0.1, 0.3], [0.3, 0.3], [0.5, 0.45]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 2.4 },
@@ -326,6 +344,7 @@
 			"description": "NTO/UDMH tank (O/F 1.6) of any diameter and length: storable propellants for landers and spacecraft.",
 			"dryMass": 0,
 			"color": [0.82, 0.8, 0.74],
+			"finish": "paint",
 			"profile": [[-0.5, 1.5], [0.5, 1.5]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
@@ -341,6 +360,7 @@
 			"description": "Hypergolic landing engine for heavier landers: 120 kN, throttles down to 12%.",
 			"dryMass": 500,
 			"color": [0.55, 0.5, 0.42],
+			"finish": "metal",
 			"profile": [[-1.2, 0.9], [-0.2, 0.45], [0.3, 0.45], [0.5, 0.6]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
@@ -355,6 +375,7 @@
 			"description": "Wide 9 m aeroshell for landing on Mars: the large area keeps the ballistic coefficient low enough to slow down in thin air. 700 kg of ablator.",
 			"dryMass": 1800,
 			"color": [0.35, 0.22, 0.15],
+			"finish": "ablator",
 			"profile": [[-0.25, 4.5], [0.25, 4.5]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 0.25], "direction": [0, 0, 1], "size": 3.7 },
@@ -374,6 +395,7 @@
 			"description": "40 m disk-gap-band parachute for Mars: opens below 9 km while still supersonic (under 550 m/s). Cut it (PsCutChute) before the powered landing.",
 			"dryMass": 220,
 			"color": [0.92, 0.92, 0.9],
+			"finish": "paint",
 			"profile": [[0.0, 0.35], [0.35, 0.3], [0.5, 0.1]],
 			"nodes": [
 				{ "id": "bottom", "position": [0, 0, 0.0], "direction": [0, 0, -1], "size": 0.7 }

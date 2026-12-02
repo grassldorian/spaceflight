@@ -36,6 +36,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Camera")
 	float DistanceMeters = 25.0f;
 
+	// Moves the point the camera circles along the vessel's axis (m, + towards the nose).
+	UPROPERTY(EditAnywhere, Category = "Camera")
+	float FocusOffsetMeters = 0.0f;
+
 private:
 	TWeakObjectPtr<AUniverseDirector> Director;
 	float ShakeAmount = 0.0f;

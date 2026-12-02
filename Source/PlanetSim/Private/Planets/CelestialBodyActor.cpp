@@ -20,8 +20,10 @@ namespace CelestialBodyPrivate
 	constexpr int32 ShadowLevels = 6;     // the deepest levels cast shadows
 	constexpr int32 CloudQuads = 96;
 	constexpr double CloudAltitude = 6000.0;      // m
-	constexpr double CloudFadeLow = 12000.0;      // m: no clouds drawn below this camera altitude
-	constexpr double CloudFadeHigh = 40000.0;     // m: fully drawn above
+	// The volumetric clouds draw Earth's clouds up to about 1500 km; the shell takes
+	// over from there (UniverseDirector::UpdateClouds fades the other way).
+	constexpr double CloudFadeLow = 1500.0e3;     // m: no shell drawn below this camera altitude
+	constexpr double CloudFadeHigh = 2500.0e3;    // m: fully drawn above
 
 	terrain::ChunkKey Unpack(uint64 Packed)
 	{
@@ -164,7 +166,21 @@ void ACelestialBodyActor::BuildRings()
 void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 {
 	using namespace CelestialBodyPrivate;
-	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Terrain.M_Terrain"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	// The body's own look (ground and rock textures, snow, waves), else a generic rocky one.
+	const FString BodyName = PlanetSim::BodyName(Body);
+	UMaterialInterface* Base = nullptr;
+	for (const FString& Look : {BodyName, FString(TEXT("Rocky"))})
+	{
+		const FString Path = FString::Printf(TEXT("/Game/PlanetSim/Materials/Terrain/MI_Terrain_%s.MI_Terrain_%s"), *Look, *Look);
+		if ((Base = LoadObject<UMaterialInterface>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet)) != nullptr)
+		{
+			break;
+		}
+	}
+	if (!Base)
+	{
+		Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Terrain.M_Terrain"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
 	const bool bTerrainMaterial = Base != nullptr;
 	if (!Base)
 	{
@@ -184,6 +200,13 @@ void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 			// The LROC colour map is warmer than the Moon looks to the eye.
 			Material->SetScalarParameterValue(TEXT("Saturation"), Body == astro::BodyId::Moon ? 0.35f : 1.0f);
 			Material->SetScalarParameterValue(TEXT("ShadeAmount"), Body == astro::BodyId::Moon ? 0.2f : 0.35f);
+			Material->SetScalarParameterValue(TEXT("BodyRadius"), static_cast<float>(Terrain->Radius()));
+			// Relief from the full height data, for terrain seen from far away.
+			if (UTexture* Relief = LoadBodyTexture(Body, TEXT("Relief"), Face))
+			{
+				Material->SetTextureParameterValue(TEXT("ReliefMap"), Relief);
+				Material->SetScalarParameterValue(TEXT("ReliefStrength"), 1.0f);
+			}
 		}
 		else
 		{
@@ -197,7 +220,7 @@ void ACelestialBodyActor::BuildClouds()
 {
 	using namespace CelestialBodyPrivate;
 	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Clouds.M_Clouds"), nullptr, LOAD_NoWarn | LOAD_Quiet);
-	if (!Base || !LoadBodyTexture(Body, TEXT("Clouds"), 0))
+	if (!Base || Body != astro::BodyId::Earth)
 	{
 		return;
 	}
@@ -239,9 +262,16 @@ void ACelestialBodyActor::BuildClouds()
 		AppendTriangles(Vertices, Indices, Vertices[0], Triangles);
 		Clouds->CreateMeshSection(Face, Vertices, Triangles, Normals, Uvs, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
 		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-		Material->SetTextureParameterValue(TEXT("CloudMap"), LoadBodyTexture(Body, TEXT("Clouds"), Face));
 		Clouds->SetMaterial(Face, Material);
 		CloudMaterials.Add(Material);
+	}
+}
+
+void ACelestialBodyActor::SetWeatherMap(UTexture2D* Map)
+{
+	for (UMaterialInstanceDynamic* Material : CloudMaterials)
+	{
+		Material->SetTextureParameterValue(TEXT("WeatherMap"), Map);
 	}
 }
 
@@ -467,6 +497,9 @@ void ACelestialBodyActor::UploadChunk(FBuildJob& Job)
 	UProceduralMeshComponent* Component = ChunkComponents[ComponentIndex];
 	Component->SetRelativeLocation(PlanetSim::ToUnreal(Mesh.origin));
 	Component->CreateMeshSection(0, Vertices, Triangles, Normals, Uvs, Colors, TArray<FProcMeshTangent>(), false);
+	// Ground detail (M_Terrain): the chunk's offset from its snapped detail origin, m,
+	// Unreal axes. The shader adds each pixel's position in the chunk.
+	Component->SetCustomPrimitiveDataVector3(0, PlanetSim::DirectionToUnreal(Mesh.origin - terrain::DetailOrigin(Mesh.origin)));
 	Component->SetMaterial(0, FaceMaterials.IsValidIndex(Job.Key.face) ? FaceMaterials[Job.Key.face] : nullptr);
 	Component->SetCastShadow(Job.Key.level >= Lod.maxLevel - ShadowLevels);
 	Component->SetVisibility(false);

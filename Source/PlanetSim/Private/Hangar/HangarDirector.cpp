@@ -124,6 +124,8 @@ void AHangarDirector::BuildScene()
 	Sun->SetMobility(EComponentMobility::Movable);
 	Sun->bAtmosphereSunLight = true;
 	Sun->SetRelativeRotation(FRotator(-38.0, -55.0, 0.0));
+	Sun->LightSourceAngle = 0.5357f;
+	Sun->ContactShadowLength = 0.03f;
 	Sun->RegisterComponent();
 
 	USkyAtmosphereComponent* Sky = NewObject<USkyAtmosphereComponent>(this);
@@ -289,12 +291,12 @@ void AHangarDirector::RebuildPartMeshes()
 		Mesh->bUseComplexAsSimpleCollision = false;
 		Mesh->bUseAsyncCooking = false;
 		Mesh->RegisterComponent();
-		Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, TArray<FVector2D>(), TArray<FColor>(),
-			TArray<FProcMeshTangent>(), false);
+		Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, TArray<FColor>(), Built.Tangents, false);
 		Mesh->SetCollisionConvexMeshes({Built.HullPoints});
 		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		Mesh->SetCollisionResponseToAllChannels(ECR_Block);
-		UMaterialInstanceDynamic* Material = MakeMaterial(FLinearColor(Def.color[0], Def.color[1], Def.color[2]));
+		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlanetSim::PartMaterial(Def), this);
+		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Def.color[0], Def.color[1], Def.color[2]));
 		Mesh->SetMaterial(0, Material);
 		Mesh->SetWorldLocationAndRotation(CraftToWorld(Part.position), PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()));
 
@@ -503,8 +505,7 @@ void AHangarDirector::UpdateGhost()
 			Mesh->SetupAttachment(Root);
 			Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Mesh->RegisterComponent();
-			Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, TArray<FVector2D>(), TArray<FColor>(),
-				TArray<FProcMeshTangent>(), false);
+			Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, TArray<FColor>(), Built.Tangents, false);
 			Mesh->SetMaterial(0, GhostMaterial);
 			GhostMeshes.Add(Mesh);
 		}

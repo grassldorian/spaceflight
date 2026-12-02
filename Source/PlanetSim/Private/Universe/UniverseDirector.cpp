@@ -5,6 +5,13 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
+#include "MaterialShared.h"
+#include "SceneInterface.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -18,10 +25,12 @@
 #include "Astro/Soi.h"
 #include "Astro/Trajectory.h"
 #include "Flight/ManeuverAutopilot.h"
+#include "Flight/QualitySettings.h"
 #include "Flight/MapView.h"
 #include "FX/FxManager.h"
 #include "Planets/CelestialBodyActor.h"
 #include "Planets/LaunchPadActor.h"
+#include "Planets/PlanetWeather.h"
 #include "Planets/SkyActor.h"
 #include "Planets/TerrainSubsystem.h"
 #include "PlanetSim.h"
@@ -35,6 +44,11 @@
 
 namespace UniverseDirectorPrivate
 {
+	// Dev aid for screenshots: the active vessel hangs still relative to the ground (no
+	// gravity, no motion), so mid-air views show the scene rather than a fall.
+	TAutoConsoleVariable<int32> CVarHoverVessel(TEXT("ps.HoverVessel"), 0,
+		TEXT("1: hold the active vessel still relative to the ground (screenshots)."), ECVF_Cheat);
+
 	// Re-centring thresholds (frame-local offset of the active vessel).
 	constexpr double FreeFallRecenterDistance = 1000.0;  // m
 	constexpr double FreeFallRecenterSpeed = 5.0;        // m/s
@@ -123,6 +137,24 @@ AUniverseDirector::AUniverseDirector()
 	SunLight->SetupAttachment(Root);
 	SunLight->SetMobility(EComponentMobility::Movable);
 	SunLight->bAtmosphereSunLight = true;
+	// The Sun's real angular size softens shadows; contact shadows ground small detail;
+	// cascades cover a rocket close up; bright sun shafts bloom when it is in view.
+	SunLight->LightSourceAngle = 0.5357f;
+	SunLight->ContactShadowLength = 0.03f;
+	SunLight->DynamicShadowDistanceMovableLight = 40000.0f;
+	SunLight->DynamicShadowCascades = 4;
+	SunLight->CascadeDistributionExponent = 2.4f;
+	SunLight->bEnableLightShaftBloom = true;
+	SunLight->BloomScale = 0.12f;
+	// Clouds shade the ground, the vessel and the sky beneath them (switched on once
+	// the cloud material's shaders are ready, see UpdateClouds).
+	SunLight->bCastCloudShadows = false;
+	SunLight->CloudShadowStrength = 1.0f;
+	SunLight->CloudShadowOnSurfaceStrength = 1.0f;
+	SunLight->CloudShadowOnAtmosphereStrength = 1.0f;
+	SunLight->CloudShadowExtent = 40.0f;   // km around the camera
+	SunLight->bCastShadowsOnClouds = true;
+	SunLight->bCastShadowsOnAtmosphere = true;
 
 	Atmosphere = CreateDefaultSubobject<USkyAtmosphereComponent>(TEXT("Atmosphere"));
 	Atmosphere->SetupAttachment(Root);
@@ -135,6 +167,10 @@ AUniverseDirector::AUniverseDirector()
 	SkyLight->SetMobility(EComponentMobility::Movable);
 	SkyLight->bRealTimeCapture = true;
 	SkyLight->SourceType = ESkyLightSourceType::SLS_CapturedScene;
+
+	// Earth's volumetric cloud layer is created once its material's shaders exist
+	// (UpdateClouds): a cloud component with an uncompiled material trips the
+	// engine's cloud shadow pass.
 }
 
 UUniverseSubsystem* AUniverseDirector::GetUniverse() const
@@ -200,7 +236,210 @@ void AUniverseDirector::InitializeAtLaunchSite(double LatitudeDeg, double Longit
 	Fx = GetWorld()->SpawnActor<AFxManager>(Params);
 	Fx->SetDirector(this);
 
+	SetupWeather();
 	UpdateScene();
+}
+
+void AUniverseDirector::SetupWeather()
+{
+	if (!Weather)
+	{
+		Weather = NewObject<UPlanetWeather>(this);
+		Weather->Initialize(GetUniversalTime());
+	}
+	PlanetParameters = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/PlanetSim/Materials/MPC_PlanetSim.MPC_PlanetSim"), nullptr,
+		LOAD_NoWarn | LOAD_Quiet);
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_VolumetricClouds.M_VolumetricClouds"),
+			nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		CloudMaterial = UMaterialInstanceDynamic::Create(Base, this);
+#if WITH_EDITOR
+		// Editor builds compile shaders on demand, but the cloud shadow pass can't wait for
+		// them, and nothing requests them before the clouds are drawn: compile the whole
+		// shader map now (slow only the first time; a packaged game ships them compiled).
+		if (UMaterial* CloudBase = Base->GetMaterial())
+		{
+			CloudBase->CacheShaders(EMaterialShaderPrecompileMode::Synchronous);
+		}
+#endif
+		CloudMaterial->SetTextureParameterValue(TEXT("WeatherA"), Weather->GetMapA());
+		CloudMaterial->SetTextureParameterValue(TEXT("WeatherB"), Weather->GetMapB());
+		// Not given to the cloud component until its shaders exist (UpdateClouds).
+	}
+	if (ACelestialBodyActor* EarthActor = GetBodyActor(astro::BodyId::Earth))
+	{
+		EarthActor->SetWeatherMap(Weather->GetMapA());
+	}
+}
+
+void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
+{
+	if (!Weather)
+	{
+		return;
+	}
+	Weather->Update(Ut);
+	const ACelestialBodyActor* EarthActor = GetBodyActor(astro::BodyId::Earth);
+	// For the terrain's and clouds' twilight: the Sun's direction, and how far the camera
+	// itself is into twilight (the sky light is captured there).
+	if (PlanetParameters && GetWorld())
+	{
+		if (UMaterialParameterCollectionInstance* Parameters = GetWorld()->GetParameterCollectionInstance(PlanetParameters))
+		{
+			const FVector ToSun = -SunLight->GetComponentTransform().GetUnitAxis(EAxis::X);
+			Parameters->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(static_cast<float>(ToSun.X), static_cast<float>(ToSun.Y), static_cast<float>(ToSun.Z), 0.0f));
+			const FVector Camera = GetCameraLocation();
+			double DipDeg = 0.0;
+			if (EarthActor && AtmosphereBody == astro::BodyId::Earth)
+			{
+				const double RadiusCm = astro::GetBody(astro::BodyId::Earth).meanRadius * 100.0;
+				const double DistanceCm = (Camera - EarthActor->GetActorLocation()).Size();
+				DipDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(RadiusCm / FMath::Max(DistanceCm, RadiusCm), 0.0, 1.0)));
+			}
+			const double ElevationDeg = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(GetLocalUp(Camera), ToSun), -1.0, 1.0))) + DipDeg;
+			Parameters->SetScalarParameterValue(TEXT("CameraTwilight"), static_cast<float>(ElevationDeg >= 0.0 ? 1.0 : FMath::Exp(ElevationDeg / 1.5)));
+		}
+	}
+	const bool bEarthAir = bAtmosphereVisible && AtmosphereBody == astro::BodyId::Earth && EarthActor && CloudMaterial;
+	VolumetricCloudFade = 0.0f;
+	if (bEarthAir)
+	{
+		// The volumetric layer up to about 1500 km, handing over to the far cloud shell by 2500 km.
+		const FTransform& Earth = EarthActor->GetRootComponent()->GetComponentTransform();
+		const double RadiusKm = astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0;
+		const double CameraAltitudeKm = (GetCameraLocation() - Earth.GetLocation()).Size() / 1e5 - RadiusKm;
+		VolumetricCloudFade = 1.0f - static_cast<float>(FMath::SmoothStep(1500.0, 2500.0, CameraAltitudeKm));
+		if (PlanetParameters)
+		{
+			if (UMaterialParameterCollectionInstance* Parameters = GetWorld()->GetParameterCollectionInstance(PlanetParameters))
+			{
+				const FVector Centre = Earth.GetLocation();
+				auto Axis = [](const FVector& V) { return FLinearColor(static_cast<float>(V.X), static_cast<float>(V.Y), static_cast<float>(V.Z), 0.0f); };
+				Parameters->SetVectorParameterValue(TEXT("EarthCentre"), Axis(Centre));
+				Parameters->SetVectorParameterValue(TEXT("EarthAxisX"), Axis(Earth.GetUnitAxis(EAxis::X)));
+				Parameters->SetVectorParameterValue(TEXT("EarthAxisY"), Axis(Earth.GetUnitAxis(EAxis::Y)));
+				Parameters->SetVectorParameterValue(TEXT("EarthAxisZ"), Axis(Earth.GetUnitAxis(EAxis::Z)));
+				Parameters->SetScalarParameterValue(TEXT("EarthRadiusKm"), static_cast<float>(RadiusKm));
+				// Wraps every four days (lightning timing only).
+				Parameters->SetScalarParameterValue(TEXT("CloudTime"), static_cast<float>(FMath::Fmod(Ut, 4.0 * 86400.0)));
+				// The clouds drift as one with the wind where the camera is (see Clouds.ush).
+				const FVector Local = Earth.InverseTransformVectorNoScale(GetCameraLocation() - Centre);
+				const astro::LatLonAlt Here = astro::BodyFixedToLatLonAlt(PlanetSim::ToAstro(Local), astro::GetBody(astro::BodyId::Earth).meanRadius);
+				const weather::WeatherSample Air = Weather->Sample(FMath::RadiansToDegrees(Here.latitude), FMath::RadiansToDegrees(Here.longitude));
+				const double SinLat = FMath::Sin(Here.latitude), CosLat = FMath::Cos(Here.latitude);
+				const double SinLon = FMath::Sin(Here.longitude), CosLon = FMath::Cos(Here.longitude);
+				const FVector East(-SinLon, CosLon, 0.0), North(-SinLat * CosLon, -SinLat * SinLon, CosLat);  // body-fixed
+				const FVector Wind = East * Air.windEast + North * Air.windNorth;  // m/s
+				if (Wind.Size() > 0.5)
+				{
+					CloudWindDirection = Wind.GetSafeNormal();
+				}
+				if (CloudDriftUt >= 0.0)
+				{
+					constexpr double WrapKm = 1080.0;  // a multiple of every noise tile (2.4, 18, 45, 54, 72, 90 km)
+					CloudDriftKm += Wind * ((Ut - CloudDriftUt) * 0.001);
+					CloudDriftKm = FVector(FMath::Fmod(CloudDriftKm.X, WrapKm), FMath::Fmod(CloudDriftKm.Y, WrapKm), FMath::Fmod(CloudDriftKm.Z, WrapKm));
+				}
+				CloudDriftUt = Ut;
+				// The cloud shadow map sits on the ground below the camera; it reaches further
+				// from higher up (in steps, since each change remakes the light).
+				static const double ExtentKm[] = {40.0, 80.0, 160.0, 250.0};
+				const double WantedKm = FMath::Clamp(40.0 + 0.8 * CameraAltitudeKm, 40.0, 250.0);
+				for (int32 Step = 0; Step < 4; ++Step)
+				{
+					if (WantedKm <= ExtentKm[Step] * 1.15 || Step == 3)
+					{
+						const bool bShrinking = ExtentKm[Step] < SunLight->CloudShadowExtent;
+						if (ExtentKm[Step] != SunLight->CloudShadowExtent && (!bShrinking || WantedKm < ExtentKm[Step]))
+						{
+							SunLight->CloudShadowExtent = static_cast<float>(ExtentKm[Step]);
+							SunLight->MarkRenderStateDirty();
+						}
+						break;
+					}
+				}
+				Parameters->SetVectorParameterValue(TEXT("CloudShadowCentre"), Axis(FVector(Local.X, -Local.Y, Local.Z).GetSafeNormal() * RadiusKm));
+				Parameters->SetScalarParameterValue(TEXT("CloudShadowExtentKm"), SunLight->CloudShadowExtent);
+				Parameters->SetVectorParameterValue(TEXT("CloudDrift"), Axis(CloudDriftKm));
+				Parameters->SetVectorParameterValue(TEXT("CloudWindDir"), Axis(CloudWindDirection));
+			}
+		}
+		CloudMaterial->SetScalarParameterValue(TEXT("Fade"), VolumetricCloudFade);
+		PlanetSimQuality::UpdateCloudView(CameraAltitudeKm > 30.0);
+		if (Clouds)
+		{
+			Clouds->SetTracingMaxDistance(PlanetSimQuality::CloudTraceDistanceKm());  // follows the preset
+			// From orbit rays cross the layer steeply (a shorter path): fewer samples per ray.
+			Clouds->SetViewSampleCountScale(PlanetSimQuality::CloudSampleScale() *
+				static_cast<float>(FMath::Lerp(1.0, 0.25, FMath::SmoothStep(20.0, 500.0, CameraAltitudeKm))));
+			Clouds->SetShadowViewSampleCountScale(PlanetSimQuality::CloudShadowSampleScale() *
+				static_cast<float>(FMath::Lerp(1.0, 0.67, FMath::SmoothStep(20.0, 300.0, CameraAltitudeKm))));
+			Clouds->SetShadowTracingDistance(PlanetSimQuality::CloudShadowTraceKm());
+			Clouds->SetStopTracingTransmittanceThreshold(PlanetSimQuality::CloudStopTransmittance());
+		}
+	}
+	// The cloud renderer must not see the material before its shaders exist: while they
+	// compile it falls back to a surface material, which its shadow pass asserts against.
+	bool bShadersReady = bCloudMaterialAttached;
+	if (!bCloudMaterialAttached && CloudMaterial && GetWorld())
+	{
+		const EShaderPlatform Platform = GetWorld()->Scene ? GetWorld()->Scene->GetShaderPlatform() : GMaxRHIShaderPlatform;
+		const FMaterialResource* Resource = CloudMaterial->GetMaterialResource(Platform);
+		bShadersReady = Resource && Resource->GetGameThreadShaderMap() && Resource->IsCompilationFinished() && Resource->GetCompileErrors().Num() == 0;
+		CloudReadiness = FString::Printf(TEXT("resource %d map %d finished %d complete %d errors %d"), Resource ? 1 : 0,
+			Resource && Resource->GetGameThreadShaderMap() ? 1 : 0, Resource && Resource->IsCompilationFinished() ? 1 : 0,
+			Resource && Resource->IsGameThreadShaderMapComplete() ? 1 : 0, Resource ? Resource->GetCompileErrors().Num() : -1);
+		if (bShadersReady)
+		{
+			bCloudMaterialAttached = true;
+			// Earth's volumetric cloud layer (M_VolumetricClouds, fed by WeatherCore). The
+			// engine puts it on the sky atmosphere's planet, so it moves with the atmosphere.
+			Clouds = NewObject<UVolumetricCloudComponent>(this, TEXT("Clouds"));
+			Clouds->SetupAttachment(Root);
+			Clouds->LayerBottomAltitude = 0.05f;        // km above the surface
+			Clouds->LayerHeight = 16.8f;                // up to the tropical tropopause
+			Clouds->TracingStartMaxDistance = 3000.0f;  // km: start tracing from orbit
+			Clouds->TracingMaxDistance = PlanetSimQuality::CloudTraceDistanceKm();  // km traced inside the layer
+			Clouds->ShadowTracingDistance = 12.0f;      // km
+			Clouds->bUsePerSampleAtmosphericLightTransmittance = true;  // sunset light inside the clouds
+			Clouds->SkyLightCloudBottomOcclusion = 0.6f;
+			Clouds->SetMaterial(CloudMaterial);
+			Clouds->RegisterComponent();
+			SunLight->bCastCloudShadows = true;
+			SunLight->MarkRenderStateDirty();
+			UE_LOG(LogPlanetSim, Log, TEXT("Clouds: shaders ready, volumetric clouds on"));
+		}
+		if (Resource && Resource->GetCompileErrors().Num() > 0 && !bCloudErrorLogged)
+		{
+			bCloudErrorLogged = true;
+			for (const FString& Error : Resource->GetCompileErrors())
+			{
+				UE_LOG(LogPlanetSim, Error, TEXT("M_VolumetricClouds: %s"), *Error);
+			}
+		}
+	}
+	if (Clouds)
+	{
+		Clouds->SetVisibility(bEarthAir && VolumetricCloudFade > 0.0f);
+	}
+	// A line about the clouds for logs and screenshots: every 10 s of real time while the
+	// shaders compile, every 30 s after.
+	CloudLogTimer -= GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0f;
+	if (CloudLogTimer <= 0.0f && EarthActor)
+	{
+		CloudLogTimer = bCloudMaterialAttached ? 30.0f : 10.0f;
+		const FTransform& Earth = EarthActor->GetRootComponent()->GetComponentTransform();
+		const FVector Local = Earth.InverseTransformVectorNoScale(GetCameraLocation() - Earth.GetLocation());
+		const astro::LatLonAlt Here = astro::BodyFixedToLatLonAlt(PlanetSim::ToAstro(Local), astro::GetBody(astro::BodyId::Earth).meanRadius);
+		const weather::WeatherSample Overhead = Weather->Sample(FMath::RadiansToDegrees(Here.latitude), FMath::RadiansToDegrees(Here.longitude));
+		if (!bCloudMaterialAttached)
+		{
+			UE_LOG(LogPlanetSim, Log, TEXT("Clouds: waiting for shaders (%s)"), *CloudReadiness);
+		}
+		UE_LOG(LogPlanetSim, Log, TEXT("Clouds: shown %d (shaders %d, fade %.2f), maps built %d; overhead at %.1f, %.1f: low %.2f depth %.2f mid %.2f high %.2f base %.1f km"),
+			Clouds && Clouds->IsVisible() ? 1 : 0, bShadersReady ? 1 : 0, VolumetricCloudFade, Weather->GetBuildCount(), FMath::RadiansToDegrees(Here.latitude),
+			FMath::RadiansToDegrees(Here.longitude), Overhead.low, Overhead.convective, Overhead.mid, Overhead.high, Overhead.cloudBase);
+	}
 }
 
 void AUniverseDirector::BeginPlay()
@@ -528,9 +767,16 @@ void AUniverseDirector::Tick(float DeltaSeconds)
 		return;
 	}
 	const double Ut = GetUniversalTime();
+	const bool bHover = UniverseDirectorPrivate::CVarHoverVessel.GetValueOnGameThread() != 0;
 	for (const TWeakObjectPtr<UPrimitiveComponent>& Weak : PhysicsBodies)
 	{
 		UPrimitiveComponent* Body = Weak.Get();
+		if (bHover && Body && Body == GetActiveVessel())
+		{
+			Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+			continue;
+		}
 		if (Body && Body->IsSimulatingPhysics())
 		{
 			const astro::Vec3d Acceleration = Frame.Acceleration(UniverseDirectorPrivate::ReadFrameState(Body), Ut);
@@ -1472,6 +1718,7 @@ void AUniverseDirector::UpdateScene()
 	{
 		Atmosphere->SetWorldLocation(PlanetSim::ToUnreal(AtmosphereLocal));
 	}
+	UpdateClouds(Ut, bAtmosphereVisible);
 }
 
 void AUniverseDirector::ConfigureAtmosphere(astro::BodyId Body)

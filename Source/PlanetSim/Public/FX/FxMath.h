@@ -30,19 +30,52 @@ namespace PlanetSimFx
 	// orange to yellow-white, getting much brighter as it heats.
 	PLANETSIM_API FLinearColor HeatGlow(double Kelvin);
 
+	// How a propellant's flame looks: colours (linear, before brightness) and the
+	// strength of each part of the plume.
+	struct FPlumeLook
+	{
+		FLinearColor Flame;    // the flame body
+		FLinearColor Core;     // the hot core just behind the nozzle
+		FLinearColor Shock;    // shock diamonds and Mach disks
+		double FlameStrength = 1.0;
+		double ShockStrength = 1.0;
+		double Turbulence = 0.5;  // how much the edge breaks up
+		double Soot = 0.0;        // reddening of the outer flame downstream (kerosene soot)
+	};
+	PLANETSIM_API FPlumeLook PlumeLook(EPropellantKind Kind);
+
+	// Nozzle exit pressure (Pa) estimated from an engine's sea-level and vacuum Isp:
+	// the gap between them gives the exit area, and exit pressure scales with thrust
+	// per exit area. Sea-level engines come out near 40 kPa, vacuum engines near 10.
+	PLANETSIM_API double ExitPressure(double IspSeaLevel, double IspVacuum);
+
 	// Shape of an engine plume. At sea level the air squeezes the exhaust into a
 	// narrow column with shock diamonds; as the air thins it spreads into a wide,
 	// long, faint cone.
+	//
+	// Shock cells: the jet leaves the nozzle at exit pressure pe and adjusts to the
+	// ambient pressure pa through a train of oblique shocks and expansions. Its
+	// fully expanded Mach number Mj and radius follow from isentropic flow (gamma
+	// 1.22, 7 MPa chamber), and the cell length is Pack and Tam's
+	// 1.1 Dj sqrt(Mj^2 - 1): about 2.4 exit diameters for a sea-level engine at
+	// liftoff, 5 at 10 km, 11 at 20 km, where the jet is so underexpanded that the
+	// cells fade out. A strongly overexpanded jet (pe well below pa) shows Mach disks.
 	struct FPlumeShape
 	{
 		double ExitRadius = 1.0;   // m, at the nozzle
 		double EndRadius = 1.0;    // m, at the far end
 		double Length = 10.0;      // m
 		double Brightness = 1.0;   // emissive scale of the core
-		int32 Diamonds = 0;        // shock diamonds along the column
+		int32 Diamonds = 0;        // shock cells drawn along the column
 		double Expansion = 0.0;    // 0 sea level .. 1 vacuum
+		double PressureRatio = 0.0;   // pe / pa (0 in vacuum)
+		double JetRadius = 1.0;       // m, the fully expanded jet
+		double CellSpacing = 0.0;     // m, shock-cell length (0 in vacuum)
+		double CellVisibility = 0.0;  // 0..1: the cells fade as the jet becomes underexpanded
+		double MachDisk = 0.0;        // 0..1 strength of the Mach disks
 	};
-	PLANETSIM_API FPlumeShape PlumeShape(double ExitRadius, double AmbientPressure, double ThrustFraction, EPropellantKind Kind);
+	PLANETSIM_API FPlumeShape PlumeShape(double ExitRadius, double AmbientPressure, double ThrustFraction, EPropellantKind Kind,
+		double ExitPressure = 40000.0);
 	// Radius (m) at fraction S along the plume (0 nozzle, 1 end).
 	PLANETSIM_API double PlumeRadius(const FPlumeShape& Shape, double S);
 	// Brightness (0..1+) at fraction S, with shock diamonds as bright bands.

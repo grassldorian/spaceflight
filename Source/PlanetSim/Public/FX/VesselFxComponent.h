@@ -17,13 +17,14 @@ class UProceduralMeshComponent;
 struct FAtmosphereState;
 
 // The visible side of a vessel's flight, rebuilt every physics frame:
-//  - a plume per burning engine, shaped by the ambient pressure (a narrow column
-//    with shock diamonds at sea level, a wide faint cone in vacuum) and coloured
-//    by the propellants, plus a light at the engines;
-//  - the reentry plasma sheath: a copy of the hull inflated, pushed forward into a
-//    shock layer on the windward side and stretched into a long wake behind,
-//    glowing orange at orbital speed and violet near 11 km/s;
-//  - a vapour cone through the sound barrier in dense air;
+//  - a plume per burning engine, ray-marched by M_Plume inside a capped cone:
+//    shaped by the ambient pressure (a narrow column with shock cells and Mach
+//    disks at sea level, a wide faint cone in vacuum), coloured by the
+//    propellants, plus a flickering light at the engines;
+//  - the reentry plasma, ray-marched by M_Plasma: the white-hot shock layer ahead
+//    of the vessel, flame tongues off its shoulder and a long streaky wake,
+//    orange at orbital speed and violet near 11 km/s, with an orange light;
+//  - a condensation collar (lit, noise-eroded) through the sound barrier in dense air;
 //  - particles (through AFxManager): exhaust smoke and steam, ground clouds at
 //    liftoff, reentry sparks, explosions, separation puffs, splashes;
 //  - camera shake from dynamic pressure, engines and reentry;
@@ -65,9 +66,10 @@ private:
 		TObjectPtr<UProceduralMeshComponent> Mesh;
 		TObjectPtr<UMaterialInstanceDynamic> Material;
 		float SmokeCarry = 0.0f;
+		float Seed = 0.0f;
 	};
 
-	UProceduralMeshComponent* NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, float RimMix, float FresnelExponent);
+	UProceduralMeshComponent* NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, const TCHAR* MaterialPath);
 	void UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const PlanetSimFx::FPlumeShape& Shape,
 		PlanetSimFx::EPropellantKind Kind);
 	void UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt);
@@ -85,6 +87,9 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UPointLightComponent> EngineLight;
+
+	UPROPERTY()
+	TObjectPtr<UPointLightComponent> PlasmaLight;
 
 	UPROPERTY()
 	TObjectPtr<UPlanetSimSynth> EngineSynth;
@@ -106,8 +111,7 @@ private:
 
 	TObjectPtr<UProceduralMeshComponent> Plasma;
 	TObjectPtr<UMaterialInstanceDynamic> PlasmaMaterial;
-	TArray<FVector> PlasmaVertices;
-	TArray<FLinearColor> PlasmaColors;
+	float PlasmaSeed = 0.0f;
 
 	TObjectPtr<UProceduralMeshComponent> VaporCone;
 	TObjectPtr<UMaterialInstanceDynamic> VaporMaterial;

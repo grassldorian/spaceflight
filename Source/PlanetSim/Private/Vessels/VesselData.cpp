@@ -77,6 +77,11 @@ namespace VesselDataPrivate
 		Part.color[0] = static_cast<float>(Color.x);
 		Part.color[1] = static_cast<float>(Color.y);
 		Part.color[2] = static_cast<float>(Color.z);
+		FString Finish;
+		if (Json->TryGetStringField(TEXT("finish"), Finish))
+		{
+			Part.finish = TCHAR_TO_UTF8(*Finish.ToLower());
+		}
 
 		const TArray<TSharedPtr<FJsonValue>>* Profile = nullptr;
 		if (Json->TryGetArrayField(TEXT("profile"), Profile))

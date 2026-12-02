@@ -25,6 +25,7 @@ public class PlanetSim : ModuleRules
 			"AstroCore",
 			"VesselCore",
 			"TerrainCore",
+			"WeatherCore",
 		});
 	}
 }

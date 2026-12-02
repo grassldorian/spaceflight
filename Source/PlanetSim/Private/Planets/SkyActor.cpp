@@ -193,6 +193,18 @@ void ASkyActor::UpdateSky(const FVector& CameraWorld, const FQuat& UniverseToWor
 		}
 		Planets.Add(Point);
 	}
+	// The Sun's disc at its true size (at least a few pixels), far brighter than
+	// anything else so the camera's bloom and lens flares make its glare. Planets
+	// in front hide it, so it rises from behind a limb at orbital sunrise.
+	const double SunDistance = Observer.Length();
+	if (SunDistance > 1.0)
+	{
+		const double SunRadius = astro::GetBody(astro::BodyId::Sun).meanRadius / SunDistance;
+		const double Size = FMath::Max(2.6 * SunRadius, 2.5 * BaseAngularSize);
+		// Keep the disc's total light steady when it is drawn larger than its true size.
+		const double Brightness = 900.0 * FMath::Min(1.0, FMath::Square(2.6 * SunRadius / Size));
+		AddPoint(Vertices, Triangles, Uv0, Uv1, Colors, -Observer / SunDistance, Size, Brightness, FLinearColor(1.0f, 0.96f, 0.9f));
+	}
 	if (Vertices.Num() > 0)
 	{
 		Mesh->CreateMeshSection_LinearColor(1, Vertices, Triangles, TArray<FVector>(), Uv0, Uv1, TArray<FVector2D>(), TArray<FVector2D>(), Colors,

@@ -212,6 +212,45 @@ ASTRO_TEST("Terrain/chunk meshes sit on the surface with outward normals and a s
     ASTRO_CHECK(astro::Dot(faceNormal, mesh.origin) > 0.0);
 }
 
+ASTRO_TEST("Terrain/detail coordinates line up across chunk edges") {
+    TerrainModel moon(MoonTerrainSettings(1737400.0), AnalyticMap(65));
+    // Two neighbouring fine chunks: their shared edge must get the same texture phase.
+    const ChunkKey left{0, 14, 5000, 7000};
+    const ChunkKey right{0, 14, 5001, 7000};
+    ChunkMesh a, b;
+    BuildChunkMesh(moon, left, a);
+    BuildChunkMesh(moon, right, b);
+    const int n = kChunkQuads + 1;
+    const astro::Vec3d originA = DetailOrigin(a.origin), originB = DetailOrigin(b.origin);
+    // What the shader computes, in floats: position in the chunk plus the chunk's offset.
+    const auto detail = [](const ChunkMesh& mesh, int vertex, int axis) {
+        const astro::Vec3d offset = mesh.origin - DetailOrigin(mesh.origin);
+        const double o = axis == 0 ? offset.x : axis == 1 ? offset.y : offset.z;
+        return static_cast<double>(mesh.positions[vertex * 3 + axis] + static_cast<float>(o));
+    };
+    for (const double c : {originA.x, originA.y, originA.z}) {
+        ASTRO_CHECK_NEAR(std::remainder(c, kDetailPeriod), 0.0, 1e-9);
+    }
+    double worstPhase = 0.0, largest = 0.0;
+    for (int j = 0; j < n; ++j) {
+        const int ia = j * n + kChunkQuads;  // right edge of the left chunk
+        const int ib = j * n;                // left edge of the right chunk
+        for (int c = 0; c < 3; ++c) {
+            const double da = detail(a, ia, c), db = detail(b, ib, c);
+            // The same point, so the coordinates differ by whole periods (here, by the origins' difference).
+            const double offset = (c == 0 ? originB.x - originA.x : c == 1 ? originB.y - originA.y : originB.z - originA.z);
+            worstPhase = std::max(worstPhase, std::fabs((da - db) - offset));
+            largest = std::max(largest, std::fabs(da));
+        }
+    }
+    ASTRO_CHECK(worstPhase < 0.01);                        // millimetres: no visible seam
+    ASTRO_CHECK(largest < kDetailPeriod * 1.8 + 1000.0);   // small enough for float precision
+    // Detail coordinates are the vertex position measured from the snapped origin.
+    const astro::Vec3d p = astro::Vec3d(a.positions[0], a.positions[1], a.positions[2]) + a.origin;
+    ASTRO_CHECK_NEAR(detail(a, 0, 0) + originA.x, p.x, 0.01);
+    ASTRO_CHECK_NEAR(detail(a, 0, 2) + originA.z, p.z, 0.01);
+}
+
 ASTRO_TEST("Terrain/launch sites are flat and land") {
     TerrainSettings s = EarthTerrainSettings(6371000.0);
     const astro::Vec3d site = LatLonDirection(28.5729, -80.649);

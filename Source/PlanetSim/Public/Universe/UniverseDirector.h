@@ -22,6 +22,10 @@ class AMapView;
 class AVessel;
 enum class ESasMode : uint8;
 class UDirectionalLightComponent;
+class UMaterialInstanceDynamic;
+class UMaterialParameterCollection;
+class UPlanetWeather;
+class UVolumetricCloudComponent;
 class UPrimitiveComponent;
 class USkyAtmosphereComponent;
 class USkyLightComponent;
@@ -151,6 +155,12 @@ public:
 	// A body's surface, or null for a smooth sphere.
 	const terrain::TerrainModel* GetTerrain(astro::BodyId Body) const;
 	ACelestialBodyActor* GetBodyActor(astro::BodyId Body) const;
+	// Earth's weather and its volumetric cloud layer.
+	UPlanetWeather* GetWeather() const { return Weather; }
+	UVolumetricCloudComponent* GetClouds() const { return Clouds; }
+	UMaterialInstanceDynamic* GetCloudMaterial() const { return CloudMaterial; }
+	// How much the volumetric clouds are drawn (0..1; they hand over to the far cloud shell high up).
+	float GetVolumetricCloudFade() const { return VolumetricCloudFade; }
 	ASkyActor* GetSky() const { return Sky; }
 	// Bodies farther than this are drawn in scaled space (m); a test hook.
 	double GetRenderDistance() const { return RenderDistance; }
@@ -293,6 +303,8 @@ private:
 	double RailsMinAltitude(astro::BodyId Body) const;
 	// Sets the sky atmosphere up for a body (Earth or Mars).
 	void ConfigureAtmosphere(astro::BodyId Body);
+	void SetupWeather();
+	void UpdateClouds(double Ut, bool bAtmosphereVisible);
 	// How far ahead trajectories are predicted.
 	static astro::TrajectorySettings PredictionSettings();
 	// Spawns a vessel straight onto rails (used when loading a save).
@@ -315,6 +327,28 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Universe")
 	TObjectPtr<USkyLightComponent> SkyLight;
+
+	UPROPERTY()
+	TObjectPtr<UVolumetricCloudComponent> Clouds;
+
+	UPROPERTY()
+	TObjectPtr<UPlanetWeather> Weather;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> CloudMaterial;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialParameterCollection> PlanetParameters;
+
+	float VolumetricCloudFade = 0.0f;
+	// The clouds' drift (body-fixed km, wrapped) and the UT it was last advanced to.
+	FVector CloudDriftKm = FVector::ZeroVector;
+	FVector CloudWindDirection = FVector(1.0, 0.0, 0.0);
+	double CloudDriftUt = -1.0;
+	bool bCloudErrorLogged = false;
+	bool bCloudMaterialAttached = false;
+	FString CloudReadiness;
+	float CloudLogTimer = 0.0f;
 
 	UPROPERTY()
 	TArray<TObjectPtr<ACelestialBodyActor>> Bodies;

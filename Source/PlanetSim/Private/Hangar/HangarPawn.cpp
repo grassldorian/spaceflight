@@ -4,6 +4,7 @@
 #include "GameFramework/PlayerController.h"
 
 #include "Hangar/HangarDirector.h"
+#include "Universe/AstroConversions.h"
 
 AHangarPawn::AHangarPawn()
 {
@@ -13,6 +14,7 @@ AHangarPawn::AHangarPawn()
 	Camera->SetupAttachment(RootComponent);
 	Camera->SetUsingAbsoluteLocation(true);
 	Camera->SetUsingAbsoluteRotation(true);
+	PlanetSim::ApplyCameraLook(Camera->PostProcessSettings);
 	AutoPossessPlayer = EAutoReceiveInput::Disabled;
 }
 

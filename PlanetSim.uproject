@@ -20,6 +20,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "WeatherCore",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "PlanetSimShaders",
 			"Type": "Runtime",
 			"LoadingPhase": "PostConfigInit"

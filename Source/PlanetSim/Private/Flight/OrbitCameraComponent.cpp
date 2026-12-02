@@ -10,7 +10,7 @@ UOrbitCameraComponent::UOrbitCameraComponent()
 	PrimaryComponentTick.TickGroup = TG_PostPhysics;
 	SetUsingAbsoluteLocation(true);
 	SetUsingAbsoluteRotation(true);
-	PlanetSim::ClampExposure(PostProcessSettings);
+	PlanetSim::ApplyCameraLook(PostProcessSettings);
 }
 
 void UOrbitCameraComponent::SetDirector(AUniverseDirector* InDirector)
@@ -44,7 +44,11 @@ void UOrbitCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	}
 	// Centre on the vessel's centre of mass: a tall rocket's origin is its capsule at the top.
 	const AVessel* Vessel = Cast<AVessel>(GetOwner());
-	const FVector TargetLocation = Vessel ? Vessel->GetCenterOfMassWorld() : Target->GetComponentLocation();
+	FVector TargetLocation = Vessel ? Vessel->GetCenterOfMassWorld() : Target->GetComponentLocation();
+	if (Vessel && FocusOffsetMeters != 0.0f)
+	{
+		TargetLocation += Vessel->GetNoseDirection() * (FocusOffsetMeters * PlanetSim::UnrealUnitsPerMeter);
+	}
 	const FVector Up = Director.IsValid() ? Director->GetLocalUp(TargetLocation) : FVector::UpVector;
 
 	// Horizontal reference: world X projected onto the local horizon (or world Y near the poles of that axis).

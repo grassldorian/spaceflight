@@ -1,0 +1,283 @@
+// PlanetSim volumetric clouds: the density of Earth's cloud layers at a point,
+// for M_VolumetricClouds (UE's volumetric cloud renderer marches the rays and
+// lights the result).
+//
+// The weather maps come from WeatherCore (Source/WeatherCore, map encoding in
+// Weather/WeatherModel.h), equirectangular, column 0 at longitude -180:
+//   A: R low cover, G convective depth (0 stratus .. 1 cumulonimbus), B mid cover, A high cover
+//   B: R east wind, G north wind (0.5 + m/s / 80), B precipitation, A cloud base (km / 4)
+// They give how much of the sky each layer covers over ~40 km; the 3D noise
+// decides where the single clouds are. The density model follows the ideas in
+// Schneider's "The real-time volumetric cloudscapes of Horizon Zero Dawn"
+// (SIGGRAPH 2015): height gradients per cloud type, coverage-driven remapping of
+// Perlin-Worley noise, and erosion by finer Worley noise.
+#pragma once
+
+static const float PSC_PI = 3.14159265;
+
+float PSCRemap(float v, float lo, float hi, float newLo, float newHi)
+{
+    return newLo + saturate((v - lo) / max(hi - lo, 1e-4)) * (newHi - newLo);
+}
+
+float PSCHash(float2 p)
+{
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+// Base shapes. Coverage keeps the noise's peaks, so the peaks must be whole clouds:
+// the Worley channel (G: 4, 8 and 16 cells a tile) has one rounded peak per cell,
+// billowed by its finer octaves, and the Perlin-Worley channel (R) varies the clouds'
+// sizes and merges neighbours. (Peaks of finer noise are a scatter of tiny islands,
+// which read as grain.) All channels are normalised to mean 0.5, spread ~0.2; the
+// result is too, so a coverage of c fills roughly that share of the layer.
+float PSCShape(float4 s)
+{
+    return saturate(0.5 + (0.7 * (s.g - 0.5) + 0.3 * (s.r - 0.5)) * 1.35);
+}
+
+// How much sky light reaches a point in Earth's shadow, relative to what the camera's
+// sky-light capture sees: 1 while the Sun is above the point's horizon (dipped for its
+// height: a cloud 10 km up sees the Sun 3 degrees after the ground loses it), then
+// falling by about e every 1.5 degrees.
+float PSCTwilight(float3 d, float r, float EarthRadiusKm, float3 sunBF, float CameraTwilight)
+{
+    float dip = acos(saturate(EarthRadiusKm / r));
+    float e = (asin(clamp(dot(d, sunBF), -1.0, 1.0)) + dip) * 57.29578;
+    float t = e >= 0.0 ? 1.0 : exp(e / 1.5);
+    return saturate(t / max(CameraTwilight, 0.02));
+}
+
+// Shape noise carved by coverage: 0 where the layer is absent here. Coverage decides
+// how many clouds there are, not how thin they are: a lone cumulus is as dense as one
+// in a crowded field (only the last quarter fades, so areas don't end abruptly).
+float PSCCarve(float shape, float gradient, float coverage)
+{
+    float base = shape * gradient;
+    return saturate(PSCRemap(base, 1.0 - coverage, 1.0, 0.0, 1.0)) * saturate(coverage * 4.0);
+}
+
+// A cumulonimbus: one continuous shape from its base to its anvil. The updraft is a
+// Worley cell read at the point's place on the ground, so a column stays put with height;
+// the blurred cell around it says how strong the storm is. Strong storms reach the
+// tropopause and spread into an anvil there (the blurred cell takes over from the updraft,
+// with a lower bar, over the top few kilometres), pushed downwind; weaker ones stop lower.
+// The 3D noise pushes the sides in and out into turrets. Shaped offline against the baked
+// noise (Worley cells ~22 km apart). 0 outside, 1 well inside.
+//   q: the drifted point, km; ground: the same dropped to the ground; windH: horizontal wind
+//   tower: 0..1 how deep the map's convection is; cluster: a broad field, about -0.2..0.2,
+//   that gathers storms into complexes whose anvils merge and leaves gaps between
+// The billow noise is only fetched near the surface: it moves it by at most kBillow.
+float PSCStorm(float3 q, float3 ground, float3 windH, float altitude, float baseKm, float tropopause, float cumulusTop, float tower,
+    float cluster, float ShapeTileKm, float lod, Texture3D Noise, SamplerState NoiseSampler)
+{
+    const float kBillow = 2.75;
+    float f = saturate((altitude - baseKm) / (tropopause - baseKm));
+    float3 p = (ground - windH * (4.0 * f * f + 12.0 * smoothstep(0.6, 0.82, f))) / 90.0;
+    float core = Noise.SampleLevel(NoiseSampler, p, 1.5).g + cluster;
+    float storm = Noise.SampleLevel(NoiseSampler, p, 3.5).g + cluster;
+    float rare = 0.15 * (1.0 - tower);  // shallower convection: only the strongest cells
+    float mature = smoothstep(0.54 + rare, 0.61 + rare, storm);
+    float top = lerp(cumulusTop + 2.0 * tower, tropopause - 0.1, mature);
+    float flare = smoothstep(0.72, 0.86, f) * mature;
+    float trunk = (core - 0.68 - rare - 0.05 * f) / 0.07;
+    float anvil = (storm - 0.59 - rare + 0.17 * f) / 0.04;
+    float side = lerp(trunk, anvil, flare);
+    float cap = (top - altitude) / lerp(1.6, 0.5, flare);
+    float sideBillow = lerp(1.0, 0.3, flare), capBillow = lerp(1.0, 0.25, flare);
+    float surface = min(side + kBillow * sideBillow, cap + kBillow * capBillow);
+    if (surface <= 0.0)
+    {
+        return 0.0;
+    }
+    float body = min(side - kBillow * sideBillow, cap - kBillow * capBillow);
+    if (body < 1.0)
+    {
+        float shape = PSCShape(Noise.SampleLevel(NoiseSampler, q / ShapeTileKm, lod)) - 0.5;
+        float fine = Noise.SampleLevel(NoiseSampler, q / 7.2, lod + 1.0).g - 0.5;
+        float billow = clamp(shape * 4.5 + fine * 2.5, -kBillow, kBillow);
+        body = min(side + billow * sideBillow, cap + billow * capBillow);
+    }
+    body = min(body, (altitude - baseKm) / 0.15);
+    return saturate(body) * smoothstep(0.0, 0.15, tower) * lerp(1.0, 0.5, flare);
+}
+
+// Returns (density, conservative density, lightning, twilight): twilight dims the cloud's
+// albedo past the terminator, where only the sky lights it (see PSCTwilight).
+//   Pos: world position minus the Earth's centre, cm (Unreal axes)
+//   AxisX/Y/Z: the Earth's body-fixed axes in the world (Unreal axes: body-fixed y is mirrored)
+//   Drift: how far the clouds have drifted, km, body-fixed (integrated by the director from
+//     the wind where the camera is, wrapped every 1080 km, a multiple of every noise tile)
+//   WindDir: that wind's direction, body-fixed, for noise stretched along the wind
+//   ShadowCentre, ShadowExtentKm: the middle of the cloud shadow map (body-fixed km) and its
+//     half width; clouds fade out of the shadow pass before its edge (see the end)
+// The noise moves as one: drifting it by each point's own wind times a long time would
+// shear it apart wherever the wind changes (a 1 m/s difference across a map texel is
+// hundreds of km of offset after a day), drawing the clouds into ribs and slabs.
+float4 PlanetSimCloudDensity(float3 Pos, float3 AxisX, float3 AxisY, float3 AxisZ, float EarthRadiusKm, float Time,
+    float3 Drift, float3 WindDir, float3 SunDir, float CameraTwilight, float3 ShadowCentre, float ShadowExtentKm,
+    Texture2D WeatherA, SamplerState WeatherASampler, Texture2D WeatherB, SamplerState WeatherBSampler,
+    Texture3D ShapeNoise, SamplerState ShapeNoiseSampler, Texture3D DetailNoise, SamplerState DetailNoiseSampler,
+    float ShapeTileKm, float DetailTileKm, float DetailStrength, float CameraKm)
+{
+    // Body-fixed position in km (right-handed: x to longitude 0, z north).
+    float3 bf = float3(dot(Pos, AxisX), -dot(Pos, AxisY), dot(Pos, AxisZ)) * 1e-5;
+    float r = length(bf);
+    float altitude = r - EarthRadiusKm;
+    if (altitude < 0.05 || altitude > 16.8)
+    {
+        return float4(0, 0, 0, 1);
+    }
+    float3 d = bf / r;
+    float lat = asin(clamp(d.z, -1.0, 1.0));
+    float lon = atan2(d.y, d.x);
+    // The maps resolve ~40 km and their contours are smooth (along coasts, for example):
+    // read them up to ~30 km off to make the edges of cloud areas ragged.
+    float4 warp = ShapeNoise.SampleLevel(ShapeNoiseSampler, bf / 420.0, 0);
+    float2 warpKm = (float2(warp.r, warp.g) - 0.5) * 60.0;
+    float2 uv = float2(lon / (2.0 * PSC_PI) + 0.5, 0.5 - lat / PSC_PI);
+    uv += float2(warpKm.x / (2.0 * PSC_PI * r * max(cos(lat), 0.05)), -warpKm.y / (PSC_PI * r));
+    float4 A = WeatherA.SampleLevel(WeatherASampler, uv, 0);
+    float4 B = WeatherB.SampleLevel(WeatherBSampler, uv, 0);
+    float low = A.r, depth = A.g, mid = A.b, high = A.a;
+    if (low + mid + high < 0.01)
+    {
+        return float4(0, 0, 0, 0);
+    }
+    float latDeg = abs(lat) * 180.0 / PSC_PI;
+    float tropopause = 16.5 - 7.5 * smoothstep(15.0, 60.0, latDeg);
+    float baseKm = max(B.a * 4.0, 0.15);
+
+    // Layer extents (km). Low clouds: stratus decks a few hundred metres thick, cumulus up
+    // to 2 km, congestus up to 4 km around storms (the storms themselves: PSCStorm).
+    float thick = lerp(0.35, 2.2, saturate(depth / 0.35));
+    float tower = saturate((depth - 0.45) / 0.4) * smoothstep(0.2, 0.55, low);
+    float lowTop = baseKm + thick + 1.8 * tower;
+    float midBase = 3.0 + 0.8 * (1.0 - latDeg / 90.0), midTop = midBase + 1.6;
+    float highBase = tropopause - 3.2, highTop = tropopause - 0.6;
+
+    float hfLow = (altitude - baseKm) / max(lowTop - baseKm, 0.05);
+    float hfMid = (altitude - midBase) / (midTop - midBase);
+    float hfHigh = (altitude - highBase) / (highTop - highBase);
+    // Height gradients: flat decks, cumulus with flat bases and rounded tops.
+    float gStratus = smoothstep(0.0, 0.12, hfLow) * (1.0 - smoothstep(0.7, 1.0, hfLow));
+    float gCumulus = smoothstep(0.0, 0.06, hfLow) * (1.0 - smoothstep(0.45, 1.0, hfLow));
+    float gLow = lerp(gStratus, gCumulus, saturate(depth / 0.3));
+    float gMid = smoothstep(0.0, 0.25, hfMid) * (1.0 - smoothstep(0.6, 1.0, hfMid));
+    float gHigh = smoothstep(0.0, 0.3, hfHigh) * (1.0 - smoothstep(0.55, 1.0, hfHigh));
+
+    // Only the layers present at this height cost noise samples (usually one).
+    float dLow = low * gLow, dMid = mid * gMid, dHigh = high * gHigh;
+    float dStorm = altitude > baseKm && altitude < tropopause + 0.2 ? tower : 0.0;
+    float conservative = saturate(4.0 * (dLow + dMid + dHigh + dStorm));
+    if (conservative <= 0.0)
+    {
+        return float4(0, 0, 0, 0);
+    }
+
+    float3 q = bf - Drift;
+    // Layered clouds are flatter: their noise varies 2.5 times faster with height than
+    // across. (Scaling the radial part of q itself would scale everything: moving
+    // sideways turns the radial direction.)
+    float3 qFlat = q + d * (altitude * 1.5);
+    // Far away a pixel covers kilometres: blur the noise (its mips) so distant fields
+    // read as soft cloud instead of scattered specks. ~0.006 rad per traced texel.
+    float voxelKm = ShapeTileKm / 128.0;
+    float lod = clamp(log2(max(CameraKm * 0.006 / voxelKm, 1.0)), 0.0, 6.0);
+    // Stretching along a single direction is a linear map of space, so it can't shear.
+    float3 windDir = normalize(WindDir + 1e-5);
+    if (dLow > 0.0)
+    {
+        // Mesoscale organisation of the low clouds, below what the maps resolve: clusters
+        // and clear patches tens of kilometres across, somewhat drawn out along the wind.
+        // Broken fields vary the most; overcast decks only get rifts.
+        float3 qMeso = q - windDir * dot(q, windDir) * 0.4;
+        float m = ShapeNoise.SampleLevel(ShapeNoiseSampler, qMeso / 90.0, 0).r;
+        float factor = PSCRemap(m, 0.3, 0.7, 0.3, 1.25);
+        low = saturate(low * lerp(factor, 1.0, 0.6 * smoothstep(0.8, 1.0, low)));
+        low *= 1.0 - 0.45 * tower;  // air sinks between storms: fewer small clouds there
+    }
+
+    float density = 0.0;
+    if (dStorm > 0.0)
+    {
+        float3 windH = normalize(windDir - d * dot(windDir, d) + 1e-5);
+        // Where the maps are overcast at every level (a cyclone's core, a big storm complex)
+        // the storms merge into one shield.
+        float cluster = 0.45 * (warp.r - 0.5) + 0.22 * saturate((mid - 0.6) * 2.5) * saturate((high - 0.5) * 2.5);
+        density = PSCStorm(q, d * EarthRadiusKm - Drift, windH, altitude, baseKm, tropopause, lowTop, tower, cluster,
+            ShapeTileKm, lod, ShapeNoise, ShapeNoiseSampler);
+    }
+    bool open = density < 0.99;  // solid storm cloud hides the other layers
+    if (dLow > 0.0 && open)
+    {
+        float cumulusShape = 0.0, cellShape = 0.0;
+        float towering = saturate((depth - 0.12) / 0.15);
+        float gradient = gLow;
+        if (towering > 0.0)
+        {
+            cumulusShape = PSCShape(ShapeNoise.SampleLevel(ShapeNoiseSampler, q / ShapeTileKm, lod));
+        }
+        if (towering < 1.0)
+        {
+            // Stratocumulus: closed cells a couple of kilometres across with thin gaps,
+            // their tops domed (higher in the middle of each cell).
+            float4 c = ShapeNoise.SampleLevel(ShapeNoiseSampler, qFlat / ShapeTileKm, lod + 1.0);
+            cellShape = saturate(PSCRemap(c.g, 0.2, 0.85, 0.0, 1.0)) * (0.75 + 0.25 * c.r);
+            float hfCell = (altitude - baseKm) / max((lowTop - baseKm) * (0.5 + 0.5 * cellShape), 0.05);
+            float gCell = smoothstep(0.0, 0.15, hfCell) * (1.0 - smoothstep(0.55, 1.0, hfCell));
+            gradient = lerp(gCell, gLow, towering);
+        }
+        density = max(density, PSCCarve(lerp(cellShape, cumulusShape, towering), gradient, low));
+    }
+    if (dMid > 0.0 && open)
+    {
+        float4 sFlat = ShapeNoise.SampleLevel(ShapeNoiseSampler, qFlat / (ShapeTileKm * 4.0), max(lod - 1.0, 0.0));
+        float flat = PSCShape(sFlat);
+        density += PSCCarve(flat, gMid, mid) * 0.25;  // altostratus: an optical depth of ~10-20 over its 1.6 km
+    }
+#if defined(SHADOW_DEPTH_SHADER) && SHADOW_DEPTH_SHADER
+    // The cloud shadow map (traced towards the Sun for every texel) only needs the
+    // shapes: thin cirrus barely shades the ground and the detail is below a texel.
+    // The engine doesn't check the map's bounds: past them it repeats the border texels,
+    // and a cloud on the border would shade a band of ground all the way to the horizon.
+    float3 sunSide = float3(dot(SunDir, AxisX), -dot(SunDir, AxisY), dot(SunDir, AxisZ));
+    float3 fromCentre = bf - ShadowCentre;
+    float offAxis = length(fromCentre - sunSide * dot(fromCentre, sunSide)) / ShadowExtentKm;
+    density *= 1.0 - smoothstep(0.7, 0.93, offAxis);
+    return float4(density, max(conservative, density), 0.0, 1.0);
+#endif
+    if (dHigh > 0.0 && open)
+    {
+        // Cirrus: streaks along the wind, thin enough to see the ground through (an optical
+        // depth of a few over its 2 km).
+        float3 qStreak = q + windDir * dot(q, windDir) * (1.0 / 3.5 - 1.0);
+        float4 sHigh = ShapeNoise.SampleLevel(ShapeNoiseSampler, qStreak / (ShapeTileKm * 3.0), max(lod - 1.5, 0.0));
+        density += PSCCarve(sHigh.g * 0.6 + sHigh.r * 0.4, gHigh, high) * 0.03;
+    }
+
+    // Erode the edges into wisps underneath and billows on top, close up only: from
+    // afar the wisps are smaller than a pixel and would only add grain.
+    float detailWeight = DetailStrength * saturate(1.0 - (CameraKm - 3.0) / 17.0);
+    if (density > 0.0 && detailWeight > 0.0)
+    {
+        float detailLod = clamp(log2(max(CameraKm * 0.006 / (DetailTileKm / 32.0), 1.0)), 0.0, 4.0);
+        float3 dn = DetailNoise.SampleLevel(DetailNoiseSampler, q / DetailTileKm, detailLod).rgb;
+        float detail = 0.625 * dn.r + 0.25 * dn.g + 0.125 * dn.b;
+        float billow = lerp(detail, 1.0 - detail, saturate(hfLow * 4.0));
+        density = saturate(PSCRemap(density, billow * detailWeight, 1.0, 0.0, 1.0));
+    }
+
+    // Lightning: rare flashes inside active towers.
+    float lightning = 0.0;
+    if (depth > 0.85 && density > 0.0)
+    {
+        float2 cell = floor(float2(lon, lat) * 180.0);
+        float beat = floor(Time * 1.5);
+        float flash = step(0.997, PSCHash(cell + beat)) * saturate(1.0 - frac(Time * 1.5) * 4.0);
+        float f = saturate((altitude - baseKm) / (tropopause - baseKm));
+        lightning = flash * smoothstep(0.1, 0.5, f) * (1.0 - smoothstep(0.6, 0.9, f));
+    }
+    float3 sunBF = float3(dot(SunDir, AxisX), -dot(SunDir, AxisY), dot(SunDir, AxisZ));
+    return float4(density, max(conservative, density), lightning, PSCTwilight(d, r, EarthRadiusKm, sunBF, CameraTwilight));
+}

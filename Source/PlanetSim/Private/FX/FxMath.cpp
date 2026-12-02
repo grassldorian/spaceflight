@@ -77,7 +77,64 @@ namespace PlanetSimFx
 		return BlackBodyColor(Kelvin) * static_cast<float>(Brightness);
 	}
 
-	FPlumeShape PlumeShape(double ExitRadius, double AmbientPressure, double ThrustFraction, EPropellantKind Kind)
+	FPlumeLook PlumeLook(EPropellantKind Kind)
+	{
+		FPlumeLook Look;
+		switch (Kind)
+		{
+		case EPropellantKind::Kerolox:
+			// Bright yellow-orange with sooty edges; the diamonds show faintly through the glow.
+			Look = {FLinearColor(1.0f, 0.5f, 0.16f), FLinearColor(1.0f, 0.82f, 0.55f), FLinearColor(1.0f, 0.78f, 0.5f), 1.0, 0.7, 0.6, 0.75};
+			break;
+		case EPropellantKind::Hydrolox:
+			// Nearly transparent pale blue, with bright white-orange Mach disks at sea level.
+			Look = {FLinearColor(0.32f, 0.42f, 1.0f), FLinearColor(0.7f, 0.76f, 1.0f), FLinearColor(1.0f, 0.72f, 0.5f), 0.14, 1.8, 0.3, 0.0};
+			break;
+		case EPropellantKind::Methalox:
+			// Blue-violet with pink-white diamonds.
+			Look = {FLinearColor(0.34f, 0.34f, 1.0f), FLinearColor(0.75f, 0.68f, 1.0f), FLinearColor(1.0f, 0.62f, 0.72f), 0.45, 1.2, 0.4, 0.05};
+			break;
+		case EPropellantKind::Hypergolic:
+			Look = {FLinearColor(1.0f, 0.5f, 0.36f), FLinearColor(1.0f, 0.78f, 0.66f), FLinearColor(1.0f, 0.7f, 0.55f), 0.5, 0.6, 0.4, 0.15};
+			break;
+		case EPropellantKind::Solid:
+			// Dazzling white-yellow, full of burning aluminium; no visible cells.
+			Look = {FLinearColor(1.0f, 0.75f, 0.45f), FLinearColor(1.0f, 0.95f, 0.85f), FLinearColor(1.0f, 0.9f, 0.7f), 1.8, 0.15, 0.85, 0.3};
+			break;
+		default:
+			Look = {FLinearColor(1.0f, 0.65f, 0.4f), FLinearColor(1.0f, 0.85f, 0.7f), FLinearColor(1.0f, 0.8f, 0.6f), 0.8, 0.6, 0.5, 0.2};
+			break;
+		}
+		return Look;
+	}
+
+	double ExitPressure(double IspSeaLevel, double IspVacuum)
+	{
+		const double Gap = IspVacuum > 0.0 ? 1.0 - IspSeaLevel / IspVacuum : 0.1;
+		return FMath::Clamp(0.04 * 101325.0 / FMath::Max(Gap, 0.02), 2000.0, 150000.0);
+	}
+
+	namespace
+	{
+		constexpr double ExhaustGamma = 1.22;
+		constexpr double ChamberPressure = 7.0e6;  // Pa
+
+		// Isentropic Mach number from stagnation over static pressure.
+		double MachFromPressureRatio(double P0OverP)
+		{
+			const double T = FMath::Pow(FMath::Max(P0OverP, 1.0001), (ExhaustGamma - 1.0) / ExhaustGamma);
+			return FMath::Sqrt(2.0 / (ExhaustGamma - 1.0) * (T - 1.0));
+		}
+
+		// Nozzle area over throat area at a Mach number.
+		double AreaRatio(double Mach)
+		{
+			const double Exponent = (ExhaustGamma + 1.0) / (2.0 * (ExhaustGamma - 1.0));
+			return FMath::Pow(2.0 / (ExhaustGamma + 1.0) * (1.0 + 0.5 * (ExhaustGamma - 1.0) * Mach * Mach), Exponent) / Mach;
+		}
+	}
+
+	FPlumeShape PlumeShape(double ExitRadius, double AmbientPressure, double ThrustFraction, EPropellantKind Kind, double ExitPressureAtFull)
 	{
 		FPlumeShape Shape;
 		Shape.ExitRadius = FMath::Max(ExitRadius, 0.1);
@@ -85,10 +142,28 @@ namespace PlanetSimFx
 		// The plume opens up quickly as the pressure falls: halfway open near 10 km.
 		Shape.Expansion = FMath::Clamp(1.0 - FMath::Sqrt(PressureRatio), 0.0, 1.0);
 		const double Throttle = FMath::Clamp(ThrustFraction, 0.0, 1.0);
-		const double LengthFactor = FMath::Lerp(9.0, 24.0, Shape.Expansion) * (0.55 + 0.45 * Throttle);
-		Shape.Length = Shape.ExitRadius * LengthFactor * (Kind == EPropellantKind::Solid ? 1.4 : 1.0);
+		const double LengthFactor = FMath::Lerp(24.0, 36.0, Shape.Expansion) * (0.55 + 0.45 * Throttle);
+		Shape.Length = Shape.ExitRadius * LengthFactor * (Kind == EPropellantKind::Solid ? 1.3 : 1.0);
 		Shape.EndRadius = Shape.ExitRadius * FMath::Lerp(1.15, 7.0, Shape.Expansion);
-		Shape.Diamonds = Shape.Expansion < 0.7 ? FMath::RoundToInt32(5.0 * (1.0 - Shape.Expansion / 0.7)) : 0;
+
+		// Shock cells. Chamber and exit pressure both scale with the throttle.
+		const double Chamber = ChamberPressure * FMath::Max(Throttle, 0.3);
+		const double Exit = ExitPressureAtFull * FMath::Max(Throttle, 0.3);
+		Shape.JetRadius = Shape.ExitRadius;
+		if (AmbientPressure > 1.0)
+		{
+			Shape.PressureRatio = Exit / AmbientPressure;
+			const double ExitMach = MachFromPressureRatio(Chamber / Exit);
+			const double JetMach = MachFromPressureRatio(Chamber / AmbientPressure);
+			Shape.JetRadius = Shape.ExitRadius * FMath::Sqrt(AreaRatio(JetMach) / AreaRatio(ExitMach));
+			Shape.CellSpacing = 1.1 * 2.0 * Shape.JetRadius * FMath::Sqrt(FMath::Max(JetMach * JetMach - 1.0, 0.01));
+			// The cells fade between pe/pa = 1.5 and 15 as the jet balloons out.
+			Shape.CellVisibility = FMath::Clamp(1.0 - FMath::Loge(FMath::Max(Shape.PressureRatio, 1e-3) / 1.5) / FMath::Loge(10.0), 0.0, 1.0);
+			Shape.MachDisk = FMath::Clamp(1.4 - Shape.PressureRatio, 0.0, 1.0);
+			// The supersonic core, where the cells live, is a dozen or more jet diameters long.
+			const double CoreLength = 2.0 * Shape.JetRadius * (5.0 + 2.5 * JetMach);
+			Shape.Diamonds = Shape.CellVisibility > 0.02 ? FMath::Clamp(FMath::FloorToInt32(CoreLength / Shape.CellSpacing), 1, 8) : 0;
+		}
 		const double KindBrightness = Kind == EPropellantKind::Hydrolox ? 0.45 : Kind == EPropellantKind::Methalox ? 0.6 : Kind == EPropellantKind::Solid ? 1.4 : 1.0;
 		// The same light spread over a wider cone looks fainter.
 		Shape.Brightness = KindBrightness * (0.4 + 0.6 * Throttle) / (1.0 + 7.0 * Shape.Expansion);

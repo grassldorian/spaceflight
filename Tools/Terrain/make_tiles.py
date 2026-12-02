@@ -1,12 +1,16 @@
 """Builds PlanetSim's planet data from the raw downloads in Data/Raw.
 
-    python -I Tools/Terrain/make_tiles.py [moon] [earth] [clouds] [stars] [mars] [planets]
+    python -I Tools/Terrain/make_tiles.py [moon] [earth] [stars] [mars] [planets] [normals] [climate]
 
 With no arguments it builds everything. Outputs:
   Data/Terrain/<Body>/heights.r16    6 cube faces x N x N little-endian int16
   Data/Terrain/<Body>/terrain.json   resolution, height scale and offset, probe heights
-  Data/Raw/derived/<Body>/*.png      colour and cloud face textures, imported into
+  Data/Raw/derived/<Body>/*.png      colour face textures, imported into
                                      Content/PlanetSim/Bodies by Tools/ue.ps1 content
+  Data/Raw/derived/<Body>/normal_f*.png  relief normal maps from the heights (normals step,
+                                     needs only Data/Terrain): for terrain seen from far away
+  Data/Weather/earth_climate.bin     Earth's climate grid for WeatherCore (climate step, needs
+                                     only Data/Terrain); format in WeatherCore/Climate.h
   Data/Stars/bsc5.csv                the Yale Bright Star Catalog, J2000 equatorial
 
 Cube faces (body-fixed: +x towards longitude 0, +z north), in order
@@ -278,6 +282,165 @@ def build_mars():
     write_faces('Mars', 'color', lambda lat, lon: sample_equirect(color, lat, lon), 'RGB')
 
 
+# --- Relief normal maps ---------------------------------------------------------------
+#
+# From far away the terrain mesh is too coarse to show craters and ridges; these maps
+# carry the relief of the full height data instead. Each texel stores the surface
+# normal's deviation from the radial direction, n - r, in Unreal axes (x, -y, z),
+# as rgb = ((n - r) * 255 + 128) / 255, so flat ground is exactly 128: slopes up to
+# about 30 degrees, twice the precision of a plain object-space normal.
+
+BODY_RADIUS = {'Moon': 1737400.0, 'Earth': 6371000.0, 'Mars': 3389500.0}
+NORMAL_RESOLUTION = {'Moon': 2048, 'Earth': 1024, 'Mars': 2048}
+
+
+def read_heights(body):
+    folder = os.path.join(ROOT, 'Data', 'Terrain', body)
+    with open(os.path.join(folder, 'terrain.json'), encoding='utf-8') as f:
+        meta = json.load(f)
+    n = meta['resolution']
+    raw = np.fromfile(os.path.join(folder, 'heights.r16'), dtype='<i2').astype(np.float64)
+    heights = raw.reshape(6, n, n) * meta['heightScale'] + meta['heightOffset']
+    return heights, n
+
+
+def sample_face(grid, u, v):
+    """Bilinear height at face coordinates (grid rows: v from -1 to +1, nodes)."""
+    n = grid.shape[0]
+    x = np.clip((u + 1.0) * 0.5 * (n - 1), 0.0, n - 1.000001)
+    y = np.clip((v + 1.0) * 0.5 * (n - 1), 0.0, n - 1.000001)
+    i, j = np.floor(x).astype(np.int64), np.floor(y).astype(np.int64)
+    fx, fy = x - i, y - j
+    top = grid[j, i] * (1 - fx) + grid[j, i + 1] * fx
+    bottom = grid[j + 1, i] * (1 - fx) + grid[j + 1, i + 1] * fx
+    return top * (1 - fy) + bottom * fy
+
+
+def build_normals():
+    for body, radius in BODY_RADIUS.items():
+        if not os.path.exists(os.path.join(ROOT, 'Data', 'Terrain', body, 'heights.r16')):
+            print('no heights for', body)
+            continue
+        heights, _ = read_heights(body)
+        ocean = body == 'Earth'
+        resolution = NORMAL_RESOLUTION[body]
+        u, v = texel_grid(resolution)
+        step = 2.0 / resolution
+        out = os.path.join(DERIVED, body)
+        os.makedirs(out, exist_ok=True)
+
+        def point(face, uu, vv):
+            h = sample_face(heights[face], uu, vv)
+            if ocean:
+                h = np.maximum(h, 0.0)  # the sea is flat
+            return face_directions(face, uu, vv) * (radius + h)[..., None]
+
+        for face in range(6):
+            du = point(face, u + step, v) - point(face, u - step, v)
+            dv = point(face, u, v + step) - point(face, u, v - step)
+            normal = np.cross(du, dv)
+            normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+            radial = face_directions(face, u, v)
+            normal *= np.sign(np.sum(normal * radial, axis=-1, keepdims=True))
+            deviation = normal - radial
+            deviation[..., 1] *= -1.0  # Unreal axes
+            rgb = np.clip(np.round(deviation * 255.0 + 128.0), 0, 255).astype(np.uint8)
+            Image.fromarray(rgb, 'RGB').save(os.path.join(out, f'normal_f{face}.png'))
+        print(body, 'relief normals', resolution)
+
+
+# --- Climate grid ---------------------------------------------------------------------
+#
+# What the weather model needs to know about the ground, on a 1 degree grid (row 0
+# at latitude +89.5, column 0 at longitude -179.5):
+#   land       fraction of the cell above sea level
+#   elevation  mean height of the land, m
+#   coast      distance to the coast, km: positive over the sea, negative over land
+#   landbelt   land fraction smoothed over about 6 degrees (continents heat up in
+#              summer and pull the rain belt with them)
+#   upwelling  0..1: cool water off subtropical west coasts, where marine
+#              stratocumulus decks form
+
+CLIMATE_MAGIC = b'PSWC'
+CLIMATE_VERSION = 1
+
+
+def build_climate():
+    import scipy.ndimage as ndimage
+    import scipy.spatial as spatial
+
+    heights, n = read_heights('Earth')
+    w, h = 360, 180
+    land_sum = np.zeros(w * h)
+    elev_sum = np.zeros(w * h)
+    count = np.zeros(w * h)
+    u, v = node_grid(n)
+    for face in range(6):
+        lat, lon = lat_lon(face_directions(face, u, v))
+        row = np.clip(np.floor((90.0 - np.degrees(lat))).astype(np.int64), 0, h - 1)
+        col = np.clip(np.floor(np.degrees(lon) + 180.0).astype(np.int64), 0, w - 1)
+        index = (row * w + col).ravel()
+        height = heights[face].ravel()
+        land_sum += np.bincount(index, weights=(height > 0.0).astype(np.float64), minlength=w * h)
+        elev_sum += np.bincount(index, weights=np.maximum(height, 0.0), minlength=w * h)
+        count += np.bincount(index, minlength=w * h)
+    count = np.maximum(count, 1.0)
+    land = (land_sum / count).reshape(h, w)
+    # Mean height of the land samples (sea samples add nothing to the sum).
+    elevation = (elev_sum / np.maximum(land_sum, 1e-3)).reshape(h, w) * (land > 0.0)
+
+    # Distance to the coast: nearest cell of the other kind, along great circles.
+    lats = np.radians(89.5 - np.arange(h))
+    lons = np.radians(-179.5 + np.arange(w))
+    lon_grid, lat_grid = np.meshgrid(lons, lats)
+    xyz = np.stack([np.cos(lat_grid) * np.cos(lon_grid), np.cos(lat_grid) * np.sin(lon_grid), np.sin(lat_grid)], axis=-1).reshape(-1, 3)
+    is_land = land.ravel() >= 0.5
+    coast = np.zeros(w * h)
+    for kind in (True, False):
+        others = xyz[is_land != kind]
+        mine = np.where(is_land == kind)[0]
+        if len(others) == 0 or len(mine) == 0:
+            continue
+        chord, _ = spatial.cKDTree(others).query(xyz[mine])
+        km = 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0)) * 6371.0
+        coast[mine] = -km if kind else km
+    coast = coast.reshape(h, w)
+
+    landbelt = ndimage.gaussian_filter(land, sigma=6.0, mode=('nearest', 'wrap'))
+
+    # Cool eastern oceans: sea within a few thousand km west of land in the subtropics.
+    upwelling = np.zeros((h, w))
+    km_per_degree = 111.2 * np.cos(lats)
+    for r in range(h):
+        lat_deg = 89.5 - r
+        band = np.exp(-((abs(lat_deg) - 22.0) / 10.0) ** 2)
+        if band < 0.05:
+            continue
+        row_land = land[r] >= 0.5
+        for c in range(w):
+            if row_land[c]:
+                continue
+            # Open ocean to the west (not an enclosed sea)...
+            if any(row_land[(c - k) % w] for k in range(1, 16)):
+                continue
+            for step in range(1, 40):
+                if row_land[(c + step) % w]:
+                    # ...and a continent to the east, not an island.
+                    if sum(row_land[(c + step + k) % w] for k in range(8)) >= 6:
+                        upwelling[r, c] = band * np.exp(-step * km_per_degree[r] / 1600.0)
+                    break
+
+    out = os.path.join(ROOT, 'Data', 'Weather')
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'earth_climate.bin'), 'wb') as f:
+        f.write(CLIMATE_MAGIC)
+        f.write(struct.pack('<iii', CLIMATE_VERSION, w, h))
+        for field in (land, elevation, coast, landbelt, upwelling):
+            f.write(np.asarray(field, dtype='<f4').tobytes())
+    print('climate', w, h, 'land fraction', round(float(land.mean()), 3), 'max elevation', round(float(elevation.max())),
+          'upwelling cells', int((upwelling > 0.3).sum()))
+
+
 # --- Other planets (colour only) ----------------------------------------------------
 
 def build_planets():
@@ -288,71 +451,6 @@ def build_planets():
             continue
         color = np.asarray(Image.open(path).convert('RGB'), dtype=np.float32)
         write_faces(body, 'color', lambda lat, lon, c=color: sample_equirect(c, lat, lon), 'RGB', resolution=1024)
-
-
-# --- Clouds (procedural) -------------------------------------------------------------
-
-def _perlin3(p, seed):
-    """Vectorised 3D gradient noise in about [-1, 1]; p has shape (..., 3)."""
-    rng = np.random.default_rng(seed)
-    perm = np.concatenate([rng.permutation(256)] * 2)
-    grads = rng.normal(size=(256, 3))
-    grads /= np.linalg.norm(grads, axis=1, keepdims=True)
-    pi = np.floor(p).astype(np.int64)
-    pf = p - pi
-    pi &= 255
-    w = pf * pf * pf * (pf * (pf * 6 - 15) + 10)
-    result = 0.0
-    for dz in (0, 1):
-        for dy in (0, 1):
-            for dx in (0, 1):
-                h = perm[perm[perm[pi[..., 0] + dx] + pi[..., 1] + dy] + pi[..., 2] + dz]
-                g = grads[h]
-                d = pf - np.array([dx, dy, dz])
-                dot = (g * d).sum(axis=-1)
-                wx = w[..., 0] if dx else 1 - w[..., 0]
-                wy = w[..., 1] if dy else 1 - w[..., 1]
-                wz = w[..., 2] if dz else 1 - w[..., 2]
-                result = result + dot * wx * wy * wz
-    return result * 1.6
-
-
-def _fbm(p, octaves, seed, lacunarity=2.03, gain=0.5):
-    total, amp, norm = 0.0, 1.0, 0.0
-    for i in range(octaves):
-        total = total + _perlin3(p * lacunarity ** i, seed + i) * amp
-        norm += amp
-        amp *= gain
-    return total / norm
-
-
-def build_clouds():
-    """Cloud cover for Earth: domain-warped noise shaped by the climate belts."""
-    resolution = 2048
-
-    def coverage(d, lat):
-        # Domain-warped noise gives swirls; a finer layer breaks up the edges.
-        warp = np.stack([_fbm(d * 1.6 + o, 4, 11 + i * 7) for i, o in enumerate((0.0, 5.2, 9.7))], axis=-1)
-        q = d * 2.5 + warp * 1.2
-        n = 0.8 * (_fbm(q, 8, 101) * 0.5 + 0.5) + 0.2 * (_fbm(q * 6.0 + 7.1, 4, 303) * 0.5 + 0.5)
-        lat_deg = np.degrees(lat)
-        a = np.abs(lat_deg)
-        # Typical cloud fraction by latitude: wet tropics, dry subtropics, stormy
-        # mid-latitudes, drier polar caps. About a third of the tropics is cloud.
-        belt = (0.42 + 0.22 * np.exp(-((lat_deg - 6.0) / 8.0) ** 2) - 0.18 * np.exp(-((a - 24.0) / 9.0) ** 2)
-                + 0.15 * np.exp(-((a - 58.0) / 12.0) ** 2) - 0.15 * np.clip((a - 70.0) / 18.0, 0.0, 1.0))
-        c = np.clip((n - (1.0 - belt) + 0.11) / 0.12, 0.0, 1.0)
-        return c * c * (3 - 2 * c)
-
-    out = os.path.join(DERIVED, 'Earth')
-    os.makedirs(out, exist_ok=True)
-    u, v = texel_grid(resolution)
-    for face in range(6):
-        d = face_directions(face, u, v)
-        lat, _ = lat_lon(d)
-        c = coverage(d, lat)
-        Image.fromarray(np.round(c * 255).astype(np.uint8), 'L').save(os.path.join(out, f'clouds_f{face}.png'))
-        print('clouds face', face, 'mean cover', round(float(c.mean()), 3))
 
 
 # --- Stars ---------------------------------------------------------------------------
@@ -381,7 +479,7 @@ def build_stars():
 
 
 if __name__ == '__main__':
-    steps = {'moon': build_moon, 'earth': build_earth, 'clouds': build_clouds, 'stars': build_stars, 'mars': build_mars,
-             'planets': build_planets}
+    steps = {'moon': build_moon, 'earth': build_earth, 'stars': build_stars, 'mars': build_mars,
+             'planets': build_planets, 'normals': build_normals, 'climate': build_climate}
     for key in (sys.argv[1:] or list(steps)):
         steps[key]()

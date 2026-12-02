@@ -222,9 +222,35 @@ public:
 	UFUNCTION(Exec)
 	void PsCamera(float Distance, float Pitch, float Yaw);
 
+	// Moves the camera's focus along the vessel (m, negative towards the engines).
+	UFUNCTION(Exec)
+	void PsCameraFocus(float Meters);
+
 	// Cuts the parachutes.
 	UFUNCTION(Exec)
 	void PsCutChute();
+
+	// Graphics preset: 0 Low, 1 Medium, 2 High, 3 Epic.
+	UFUNCTION(Exec)
+	void PsQuality(int32 Level);
+
+	// Shows the weather some days ahead (or behind): seasons and storms, for screenshots.
+	UFUNCTION(Exec)
+	void PsWeather(float DayOffset);
+
+	// Takes the vessel to a sunlit place with that weather (cumulus, storm, deck, front,
+	// hurricane), HeightMeters above the ground and OffsetKm south of it (to look at it).
+	UFUNCTION(Exec)
+	void PsGoToWeather(const FString& Kind, float HeightMeters, float OffsetKm);
+
+	// Sets a scalar parameter of the volumetric cloud material (Extinction, ShapeTileKm,
+	// DetailTileKm, DetailStrength) for tuning without recompiling shaders.
+	// Dev aid: turn the camera to look towards a compass bearing (degrees from north).
+	UFUNCTION(Exec)
+	void PsCameraBearing(float BearingDeg);
+
+	UFUNCTION(Exec)
+	void PsCloudParam(const FString& Name, float Value);
 
 	// Puts the vessel in a 300 km parking orbit lined up with the next transfer window to a planet ("Mars").
 	UFUNCTION(Exec)
@@ -255,7 +281,9 @@ private:
 	// Water and ground contact; returns the force applied (N, world).
 	FVector UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
 	void UpdateCanopies(const FVector& AirVelocityWorld);
-	void UpdateHeatGlow();
+	// Heat glow, and soot and char that build up on the surface (engines blacken as
+	// they burn, hot skin chars); GameSeconds is the flight time since the last call.
+	void UpdateHeatGlow(float GameSeconds);
 	// Spawns pieces split off this vessel with its motion (and an optional push apart).
 	void SpawnPieces(TArray<vessel::Craft> Pieces, const FVector& Velocity, const FVector& AngularVelocity, const FVector& CentreBefore,
 		const FTransform& Transform, double Impulse);
@@ -276,6 +304,9 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
+	// Soot and char (0..1) by part id; it only ever builds up.
+	TMap<int32, float> PartChar;
+	float GlowGameSeconds = 0.0f;
 
 	TUniquePtr<vessel::VesselModel> Model;
 	vessel::MassProperties MassProps;

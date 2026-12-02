@@ -11,7 +11,7 @@ credit Sebastian Lague.
 | Our file | Source repo → file | Status |
 |---|---|---|
 | `Source/TerrainCore/Private/Terrain/Noise.cpp`, `Public/Terrain/Noise.h` | Solar-System → `Assets/Scripts/Celestial/Shaders/Includes/SimplexNoise.cginc` (Keijiro Takahashi's port of Ashima Arts' webgl-noise, MIT), `FractalNoise.cginc` (simple and ridge noise), `Craters.cginc` (crater shape), `Math.cginc` (smooth min/max); layering after `Compute/Height/MoonHeight.compute` | Ported (Phase 7): double precision, metres, feature-size filtering, hashed multi-scale crater lattice |
-| _(ground shading material functions)_ | Solar-System → `Celestial/Shading/*`, `Shaders/Surface/Earth.shader`, `Includes/Triplanar.cginc` | Planned (Phase 7) |
+| _(ground shading material functions)_ | Solar-System → `Celestial/Shading/*`, `Shaders/Surface/Earth.shader`, `Includes/Triplanar.cginc` | Not used: `M_Terrain`'s triplanar ground detail (Phase 9) is written from scratch |
 | _(post-process ocean)_ | Solar-System → `Shaders/PostProcessing/OceanEffect.shader` | Planned (Phase 7) |
 | _(post-process atmosphere, non-primary bodies)_ | Solar-System → `Shaders/PostProcessing/Atmosphere.shader`, `Compute/Atmosphere/AtmosphereTexture.compute`; Fluid-Planet → `Assets/Graphics/Celestial/Atmosphere/*` | Planned (Phase 7) |
 | _(star field)_ | Geographical-Adventures → `Assets/Scripts/Game/Solar System/StarRenderer.cs`, `StarData.cs` | Not used: `ASkyActor` is written from scratch |

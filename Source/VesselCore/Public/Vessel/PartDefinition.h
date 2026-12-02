@@ -107,6 +107,9 @@ struct PartDefinition {
     double dryMass = 0.0;  // kg
     std::vector<ProfilePoint> profile;
     float color[3] = {0.8f, 0.8f, 0.8f};
+    // Surface finish: paint, foam, metal, ablator or tiles (the material it gets;
+    // color tints it). Empty picks one from the category.
+    std::string finish;
     std::vector<AttachNode> nodes;
 
     std::optional<EngineModule> engine;

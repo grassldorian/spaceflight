@@ -51,6 +51,8 @@ public:
 	int32 GetWantedMissingCount() const { return WantedMissing; }
 	int32 GetMaxLevel() const { return Lod.maxLevel; }
 	bool HasClouds() const { return Clouds != nullptr; }
+	// The weather map (WeatherCore map A) the far cloud shell draws.
+	void SetWeatherMap(class UTexture2D* Map);
 	float GetCloudFade() const { return CloudFade; }
 
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;

@@ -119,6 +119,11 @@ void SelectChunks(const TerrainModel& terrain, const astro::Vec3d& camera, const
     }
 }
 
+astro::Vec3d DetailOrigin(const astro::Vec3d& chunkOrigin) {
+    return {std::round(chunkOrigin.x / kDetailPeriod) * kDetailPeriod, std::round(chunkOrigin.y / kDetailPeriod) * kDetailPeriod,
+            std::round(chunkOrigin.z / kDetailPeriod) * kDetailPeriod};
+}
+
 void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh& out) {
     constexpr int N = kChunkQuads;
     constexpr int G = N + 3;  // with a one-vertex border for normals

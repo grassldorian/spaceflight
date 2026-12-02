@@ -17,12 +17,17 @@
 #include "Flight/ManeuverAutopilot.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/PlanetSimGameMode.h"
+#include "Flight/QualitySettings.h"
+#include "Planets/PlanetWeather.h"
 #include "FX/FxMath.h"
 #include "FX/VesselFxComponent.h"
 #include "PlanetSim.h"
+#include "TimerManager.h"
 #include "Universe/AstroConversions.h"
 #include "Terrain/Terrain.h"
 #include "Universe/UniverseDirector.h"
+#include "Universe/UniverseSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "Vessels/PartMeshBuilder.h"
 
 namespace VesselPrivate
@@ -286,20 +291,14 @@ void AVessel::RebuildHull()
 	TArray<TArray<FVector>> ConvexHulls;
 	PartContactPoints.Reset();
 	bDragDirty = true;
-	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Part.M_Part"));
-	if (!BaseMaterial)
-	{
-		BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	}
 	Materials.Reset();
 	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
 	{
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
 		const vessel::PartDefinition& Definition = Model->Definition(Index);
 		const PlanetSim::FPartMesh Mesh = PlanetSim::BuildPartMesh(Definition, Part.position, Part.rotation);
-		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, TArray<FVector2D>(), TArray<FColor>(),
-			TArray<FProcMeshTangent>(), false);
-		if (BaseMaterial)
+		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, TArray<FColor>(), Mesh.Tangents, false);
+		if (UMaterialInterface* BaseMaterial = PlanetSim::PartMaterial(Definition))
 		{
 			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
 			Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Definition.color[0], Definition.color[1], Definition.color[2]));
@@ -622,10 +621,12 @@ void AVessel::Tick(float DeltaSeconds)
 		Fx->UpdateFx(*this, Director->GetAtmosphereState(this), static_cast<float>(Dt));
 	}
 	GlowTimer -= RealDelta;
+	GlowGameSeconds += static_cast<float>(Dt);
 	if (GlowTimer <= 0.0f)
 	{
 		GlowTimer = 0.1f;
-		UpdateHeatGlow();
+		UpdateHeatGlow(GlowGameSeconds);
+		GlowGameSeconds = 0.0f;
 	}
 	if (Destroyed.Num() > 0)
 	{
@@ -929,14 +930,32 @@ void AVessel::UpdateCanopies(const FVector& AirVelocityWorld)
 	}
 }
 
-void AVessel::UpdateHeatGlow()
+void AVessel::UpdateHeatGlow(float GameSeconds)
 {
-	// Hot skin glows with its black-body colour (dull red ~800 K to yellow-white).
 	for (int32 Index = 0; Index < Model->PartCount() && Index < Materials.Num(); ++Index)
 	{
-		if (Materials[Index])
+		UMaterialInstanceDynamic* Material = Materials[Index];
+		if (!Material)
 		{
-			Materials[Index]->SetVectorParameterValue(TEXT("Emissive"), PlanetSimFx::HeatGlow(Model->GetCraft().parts[Index].skinTemperature));
+			continue;
+		}
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		// Hot skin glows with its black-body colour (dull red ~800 K to yellow-white).
+		Material->SetVectorParameterValue(TEXT("Emissive"), PlanetSimFx::HeatGlow(Part.skinTemperature));
+
+		// Char from heat (shields brown and blacken above ~650 K), soot from burning:
+		// an engine is half black after a couple of minutes of running.
+		float& Char = PartChar.FindOrAdd(Part.id);
+		Char = FMath::Max(Char, static_cast<float>(FMath::Clamp((Part.skinTemperature - 650.0) / 1000.0, 0.0, 1.0)));
+		const bool bBurning = Definition.engine && Part.activated && !Part.flamedOut && (!Definition.engine->throttleable || Throttle > 0.0f);
+		if (bBurning)
+		{
+			Char = FMath::Min(0.6f, Char + GameSeconds / 240.0f);
+		}
+		if (Char > 0.0f)  // also restores it on materials rebuilt after staging
+		{
+			Material->SetScalarParameterValue(TEXT("Char"), Char);
 		}
 	}
 }
@@ -1279,6 +1298,11 @@ void AVessel::PsCamera(float Distance, float Pitch, float Yaw)
 	Camera->YawDeg = Yaw;
 }
 
+void AVessel::PsCameraFocus(float Meters)
+{
+	Camera->FocusOffsetMeters = Meters;
+}
+
 void AVessel::PsLand(float LatitudeDeg, float LongitudeDeg, float HeightMeters)
 {
 	if (Director)
@@ -1384,6 +1408,106 @@ void AVessel::CutParachutes()
 void AVessel::PsCutChute()
 {
 	CutParachutes();
+}
+
+void AVessel::PsQuality(int32 Level)
+{
+	PlanetSimQuality::SetLevel(Level);
+}
+
+void AVessel::PsGoToWeather(const FString& Kind, float HeightMeters, float OffsetKm)
+{
+	double Latitude = 0.0, Longitude = 0.0, Bearing = 0.0;
+	if (Kind.Equals(TEXT("storm"), ESearchCase::IgnoreCase))
+	{
+		// Out in clear air, looking at the towers with the Sun behind (the offset is unused).
+		if (Director && Director->GetWeather() && Director->GetWeather()->FindStormVantage(Latitude, Longitude, Bearing))
+		{
+			UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather storm: %.2f, %.2f looking %.0f deg"), Latitude, Longitude, Bearing);
+			StopAutopilot();
+			Throttle = 0.0f;
+			Director->PlaceActiveVesselAboveSurface(astro::BodyId::Earth, Latitude, Longitude, FMath::Max(HeightMeters, 50.0f));
+			PsCameraBearing(static_cast<float>(Bearing));
+		}
+		else
+		{
+			UE_LOG(LogPlanetSim, Warning, TEXT("PsGoToWeather: no sunlit storm right now"));
+		}
+		return;
+	}
+	UUniverseSubsystem* Universe = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUniverseSubsystem>() : nullptr;
+	if (Kind.Equals(TEXT("hurricane"), ESearchCase::IgnoreCase) && Universe && Director && Director->GetWeather() &&
+		Director->GetWeather()->FindWeather(Kind, Latitude, Longitude))
+	{
+		// Move the clock on until the Sun stands 35-60 degrees over the strongest cyclone
+		// (it hardly moves in a day), then look for it again.
+		for (int32 HalfHour = 0; HalfHour < 48; ++HalfHour)
+		{
+			const double Ahead = HalfHour * 1800.0;
+			double SunLat = 0.0, SunLon = 0.0;
+			weather::WeatherModel::Subsolar(Universe->GetUniversalTime() + Ahead, SunLat, SunLon);
+			const double A = FMath::DegreesToRadians(Latitude), B = FMath::DegreesToRadians(SunLat), C = FMath::DegreesToRadians(Longitude - SunLon);
+			const double Elevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Sin(A) * FMath::Sin(B) + FMath::Cos(A) * FMath::Cos(B) * FMath::Cos(C)));
+			if (Elevation > 35.0 && Elevation < 60.0)
+			{
+				Universe->AdvanceTime(Ahead);
+				Director->GetWeather()->Rebuild(Universe->GetUniversalTime());
+				UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather hurricane: %.1f h later, Sun %.0f deg up"), Ahead / 3600.0, Elevation);
+				break;
+			}
+		}
+	}
+	if (Director && Director->GetWeather() && Director->GetWeather()->FindWeather(Kind, Latitude, Longitude))
+	{
+		Latitude -= OffsetKm / 111.2;
+		UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather %s: %.1f, %.1f"), *Kind, Latitude, Longitude);
+		StopAutopilot();
+		Throttle = 0.0f;
+		Director->PlaceActiveVesselAboveSurface(astro::BodyId::Earth, Latitude, Longitude, FMath::Max(HeightMeters, 50.0f));
+	}
+	else
+	{
+		UE_LOG(LogPlanetSim, Warning, TEXT("PsGoToWeather: no %s weather right now"), *Kind);
+	}
+}
+
+void AVessel::PsCameraBearing(float BearingDeg)
+{
+	// Once the frame has settled (after a jump), turn the camera, which sits behind the
+	// vessel opposite the view, to look along the bearing.
+	FTimerHandle AimTimer;
+	GetWorldTimerManager().SetTimer(AimTimer, FTimerDelegate::CreateWeakLambda(this, [this, BearingDeg]() {
+		if (!Director || !Camera)
+		{
+			return;
+		}
+		const FNavVectors Nav = Director->GetNavVectors(this);
+		const double B = FMath::DegreesToRadians(BearingDeg);
+		const FVector View = Nav.North * FMath::Cos(B) + Nav.East * FMath::Sin(B);
+		const FVector Up = Director->GetLocalUp(GetCenterOfMassWorld());
+		// The same horizontal axes as UOrbitCameraComponent.
+		const FVector Reference = FMath::Abs(FVector::DotProduct(FVector::ForwardVector, Up)) < 0.95 ? FVector::ForwardVector : FVector::RightVector;
+		const FVector Forward = (Reference - Up * FVector::DotProduct(Reference, Up)).GetSafeNormal();
+		const FVector Right = FVector::CrossProduct(Up, Forward);
+		Camera->YawDeg = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(-View, Right), FVector::DotProduct(-View, Forward))));
+	}), 0.5f, false);
+}
+
+void AVessel::PsCloudParam(const FString& Name, float Value)
+{
+	if (Director && Director->GetCloudMaterial())
+	{
+		Director->GetCloudMaterial()->SetScalarParameterValue(FName(*Name), Value);
+	}
+}
+
+void AVessel::PsWeather(float DayOffset)
+{
+	if (Director && Director->GetWeather())
+	{
+		Director->GetWeather()->DayOffset = DayOffset;
+		Director->GetWeather()->Rebuild(Director->GetUniversalTime());
+	}
 }
 
 void AVessel::PsParking(const FString& BodyName)

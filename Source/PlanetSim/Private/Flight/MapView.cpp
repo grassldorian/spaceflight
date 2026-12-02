@@ -21,7 +21,8 @@ AMapView::AMapView()
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	RootComponent = Camera;
 	Camera->SetFieldOfView(60.0f);
-	PlanetSim::ClampExposure(Camera->PostProcessSettings);
+	PlanetSim::ApplyCameraLook(Camera->PostProcessSettings);
+	Camera->PostProcessSettings.MotionBlurAmount = 0.0f;  // orbits sweep past too fast
 }
 
 void AMapView::SetDirector(AUniverseDirector* InDirector)

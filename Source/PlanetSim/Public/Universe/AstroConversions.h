@@ -87,14 +87,55 @@ namespace PlanetSim
 {
 	inline FString BodyName(astro::BodyId Body) { return UTF8_TO_TCHAR(astro::GetBody(Body).name); }
 
-	// Limits how far auto exposure brightens a dark scene (scene luminance, cd/m^2),
-	// so a vessel in a planet's shadow doesn't brighten until every glow saturates
-	// to white.
-	inline void ClampExposure(FPostProcessSettings& Settings)
+	// The game's camera: a photoreal image shot through a cinematic lens.
+	//  - Auto exposure within a daylight-to-dusk range (scene luminance, cd/m^2), so a
+	//    vessel in a planet's shadow doesn't brighten until every glow saturates;
+	//    local exposure keeps a bright plume and a dark sky readable together.
+	//  - Bloom and a faint lens flare around bright sources (sun, plumes, plasma).
+	//  - A filmic grade: a touch of contrast and saturation, a soft vignette, a hint
+	//    of chromatic fringing, gentle motion blur.
+	inline void ApplyCameraLook(FPostProcessSettings& S)
 	{
-		Settings.bOverride_AutoExposureMinBrightness = true;
-		Settings.AutoExposureMinBrightness = 0.35f;
-		Settings.bOverride_AutoExposureMaxBrightness = true;
-		Settings.AutoExposureMaxBrightness = 20.0f;
+		S.bOverride_AutoExposureMinBrightness = true;
+		S.AutoExposureMinBrightness = 0.35f;
+		S.bOverride_AutoExposureMaxBrightness = true;
+		S.AutoExposureMaxBrightness = 20.0f;
+		S.bOverride_AutoExposureSpeedUp = true;
+		S.AutoExposureSpeedUp = 2.5f;
+		S.bOverride_AutoExposureSpeedDown = true;
+		S.AutoExposureSpeedDown = 1.2f;
+		S.bOverride_LocalExposureHighlightContrastScale = true;
+		S.LocalExposureHighlightContrastScale = 0.75f;
+		S.bOverride_LocalExposureShadowContrastScale = true;
+		S.LocalExposureShadowContrastScale = 0.85f;
+		S.bOverride_LocalExposureDetailStrength = true;
+		S.LocalExposureDetailStrength = 1.0f;
+
+		S.bOverride_BloomIntensity = true;
+		S.BloomIntensity = 0.85f;
+		S.bOverride_LensFlareIntensity = true;
+		S.LensFlareIntensity = 0.22f;
+		S.bOverride_LensFlareThreshold = true;
+		S.LensFlareThreshold = 6.0f;
+		S.bOverride_LensFlareBokehSize = true;
+		S.LensFlareBokehSize = 2.5f;
+
+		S.bOverride_ColorSaturation = true;
+		S.ColorSaturation = FVector4(1.06, 1.06, 1.06, 1.0);
+		S.bOverride_ColorContrast = true;
+		S.ColorContrast = FVector4(1.05, 1.05, 1.05, 1.0);
+		S.bOverride_VignetteIntensity = true;
+		S.VignetteIntensity = 0.32f;
+		S.bOverride_SceneFringeIntensity = true;
+		S.SceneFringeIntensity = 0.12f;
+
+		S.bOverride_AmbientOcclusionIntensity = true;
+		S.AmbientOcclusionIntensity = 0.65f;
+		S.bOverride_AmbientOcclusionRadius = true;
+		S.AmbientOcclusionRadius = 150.0f;
+		S.bOverride_MotionBlurAmount = true;
+		S.MotionBlurAmount = 0.2f;
+		S.bOverride_MotionBlurMax = true;
+		S.MotionBlurMax = 2.0f;
 	}
 }

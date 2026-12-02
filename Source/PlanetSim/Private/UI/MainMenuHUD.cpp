@@ -9,6 +9,7 @@
 #include "Astro/Time.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/PlanetSimGameMode.h"
+#include "Flight/QualitySettings.h"
 #include "UI/FlightHUD.h"
 #include "UI/HudDraw.h"
 #include "Universe/UniverseDirector.h"
@@ -135,6 +136,13 @@ void AMainMenuHUD::DrawHUD()
 		D->PlaceActiveVesselAboveSurface(astro::BodyId::Moon, -3.0128, -23.4219, 1500.0);
 		OpenFlight(Controller);
 		return;
+	}
+	Y += Step;
+	const int32 Quality = PlanetSimQuality::GetLevel();
+	if (Button(FVector2D(PanelPos.X + 32.0f * S, Y), Size, FString::Printf(TEXT("Graphics: %s"), PlanetSimQuality::LevelName(Quality)),
+			TEXT("Low, Medium (60 fps on a GTX 1060), High (heat haze, finer plumes) or Epic. Click to change.")))
+	{
+		PlanetSimQuality::SetLevel((Quality + 1) % 4);
 	}
 	Y += Step;
 	if (Button(FVector2D(PanelPos.X + 32.0f * S, Y), Size, TEXT("Quit"), TEXT("Leave the game.")))

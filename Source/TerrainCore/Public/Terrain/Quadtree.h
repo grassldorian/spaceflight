@@ -66,6 +66,15 @@ TERRAINCORE_API void EstimateChunkRange(const TerrainModel& terrain, const Chunk
 TERRAINCORE_API void SelectChunks(const TerrainModel& terrain, const astro::Vec3d& camera, const LodSettings& lod,
                                   std::vector<ChunkKey>& out, const ChunkRangeLookup& lookup = nullptr);
 
+// Ground detail textures repeat every 4096 m or a power-of-two fraction of it.
+constexpr double kDetailPeriod = 4096.0;
+
+// The body-fixed point a chunk's detail coordinates are measured from: its origin
+// snapped to the detail period, so chunks agree on the texture phase everywhere.
+// The terrain shader adds (origin - DetailOrigin(origin)) to each pixel's position
+// relative to the chunk, which keeps the coordinates small enough for floats.
+TERRAINCORE_API astro::Vec3d DetailOrigin(const astro::Vec3d& chunkOrigin);
+
 struct ChunkMesh {
     astro::Vec3d origin;               // body-fixed, m: positions are relative to this
     std::vector<float> positions;      // x, y, z per vertex, m

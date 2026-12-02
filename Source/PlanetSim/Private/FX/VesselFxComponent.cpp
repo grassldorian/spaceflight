@@ -1,4 +1,4 @@
-#include "FX/VesselFxComponent.h"
+﻿#include "FX/VesselFxComponent.h"
 
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
@@ -7,6 +7,7 @@
 #include "ProceduralMeshComponent.h"
 
 #include "Flight/OrbitCameraComponent.h"
+#include "Flight/QualitySettings.h"
 #include "FX/FxManager.h"
 #include "FX/ProceduralSound.h"
 #include "Universe/AstroConversions.h"
@@ -15,19 +16,59 @@
 
 namespace VesselFxPrivate
 {
-	constexpr int32 PlumeRings = 24;
-	constexpr int32 PlumeSegments = 16;
-	constexpr float PlumeGlow = 2.5f;    // emissive scale of a full-throttle kerolox plume
-	constexpr float PlasmaGlow = 3.0f;
-	const TCHAR* FxMaterialPath = TEXT("/Game/PlanetSim/Materials/M_FxMesh.M_FxMesh");
+	constexpr int32 VolumeSegments = 24;
+	constexpr float PlumeGlow = 2.4f;    // emissive scale of a full-throttle kerolox plume
+	constexpr float PlasmaGlow = 1.6f;
+	const TCHAR* PlumeMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plume.M_Plume");
+	const TCHAR* PlasmaMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plasma.M_Plasma");
+	const TCHAR* VaporMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Vapor.M_Vapor");
 
 	float Random(float Lo, float Hi) { return FMath::FRandRange(Lo, Hi); }
 
-	// Unit cone along +X (radius 0.15 at the apex end to 1 at x = 1), cm, with
-	// vertex alpha fading at both ends.
-	void BuildConeMesh(UProceduralMeshComponent* Mesh)
+	// The volume a ray-marching material fills: a capped truncated cone along +X
+	// from radius Radius0 at x = 0 to Radius1 at x = Length (cm). The material does
+	// the real shape; this only covers the pixels.
+	void UpdateVolumeMesh(UProceduralMeshComponent* Mesh, double Radius0, double Radius1, double Length)
 	{
-		constexpr int32 Rings = 8, Segments = 24;
+		TArray<FVector> Vertices;
+		Vertices.Reserve(2 * VolumeSegments + 2);
+		for (int32 End = 0; End < 2; ++End)
+		{
+			const double Radius = End == 0 ? Radius0 : Radius1;
+			for (int32 Segment = 0; Segment < VolumeSegments; ++Segment)
+			{
+				const double Angle = 2.0 * UE_DOUBLE_PI * Segment / VolumeSegments;
+				Vertices.Add(FVector(End * Length, Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle)));
+			}
+		}
+		Vertices.Add(FVector::ZeroVector);
+		Vertices.Add(FVector(Length, 0.0, 0.0));
+		if (Mesh->GetNumSections() == 0)
+		{
+			TArray<int32> Triangles;
+			const int32 CapStart = 2 * VolumeSegments;
+			for (int32 Segment = 0; Segment < VolumeSegments; ++Segment)
+			{
+				const int32 A = Segment;
+				const int32 B = (Segment + 1) % VolumeSegments;
+				Triangles.Append({A, VolumeSegments + A, B, B, VolumeSegments + A, VolumeSegments + B});
+				Triangles.Append({CapStart, A, B});
+				Triangles.Append({CapStart + 1, VolumeSegments + B, VolumeSegments + A});
+			}
+			Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(),
+				TArray<FProcMeshTangent>(), false);
+		}
+		else
+		{
+			Mesh->UpdateMeshSection_LinearColor(0, Vertices, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(), TArray<FProcMeshTangent>());
+		}
+	}
+
+	// Unit condensation collar along +X (x 0..100 cm): a bell from radius 55 at the
+	// sharp leading edge to 100 at the back, opaque at the front and fading out behind.
+	void BuildCollarMesh(UProceduralMeshComponent* Mesh)
+	{
+		constexpr int32 Rings = 10, Segments = 32;
 		TArray<FVector> Vertices;
 		TArray<FVector> Normals;
 		TArray<FLinearColor> Colors;
@@ -35,8 +76,8 @@ namespace VesselFxPrivate
 		for (int32 Ring = 0; Ring <= Rings; ++Ring)
 		{
 			const float S = static_cast<float>(Ring) / Rings;
-			const float Radius = 0.15f + 0.85f * FMath::Sqrt(S);
-			const float Alpha = FMath::Sin(UE_PI * S);
+			const float Radius = 0.55f + 0.45f * FMath::Sqrt(S);
+			const float Alpha = FMath::SmoothStep(0.0f, 0.08f, S) * FMath::Pow(1.0f - S, 1.5f);
 			for (int32 Segment = 0; Segment <= Segments; ++Segment)
 			{
 				const float Angle = 2.0f * UE_PI * Segment / Segments;
@@ -69,20 +110,20 @@ AFxManager* UVesselFxComponent::Fx(AVessel& Vessel) const
 	return Director ? Director->GetFx() : nullptr;
 }
 
-UProceduralMeshComponent* UVesselFxComponent::NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, float RimMix, float FresnelExponent)
+UProceduralMeshComponent* UVesselFxComponent::NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, const TCHAR* MaterialPath)
 {
 	UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(&Vessel);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCastShadow(false);
+	// Attached to the hull, so it moves with the rendered vessel between physics
+	// updates (placed in world space, it would trail by a frame: metres at speed).
 	Mesh->SetupAttachment(Vessel.GetHull());
 	Mesh->RegisterComponent();
 	OwnedMeshes.Add(Mesh);
 	OutMaterial = nullptr;
-	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, VesselFxPrivate::FxMaterialPath))
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, MaterialPath))
 	{
 		OutMaterial = UMaterialInstanceDynamic::Create(Base, this);
-		OutMaterial->SetScalarParameterValue(TEXT("RimMix"), RimMix);
-		OutMaterial->SetScalarParameterValue(TEXT("FresnelExponent"), FresnelExponent);
 		Mesh->SetMaterial(0, OutMaterial);
 		OwnedMaterials.Add(OutMaterial);
 	}
@@ -98,9 +139,12 @@ void UVesselFxComponent::HideAll()
 			Mesh->SetVisibility(false);
 		}
 	}
-	if (EngineLight)
+	for (UPointLightComponent* Light : {EngineLight.Get(), PlasmaLight.Get()})
 	{
-		EngineLight->SetVisibility(false);
+		if (Light)
+		{
+			Light->SetVisibility(false);
+		}
 	}
 	PlumeEndRadius = PlumeLength = PlasmaLevel = VaporLevel = 0.0;
 	BurningEngines = 0;
@@ -153,7 +197,8 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 		const double Fraction = Engine.minThrottle + (1.0 - Engine.minThrottle) * Throttle;
 		const EPropellantKind Kind = PropellantKind(Engine);
-		const FPlumeShape Shape = PlumeShape(Definition.profile.front().radius, Air.Pressure, Fraction, Kind);
+		const FPlumeShape Shape = PlumeShape(Definition.profile.front().radius, Air.Pressure, Fraction, Kind,
+			ExitPressure(Engine.ispSeaLevel, Engine.ispVacuum));
 		const FVector Nozzle = Hull.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate(Engine.thrustPoint)));
 		const FVector Exhaust = HullRotation.RotateVector(PlanetSim::DirectionToUnreal(Part.rotation.Rotate(-Engine.thrustDirection))).GetSafeNormal();
 
@@ -161,10 +206,9 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		if (!Plume.Mesh)
 		{
 			UMaterialInstanceDynamic* Material = nullptr;
-			Plume.Mesh = NewFxMesh(Vessel, Material, 0.0f, 1.5f);
-			Plume.Mesh->SetUsingAbsoluteLocation(true);
-			Plume.Mesh->SetUsingAbsoluteRotation(true);
+			Plume.Mesh = NewFxMesh(Vessel, Material, PlumeMaterialPath);
 			Plume.Material = Material;
+			Plume.Seed = Random(0.0f, 100.0f);
 		}
 		UpdatePlume(Plume, Nozzle, Exhaust, Shape, Kind);
 		Seen.Add(Part.id);
@@ -236,7 +280,6 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	{
 		EngineLight = NewObject<UPointLightComponent>(&Vessel);
 		EngineLight->SetupAttachment(Vessel.GetHull());
-		EngineLight->SetUsingAbsoluteLocation(true);
 		EngineLight->SetCastShadows(false);
 		EngineLight->SetIntensityUnits(ELightUnits::Candelas);
 		EngineLight->SetAttenuationRadius(30000.0f);
@@ -247,7 +290,10 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	{
 		EngineLight->SetWorldLocation(LightLocation / BurningEngines);
 		EngineLight->SetLightColor(LightColor / FMath::Max(LightColor.GetMax(), 0.01f));
-		EngineLight->SetIntensity(static_cast<float>(2.0e3 * LightPower));
+		// Flames flicker: two incommensurate wobbles.
+		const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		const float Flicker = 0.85f + 0.1f * FMath::PerlinNoise1D(Time * 11.0f) + 0.05f * FMath::PerlinNoise1D(Time * 37.0f + 3.1f);
+		EngineLight->SetIntensity(static_cast<float>(2.0e3 * LightPower) * Flicker);
 	}
 
 	UpdatePlasma(Vessel, Air, Dt);
@@ -270,53 +316,44 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 {
 	using namespace VesselFxPrivate;
 	using namespace PlanetSimFx;
-	TArray<FVector> Vertices;
-	TArray<FVector> Normals;
-	TArray<FLinearColor> Colors;
-	Vertices.Reserve((PlumeRings + 1) * (PlumeSegments + 1));
-	const FLinearColor Base = PlumeColor(Kind);
-	const double LengthCm = Shape.Length * PlanetSim::UnrealUnitsPerMeter;
-	for (int32 Ring = 0; Ring <= PlumeRings; ++Ring)
-	{
-		const double S = static_cast<double>(Ring) / PlumeRings;
-		const double Radius = PlumeRadius(Shape, S) * PlanetSim::UnrealUnitsPerMeter;
-		const double Slope = (PlumeRadius(Shape, FMath::Min(S + 0.02, 1.0)) - PlumeRadius(Shape, FMath::Max(S - 0.02, 0.0))) / (0.04 * Shape.Length);
-		const float Brightness = static_cast<float>(FMath::Min(PlumeBrightness(Shape, S), 1.6) / 1.6);
-		// Hotter (whiter) near the nozzle.
-		const FLinearColor Color = FMath::Lerp(Base, FLinearColor::White, static_cast<float>(0.25 * (1.0 - S) * (1.0 - S))) * Brightness;
-		const float Alpha = static_cast<float>(FMath::Clamp((1.0 - S * S) * FMath::Min(1.0, S * 12.0 + 0.3), 0.0, 1.0));
-		for (int32 Segment = 0; Segment <= PlumeSegments; ++Segment)
-		{
-			const double Angle = 2.0 * UE_DOUBLE_PI * Segment / PlumeSegments;
-			Vertices.Add(FVector(S * LengthCm, Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle)));
-			Normals.Add(FVector(-Slope, FMath::Cos(Angle), FMath::Sin(Angle)).GetSafeNormal());
-			Colors.Add(FLinearColor(Color.R, Color.G, Color.B, Alpha));
-		}
-	}
-	if (Plume.Mesh->GetNumSections() == 0)
-	{
-		TArray<int32> Triangles;
-		for (int32 Ring = 0; Ring < PlumeRings; ++Ring)
-		{
-			for (int32 Segment = 0; Segment < PlumeSegments; ++Segment)
-			{
-				const int32 A = Ring * (PlumeSegments + 1) + Segment;
-				const int32 B = A + PlumeSegments + 1;
-				Triangles.Append({A, B, A + 1, A + 1, B, B + 1});
-			}
-		}
-		Plume.Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, TArray<FVector2D>(), Colors, TArray<FProcMeshTangent>(), false);
-	}
-	else
-	{
-		Plume.Mesh->UpdateMeshSection_LinearColor(0, Vertices, Normals, TArray<FVector2D>(), Colors, TArray<FProcMeshTangent>());
-	}
+	// The bounding cone encloses the plume and its glowing mixing layer (1.6 times
+	// the jet radius). The profile bulges out near the nozzle in vacuum; the
+	// material clips the field to the cone.
+	const double Bound0 = 1.6 * (1.08 * Shape.ExitRadius + 0.4 * (Shape.EndRadius - Shape.ExitRadius));
+	const double Bound1 = 1.6 * 1.05 * Shape.EndRadius;
+	const double Cm = PlanetSim::UnrealUnitsPerMeter;
+	UpdateVolumeMesh(Plume.Mesh, Bound0 * Cm, Bound1 * Cm, Shape.Length * Cm);
 	Plume.Mesh->SetWorldLocationAndRotation(Nozzle, FRotationMatrix::MakeFromX(Exhaust).ToQuat());
 	Plume.Mesh->SetVisibility(true);
-	if (Plume.Material)
+	UMaterialInstanceDynamic* M = Plume.Material;
+	if (!M)
 	{
-		Plume.Material->SetScalarParameterValue(TEXT("Intensity"), static_cast<float>(PlumeGlow * Shape.Brightness));
+		return;
 	}
+	const FPlumeLook Look = PlumeLook(Kind);
+	auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
+	Set(TEXT("R0"), Shape.ExitRadius);
+	Set(TEXT("R1"), Shape.EndRadius);
+	Set(TEXT("Len"), Shape.Length);
+	Set(TEXT("Expo"), FMath::Lerp(1.0, 0.45, Shape.Expansion));
+	Set(TEXT("Rb0"), Bound0);
+	Set(TEXT("Rb1"), Bound1);
+	Set(TEXT("Lambda"), FMath::Max(Shape.CellSpacing, 0.1));
+	Set(TEXT("Cells"), Shape.Diamonds);
+	Set(TEXT("CellVis"), Shape.CellVisibility);
+	Set(TEXT("MachDisk"), Shape.MachDisk);
+	Set(TEXT("Rj"), Shape.JetRadius);
+	Set(TEXT("Bright"), PlumeGlow * Shape.Brightness);
+	Set(TEXT("FlameK"), Look.FlameStrength);
+	Set(TEXT("ShockK"), Look.ShockStrength);
+	Set(TEXT("Turb"), Look.Turbulence);
+	Set(TEXT("Soot"), Look.Soot);
+	Set(TEXT("Steps"), PlanetSimQuality::VolumeSteps());
+	Set(TEXT("Seed"), Plume.Seed);
+	Set(TEXT("FlowSpeed"), 12.0);
+	M->SetVectorParameterValue(TEXT("FlameColor"), Look.Flame);
+	M->SetVectorParameterValue(TEXT("CoreColor"), Look.Core);
+	M->SetVectorParameterValue(TEXT("ShockColor"), Look.Shock);
 }
 
 void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt)
@@ -331,15 +368,18 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 		{
 			Plasma->SetVisibility(false);
 		}
+		if (PlasmaLight)
+		{
+			PlasmaLight->SetVisibility(false);
+		}
 		return;
 	}
 	if (!Plasma)
 	{
 		UMaterialInstanceDynamic* Material = nullptr;
-		Plasma = NewFxMesh(Vessel, Material, 0.7f, 1.6f);
-		Plasma->SetUsingAbsoluteLocation(true);
-		Plasma->SetUsingAbsoluteRotation(true);
+		Plasma = NewFxMesh(Vessel, Material, VesselFxPrivate::PlasmaMaterialPath);
 		PlasmaMaterial = Material;
+		PlasmaSeed = Random(0.0f, 100.0f);
 	}
 
 	// The vessel as a cylinder: its extent along the flow and its half-width across it.
@@ -363,70 +403,48 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 	const double Standoff = 0.25 * HalfWidth + 0.3;
 	const double Wake = (2.0 * Extent + 10.0) * (1.0 + 3.0 * Level);
 	const double Total = Standoff + 2.0 * Extent + Wake;
-	const double NoseEnd = (Standoff + 0.6 * Extent) / Total;
-	const double BodyEnd = (Standoff + 2.0 * Extent) / Total;
-	const double Shell = 1.2 * HalfWidth + 0.3;
+	const double Shell = 1.4 * HalfWidth + 0.4;
 	const FLinearColor Color = PlanetSimFx::PlasmaColor(AirSpeed);
 
-	constexpr int32 Rings = 32;
-	constexpr int32 Segments = 20;
-	PlasmaVertices.Reset();
-	PlasmaColors.Reset();
-	TArray<FVector> Normals;
-	for (int32 Ring = 0; Ring <= Rings; ++Ring)
-	{
-		// More rings near the nose, where the shape changes fastest.
-		const double S = FMath::Pow(static_cast<double>(Ring) / Rings, 1.6);
-		double Radius;
-		if (S <= NoseEnd)
-		{
-			Radius = Shell * FMath::Sqrt(S / NoseEnd);
-		}
-		else if (S <= BodyEnd)
-		{
-			Radius = Shell;
-		}
-		else
-		{
-			Radius = Shell * (1.0 - 0.75 * FMath::Pow((S - BodyEnd) / (1.0 - BodyEnd), 0.8));
-		}
-		const double Brightness = S <= NoseEnd ? 1.0 : FMath::Exp(-4.0 * (S - NoseEnd));
-		const FLinearColor Shade = FMath::Lerp(Color, FLinearColor::White, static_cast<float>(0.12 * Brightness * Level)) * static_cast<float>(Brightness);
-		const float Alpha = static_cast<float>(FMath::Clamp(Brightness * (1.0 - S), 0.0, 1.0));
-		for (int32 Segment = 0; Segment <= Segments; ++Segment)
-		{
-			const double Angle = 2.0 * UE_DOUBLE_PI * Segment / Segments;
-			PlasmaVertices.Add(FVector(S * Total, Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle)) * PlanetSim::UnrealUnitsPerMeter);
-			Normals.Add(FVector(S <= NoseEnd ? -0.6 : 0.0, FMath::Cos(Angle), FMath::Sin(Angle)).GetSafeNormal());
-			PlasmaColors.Add(FLinearColor(Shade.R, Shade.G, Shade.B, Alpha));
-		}
-	}
-	if (Plasma->GetNumSections() == 0)
-	{
-		TArray<int32> Triangles;
-		for (int32 Ring = 0; Ring < Rings; ++Ring)
-		{
-			for (int32 Segment = 0; Segment < Segments; ++Segment)
-			{
-				const int32 A = Ring * (Segments + 1) + Segment;
-				const int32 B = A + Segments + 1;
-				Triangles.Append({A, B, A + 1, A + 1, B, B + 1});
-			}
-		}
-		Plasma->CreateMeshSection_LinearColor(0, PlasmaVertices, Triangles, Normals, TArray<FVector2D>(), PlasmaColors, TArray<FProcMeshTangent>(), false);
-	}
-	else
-	{
-		Plasma->UpdateMeshSection_LinearColor(0, PlasmaVertices, Normals, TArray<FVector2D>(), PlasmaColors, TArray<FProcMeshTangent>());
-	}
-	// Local +X runs downstream from just ahead of the vessel's front.
+	// Local +X runs downstream from just ahead of the vessel's front; the material
+	// draws the shock layer, the sheath and the wake inside this cylinder.
+	UpdateVolumeMesh(Plasma, Shell * PlanetSim::UnrealUnitsPerMeter, Shell * PlanetSim::UnrealUnitsPerMeter, Total * PlanetSim::UnrealUnitsPerMeter);
 	const FVector Front = Vessel.GetCenterOfMassWorld() + Motion * ((Extent + Standoff) * PlanetSim::UnrealUnitsPerMeter);
 	Plasma->SetWorldLocationAndRotation(Front, FRotationMatrix::MakeFromX(-Motion).ToQuat());
 	Plasma->SetVisibility(true);
-	if (PlasmaMaterial)
+	if (UMaterialInstanceDynamic* M = PlasmaMaterial)
 	{
-		PlasmaMaterial->SetScalarParameterValue(TEXT("Intensity"), PlasmaGlow * static_cast<float>(FMath::Pow(Level, 1.2)));
+		auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
+		Set(TEXT("Total"), Total);
+		Set(TEXT("Shell"), Shell);
+		Set(TEXT("Standoff"), Standoff);
+		Set(TEXT("HalfWidth"), HalfWidth);
+		Set(TEXT("Extent"), Extent);
+		Set(TEXT("Bright"), PlasmaGlow * FMath::Pow(Level, 1.2));
+		Set(TEXT("Steps"), PlanetSimQuality::VolumeSteps());
+		Set(TEXT("Seed"), PlasmaSeed);
+		// White-hot at the stagnation point (about 6000 K in the shock layer), orange
+		// off the shoulder, the speed-dependent glow of the ionised wake behind.
+		M->SetVectorParameterValue(TEXT("HotColor"), FMath::Lerp(PlanetSimFx::BlackBodyColor(5200.0), Color, 0.35f));
+		M->SetVectorParameterValue(TEXT("MidColor"), FMath::Lerp(FLinearColor(1.0f, 0.45f, 0.12f), Color, 0.35f));
+		M->SetVectorParameterValue(TEXT("WakeColor"), Color);
 	}
+
+	// The glow lights the hull orange from the front.
+	if (!PlasmaLight)
+	{
+		PlasmaLight = NewObject<UPointLightComponent>(&Vessel);
+		PlasmaLight->SetupAttachment(Vessel.GetHull());
+		PlasmaLight->SetCastShadows(false);
+		PlasmaLight->SetIntensityUnits(ELightUnits::Candelas);
+		PlasmaLight->RegisterComponent();
+	}
+	const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+	PlasmaLight->SetVisibility(true);
+	PlasmaLight->SetWorldLocation(Vessel.GetCenterOfMassWorld() + Motion * ((Extent + 0.5 * Standoff) * PlanetSim::UnrealUnitsPerMeter));
+	PlasmaLight->SetAttenuationRadius(static_cast<float>((HalfWidth * 6.0 + 2.0 * Extent) * PlanetSim::UnrealUnitsPerMeter));
+	PlasmaLight->SetLightColor(FMath::Lerp(FLinearColor(1.0f, 0.5f, 0.2f), Color, 0.4f));
+	PlasmaLight->SetIntensity(static_cast<float>(4.0e3 * Level * HalfWidth * HalfWidth) * (0.9f + 0.1f * FMath::PerlinNoise1D(Time * 17.0f)));
 
 	// Sparks and flakes streaming off the hot side.
 	if (AFxManager* Particles = Fx(Vessel); Particles && PlasmaLevel > 0.3)
@@ -467,12 +485,14 @@ void UVesselFxComponent::UpdateVaporCone(AVessel& Vessel, const FAtmosphereState
 	if (!VaporCone)
 	{
 		UMaterialInstanceDynamic* Material = nullptr;
-		VaporCone = NewFxMesh(Vessel, Material, 0.85f, 2.5f);
-		VaporCone->SetUsingAbsoluteLocation(true);
-		VaporCone->SetUsingAbsoluteRotation(true);
+		VaporCone = NewFxMesh(Vessel, Material, VesselFxPrivate::VaporMaterialPath);
 		VaporCone->SetUsingAbsoluteScale(true);
 		VaporMaterial = Material;
-		VesselFxPrivate::BuildConeMesh(VaporCone);
+		VesselFxPrivate::BuildCollarMesh(VaporCone);
+		if (VaporMaterial)
+		{
+			VaporMaterial->SetScalarParameterValue(TEXT("Seed"), VesselFxPrivate::Random(0.0f, 100.0f));
+		}
 	}
 	const vessel::VesselModel& Model = Vessel.GetModel();
 	double MaxRadius = 1.0;
@@ -484,11 +504,11 @@ void UVesselFxComponent::UpdateVaporCone(AVessel& Vessel, const FAtmosphereState
 	const double Length = Model.MaxZ() - Model.MinZ();
 	const FVector Apex = Vessel.GetCenterOfMassWorld() + Motion * (Length * 0.25 * PlanetSim::UnrealUnitsPerMeter);
 	VaporCone->SetWorldLocationAndRotation(Apex, FRotationMatrix::MakeFromX(-Motion).ToQuat());
-	VaporCone->SetWorldScale3D(FVector(MaxRadius * 2.5, MaxRadius * 2.2, MaxRadius * 2.2));
+	VaporCone->SetWorldScale3D(FVector(MaxRadius * 5.0, MaxRadius * 2.4, MaxRadius * 2.4));
 	VaporCone->SetVisibility(true);
 	if (VaporMaterial)
 	{
-		VaporMaterial->SetScalarParameterValue(TEXT("Intensity"), static_cast<float>(1.2 * VaporLevel));
+		VaporMaterial->SetScalarParameterValue(TEXT("Intensity"), static_cast<float>(FMath::Min(1.0, 1.1 * VaporLevel)));
 	}
 }
 

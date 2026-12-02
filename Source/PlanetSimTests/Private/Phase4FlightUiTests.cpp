@@ -193,6 +193,10 @@ namespace Phase4TestsPrivate
 	struct FTorqueProbe
 	{
 		double Start = -1.0;
+		double StartGameTime = 0.0;
+		double StartUt = 0.0;
+		double LongestFrame = 0.0;
+		int32 Frames = 0;
 		double Result = 0.0;
 	};
 
@@ -207,15 +211,26 @@ namespace Phase4TestsPrivate
 				Vessel->SetSasEnabled(false);
 				Hull->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
 				Probe->Start = FPlatformTime::Seconds();
+				Probe->StartGameTime = Director.GetWorld()->GetTimeSeconds();
+				Probe->StartUt = Director.GetUniversalTime();
+				Probe->LongestFrame = 0.0;
+				Probe->Frames = 0;
 			}
+			++Probe->Frames;
+			Probe->LongestFrame = FMath::Max(Probe->LongestFrame, static_cast<double>(FApp::GetDeltaTime()));
 			Hull->AddTorqueInRadians(Hull->GetComponentQuat().GetForwardVector() * 60000.0 * 1e4);
 			const double Elapsed = FPlatformTime::Seconds() - Probe->Start;
 			if (Elapsed < 1.0)
 			{
 				return false;
 			}
-			Probe->Result = Hull->GetPhysicsAngularVelocityInRadians().Size() / (60000.0 / Vessel->GetMassProperties().principalMoments.x * Elapsed);
-			Test->AddInfo(FString::Printf(TEXT("%s: spin %.1f%% of the expected"), *Label, Probe->Result * 100.0));
+			// Against UT, the clock the physics advances: a frame longer than the physics step
+			// limit moves UT (and the vessel) on by the limit only, not by its whole length.
+			const double GameElapsed = Director.GetWorld()->GetTimeSeconds() - Probe->StartGameTime;
+			const double UtElapsed = FMath::Max(Director.GetUniversalTime() - Probe->StartUt, 1e-3);
+			Probe->Result = Hull->GetPhysicsAngularVelocityInRadians().Size() / (60000.0 / Vessel->GetMassProperties().principalMoments.x * UtElapsed);
+			Test->AddInfo(FString::Printf(TEXT("%s: spin %.1f%% of the expected over %.2f s of UT (%.2f s game time, %.2f s wall clock, %d frames, longest %.0f ms)"),
+				*Label, Probe->Result * 100.0, UtElapsed, GameElapsed, Elapsed, Probe->Frames, Probe->LongestFrame * 1000.0));
 			Probe->Start = -1.0;
 			return true;
 		};
