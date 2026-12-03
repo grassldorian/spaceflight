@@ -88,7 +88,7 @@ namespace PlanetSim
 	inline FString BodyName(astro::BodyId Body) { return UTF8_TO_TCHAR(astro::GetBody(Body).name); }
 
 	// The game's camera: a photoreal image shot through a cinematic lens.
-	//  - Auto exposure within a daylight-to-dusk range (scene luminance, cd/m^2), so a
+	//  - Auto exposure within a daylight-to-dusk range (EV100; the Sun here is 10 lux), so a
 	//    vessel in a planet's shadow doesn't brighten until every glow saturates;
 	//    local exposure keeps a bright plume and a dark sky readable together.
 	//  - Bloom and a faint lens flare around bright sources (sun, plumes, plasma).
@@ -114,7 +114,7 @@ namespace PlanetSim
 		S.bOverride_AutoExposureMinBrightness = true;
 		S.AutoExposureMinBrightness = DarkestExposure(0.0);
 		S.bOverride_AutoExposureMaxBrightness = true;
-		S.AutoExposureMaxBrightness = 20.0f;
+		S.AutoExposureMaxBrightness = 2.5f;  // daylight: a view full of sunlit cloud stays white instead of going grey
 		// The engine's own setting is one stop brighter than the meter, which whites out painted tanks.
 		S.bOverride_AutoExposureBias = true;
 		S.AutoExposureBias = 0.4f;

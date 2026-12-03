@@ -385,7 +385,7 @@ double EffectiveThrottle(const EngineModule& engine, double throttle) {
 
 }  // namespace
 
-EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambientPressure, const astro::Vec3d& gimbalCommand) {
+EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambientPressure, const astro::Vec3d& gimbalCommand, const EngineStart& start) {
     EngineOutput out;
     const astro::Vec3d com = ComputeMassProperties().centerOfMass;
     const double commandMagnitude = std::min(1.0, gimbalCommand.Length());
@@ -393,12 +393,13 @@ EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambie
     for (size_t i = 0; i < craft_.parts.size(); ++i) {
         CraftPart& part = craft_.parts[i];
         const PartDefinition& def = *definitions_[i];
+        part.gimbal = {};
         if (!def.engine || !part.activated || part.flamedOut) {
             continue;
         }
         const EngineModule& engine = *def.engine;
         ++out.activeEngines;
-        const double effective = EffectiveThrottle(engine, throttle);
+        const double effective = EffectiveThrottle(engine, throttle) * start.Of(engine);
         if (effective <= 0.0 || engine.ispVacuum <= 0.0) {
             continue;
         }
@@ -453,6 +454,7 @@ EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambie
             deflect = deflect - direction * astro::Dot(deflect, direction);
             if (deflect.LengthSquared() > 1e-18) {
                 const double angle = engine.gimbalDeg * astro::kDegToRad * commandMagnitude;
+                part.gimbal = astro::Cross(direction, deflect.Normalized()) * angle;
                 direction = (direction * std::cos(angle) + deflect.Normalized() * std::sin(angle)).Normalized();
             }
         }

@@ -180,17 +180,25 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 			continue;
 		}
 		const vessel::EngineModule& Engine = *Definition.engine;
-		const double Throttle = Engine.throttleable ? Vessel.GetThrottle() : 1.0;
-		if (Throttle <= 0.0)
+		const AVessel::FEngineTest* Test = Vessel.EngineTest ? &*Vessel.EngineTest : nullptr;
+		const double Throttle = Test ? Test->Fraction : Engine.throttleable ? Vessel.GetThrottle() : 1.0;
+		const double Started = Test ? 1.0 : Vessel.GetEngineStart().Of(Engine);
+		if (Throttle <= 0.0 || Started <= 0.02)
 		{
 			continue;
 		}
-		const double Fraction = Engine.minThrottle + (1.0 - Engine.minThrottle) * Throttle;
+		const double Fraction = Test ? Test->Fraction : (Engine.minThrottle + (1.0 - Engine.minThrottle) * Throttle) * Started;
 		const EPropellantKind Kind = PropellantKind(Engine);
-		const FPlumeShape Shape = PlumeShape(Engine.ClusterRadius(Definition.profile.front().radius), Air.Pressure, Fraction, Kind,
-			ExitPressure(Engine.ispSeaLevel, Engine.ispVacuum));
-		const FVector Nozzle = Hull.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate(Engine.thrustPoint)));
-		const FVector Exhaust = HullRotation.RotateVector(PlanetSim::DirectionToUnreal(Part.rotation.Rotate(-Engine.thrustDirection))).GetSafeNormal();
+		const FPlumeShape Shape = Test ? PlumeShape(Test->JetRadius, Test->AmbientPressure, Fraction, Kind, Test->ExitPressure)
+									   : PlumeShape(Engine.ClusterRadius(Definition.profile.front().radius), Air.Pressure, Fraction, Kind,
+											 ExitPressure(Engine.ispSeaLevel, Engine.ispVacuum));
+		// The flame comes out where the gimbal points the nozzles.
+		const FQuat Turn = Vessel.GetNozzleTurn(Index);
+		const FVector Pivot = PlanetSim::ToUnreal(astro::Vec3d(0.0, 0.0, Engine.gimbalZ));
+		const FQuat PartRotation = PlanetSim::RotationToUnreal(Part.rotation.ToMatrix());
+		const FVector Nozzle = Hull.TransformPosition(PlanetSim::ToUnreal(Part.position) +
+			PartRotation.RotateVector(Pivot + Turn.RotateVector(PlanetSim::ToUnreal(Engine.thrustPoint) - Pivot)));
+		const FVector Exhaust = HullRotation.RotateVector(PartRotation.RotateVector(Turn.RotateVector(PlanetSim::DirectionToUnreal(-Engine.thrustDirection)))).GetSafeNormal();
 
 		FPlume& Plume = Plumes.FindOrAdd(Part.id);
 		if (!Plume.Mesh)
@@ -201,7 +209,17 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 			Plume.Seed = Random(0.0f, 100.0f);
 		}
 		const FVector Side = HullRotation.RotateVector(PlanetSim::DirectionToUnreal(Part.rotation.Rotate({1.0, 0.0, 0.0})));
-		UpdatePlume(Plume, Nozzle, Exhaust, Side, Shape, Kind, Engine);
+		const double ToBucket = Test && Test->bDeflected ? FVector::DotProduct(Test->DeflectAt - Nozzle, Exhaust) / PlanetSim::UnrealUnitsPerMeter : 0.0;
+		const bool bDeflected = ToBucket > 0.0 && Shape.Length > ToBucket;
+		UpdatePlume(Plume, Nozzle, Exhaust, Side, Shape, Kind, Engine, bDeflected ? ToBucket : 0.0, Test ? Test->WallRadius : 0.0);
+		if (Test && Plume.Material)
+		{
+			Plume.Material->SetScalarParameterValue(TEXT("Soot"), static_cast<float>(FMath::Clamp(PlumeLook(Kind).Soot * Test->Soot, 0.0, 1.0)));
+		}
+		if (bDeflected && Test->WallRadius <= 0.0)
+		{
+			DeflectPlume(Vessel, *Test, Shape, ToBucket, Kind, Engine, Seen);
+		}
 		// The hot gas goes on past the flame, spreading as it mixes with the air: no haze without air.
 		UpdateHaze(Vessel, Plume.Haze, Nozzle, Exhaust, 2.0 * Shape.ExitRadius, 2.0 * Shape.ExitRadius + 0.28 * Shape.Length, 2.0 * Shape.Length,
 			0.35 * Shape.ExitRadius + 0.1, 60.0, 0.0035 * FMath::Min(DensityRatio * 1.5, 1.0) * FMath::Sqrt(Fraction));
@@ -210,8 +228,8 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		PlumeEndRadius = FMath::Max(PlumeEndRadius, Shape.EndRadius);
 		PlumeLength = FMath::Max(PlumeLength, Shape.Length);
 		LightLocation += Nozzle + Exhaust * (Shape.Length * 0.15 * PlanetSim::UnrealUnitsPerMeter);
-		LightColor += PlumeColor(Kind) * static_cast<float>(Fraction);
-		LightPower += Fraction * Shape.ExitRadius * Shape.ExitRadius;
+		LightColor += PlumeColor(Kind) * static_cast<float>(Fraction * FlameLight(Kind));
+		LightPower += (bDeflected ? 1.5 : 1.0) * Fraction * FlameLight(Kind) * Shape.ExitRadius * Shape.ExitRadius;
 		ThrustShare += Fraction * Engine.thrustVacuum;
 		SolidShare += Kind == EPropellantKind::Solid ? Fraction * Engine.thrustVacuum : 0.0;
 
@@ -219,7 +237,7 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		if (Particles)
 		{
 			const double Smoke = SmokeAmount(Kind) * FMath::Clamp(DensityRatio * 1.5, 0.05, 1.0);
-			Plume.SmokeCarry += static_cast<float>(Smoke * 45.0 * Fraction * Dt);
+			Plume.SmokeCarry += bDeflected ? 0.0f : static_cast<float>(Smoke * 45.0 * Fraction * Dt);  // the bucket makes its own clouds
 			const bool bSteam = Kind == EPropellantKind::Hydrolox || Kind == EPropellantKind::Methalox;
 			for (; Plume.SmokeCarry >= 1.0f; Plume.SmokeCarry -= 1.0f)
 			{
@@ -255,8 +273,32 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 	}
 
+	// Off the test stand's bucket: water boiled off it, and the engine's own smoke.
+	if (Particles && BurningEngines > 0 && Vessel.EngineTest && Vessel.EngineTest->bDeflected)
+	{
+		const AVessel::FEngineTest& Test = *Vessel.EngineTest;
+		const float Force = static_cast<float>(FMath::Clamp(FMath::Sqrt(ThrustShare / 4.0e6), 0.12, 1.5));
+		const FVector Side = FVector::CrossProduct(Test.DeflectWay, Up);
+		GroundCarry += (14.0f + 26.0f * FMath::Min(Force, 1.0f)) * Dt;
+		for (; GroundCarry >= 1.0f; GroundCarry -= 1.0f)
+		{
+			FFxParticle Cloud;
+			const float Along = Random(0.0f, 1.0f);
+			Cloud.Position = Test.DeflectEnd + Test.DeflectWay * (Along * 2600.0f * Force) + Side * Random(-350.0f, 350.0f) * (0.4f + Force) + Up * Random(0.0f, 250.0f);
+			Cloud.Velocity = AirWorld + (Test.DeflectWay * Random(2500.0f, 5200.0f) + Side * Random(-700.0f, 700.0f) + Up * Random(100.0f, 900.0f)) * Force;
+			Cloud.Life = Random(5.0f, 9.0f);
+			Cloud.Size0 = Random(500.0f, 850.0f) * (0.35f + 0.65f * Force);
+			Cloud.Size1 = Cloud.Size0 * Random(4.0f, 7.0f);
+			const float Grey = Random(0.72f, 0.86f);
+			Cloud.Color0 = FLinearColor(Grey, Grey, Grey * 0.98f, 0.65f);
+			Cloud.Color1 = FLinearColor(Grey, Grey, Grey, 0.0f);
+			Cloud.Drag = 0.75f;
+			Cloud.Rise = 170.0f;
+			Particles->Spawn(Cloud);
+		}
+	}
 	// Steam and smoke out of both ends of the trench, less as the vessel climbs away from it.
-	if (Particles && BurningEngines > 0 && bOverPad)
+	else if (Particles && BurningEngines > 0 && bOverPad)
 	{
 		const float Share = static_cast<float>(1.0 - FMath::Clamp((AbovePad - 30.0) / 70.0, 0.0, 1.0));
 		const float Force = static_cast<float>(FMath::Clamp(FMath::Sqrt(ThrustShare / 7.0e6), 0.3, 1.6));
@@ -280,7 +322,7 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 	}
 	// Ground clouds elsewhere: the exhaust hitting the ground or the sea.
-	else if (Particles && BurningEngines > 0 && Air.SurfaceAltitude < 150.0)
+	else if (Particles && BurningEngines > 0 && Air.SurfaceAltitude < 150.0 && !Vessel.EngineTest)
 	{
 		GroundCarry += 60.0f * Dt;
 		const FVector Ground = Vessel.GetCenterOfMassWorld() - Up * (Air.SurfaceAltitude * PlanetSim::UnrealUnitsPerMeter);
@@ -467,7 +509,7 @@ void UVesselFxComponent::UpdatePad(AVessel& Vessel, const FAtmosphereState& Air,
 }
 
 void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const FVector& Side, const PlanetSimFx::FPlumeShape& Shape,
-	PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine)
+	PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine, double Cut, double Wall)
 {
 	using namespace VesselFxPrivate;
 	using namespace PlanetSimFx;
@@ -503,13 +545,16 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 	Set(TEXT("Rj"), Shape.JetRadius);
 	Set(TEXT("Vacuum"), Vacuum);
 	Set(TEXT("Bright"), PlumeGlow * Shape.Brightness * (1.0 + 1.5 * Vacuum));  // the material thins it out from the nozzle on
-	Set(TEXT("FlameK"), Look.FlameStrength);
+	Set(TEXT("FlameK"), Look.FlameStrength * FMath::Lerp(1.0, 0.4, Vacuum));
 	Set(TEXT("ShockK"), Look.ShockStrength);
 	Set(TEXT("Turb"), Look.Turbulence);
 	Set(TEXT("Soot"), Look.Soot);
+	Set(TEXT("Opaque"), Look.Opaque);
 	Set(TEXT("Steps"), PlanetSimQuality::VolumeSteps());
 	Set(TEXT("Seed"), Plume.Seed);
 	Set(TEXT("FlowSpeed"), 12.0);
+	Set(TEXT("Cut"), Cut > 0.0 ? Cut : 1.0e6);
+	Set(TEXT("Wall"), Wall > 0.0 ? Wall : 1.0e6);
 	// A cluster's jets run side by side before they join into one, sooner where they can spread.
 	Set(TEXT("RingCount"), Engine.nozzleRing);
 	Set(TEXT("RingRadius"), Engine.nozzleRingRadius);
@@ -919,6 +964,38 @@ UPlanetSimSynth* UVesselFxComponent::EnsureSynth(AVessel& Vessel, TObjectPtr<UPl
 	return Synth;
 }
 
+void UVesselFxComponent::DeflectPlume(AVessel& Vessel, const AVessel::FEngineTest& Test, const PlanetSimFx::FPlumeShape& Shape, double ToBucket,
+	PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine, TSet<int32>& Seen)
+{
+	using namespace PlanetSimFx;
+	constexpr int32 Key = -1;  // no part has it
+	FPlume& Plume = Plumes.FindOrAdd(Key);
+	if (!Plume.Mesh)
+	{
+		UMaterialInstanceDynamic* Material = nullptr;
+		Plume.Mesh = NewFxMesh(Vessel, Material, VesselFxPrivate::PlumeMaterialPath);
+		Plume.Material = Material;
+		Plume.Seed = VesselFxPrivate::Random(0.0f, 100.0f);
+	}
+	// Spread over the bucket and slowed down: wider, shorter, without its shock cells.
+	const double Round = ToBucket + (Test.DeflectEnd - Test.DeflectAt).Size() / PlanetSim::UnrealUnitsPerMeter;
+	FPlumeShape Rest = Shape;
+	const double Share = FMath::Clamp(ToBucket / Shape.Length, 0.0, 1.0);
+	Rest.ExitRadius = 1.25 * FMath::Lerp(Shape.ExitRadius, Shape.EndRadius, Share);
+	Rest.Length = FMath::Max(Shape.Length * 1.15 - 0.6 * Round, 3.0 * Rest.ExitRadius);
+	Rest.EndRadius = FMath::Max(1.6 * Shape.EndRadius, 1.5 * Rest.ExitRadius);
+	Rest.JetRadius = Rest.ExitRadius;
+	Rest.Brightness = Shape.Brightness * FMath::Lerp(0.85, 0.4, Share);
+	Rest.Diamonds = 0;
+	Rest.CellVisibility = 0.0;
+	Rest.MachDisk = 0.0;
+	vessel::EngineModule Single = Engine;
+	Single.nozzleRing = 0;
+	Single.nozzleRadius = Rest.ExitRadius;
+	UpdatePlume(Plume, Test.DeflectEnd, Test.DeflectWay, FVector::CrossProduct(FVector::UpVector, Test.DeflectWay).GetSafeNormal(), Rest, Kind, Single, 0.0);
+	Seen.Add(Key);
+}
+
 void UVesselFxComponent::UpdateAudio(AVessel& Vessel, const FAtmosphereState& Air, double ThrustShare, double SolidShare)
 {
 	const AUniverseDirector* Director = Vessel.GetDirector();
@@ -938,7 +1015,7 @@ void UVesselFxComponent::UpdateAudio(AVessel& Vessel, const FAtmosphereState& Ai
 	}
 	// Engines: loud rumble in air; in vacuum only what carries through the
 	// structure, low and muffled.
-	const double PressureRatio = FMath::Clamp(Air.Pressure / 101325.0, 0.0, 1.0);
+	const double PressureRatio = FMath::Clamp((Vessel.EngineTest ? FMath::Max(Vessel.EngineTest->AmbientPressure, 5.0e3) : Air.Pressure) / 101325.0, 0.0, 1.0);
 	const double Thrust = FMath::Clamp(ThrustShare / 2.0e6, 0.0, 1.0);
 	const float ThrustLevel = static_cast<float>(FMath::Sqrt(Thrust));
 	EngineSoundLevel = ThrustLevel * static_cast<float>(FMath::Lerp(0.35, 1.0, FMath::Sqrt(PressureRatio)));

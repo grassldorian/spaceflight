@@ -19,8 +19,9 @@ namespace PlanetSimFx
 	};
 
 	PLANETSIM_API EPropellantKind PropellantKind(const vessel::EngineModule& Engine);
-	// Linear colour of an engine's flame (before brightness).
+	// Linear colour of the light an engine's flame casts round it (before brightness), and how bright it is (kerolox 1).
 	PLANETSIM_API FLinearColor PlumeColor(EPropellantKind Kind);
+	PLANETSIM_API double FlameLight(EPropellantKind Kind);
 	// How much smoke an engine leaves at sea level (0 none .. 1 solid motor).
 	PLANETSIM_API double SmokeAmount(EPropellantKind Kind);
 
@@ -41,6 +42,7 @@ namespace PlanetSimFx
 		double ShockStrength = 1.0;
 		double Turbulence = 0.5;  // how much the edge breaks up
 		double Soot = 0.0;        // reddening of the outer flame downstream (kerosene soot)
+		double Opaque = 0.0;      // how much it hides what lies behind, per exit radius
 	};
 	PLANETSIM_API FPlumeLook PlumeLook(EPropellantKind Kind);
 

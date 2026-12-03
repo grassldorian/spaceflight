@@ -4,10 +4,10 @@
 #include "Components/ActorComponent.h"
 
 #include "FX/FxMath.h"
+#include "Vessels/Vessel.h"
 
 #include "VesselFxComponent.generated.h"
 
-class AVessel;
 class AFxManager;
 class UAudioComponent;
 class UPlanetSimSynth;
@@ -88,7 +88,10 @@ private:
 	UProceduralMeshComponent* NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, const TCHAR* MaterialPath);
 	// Side: the engine's own x axis (where the first nozzle of a cluster's ring is).
 	void UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const FVector& Side, const PlanetSimFx::FPlumeShape& Shape,
-		PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine);
+		PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine, double Cut, double Wall = 0.0);
+	// On the test stand: the flame after the bucket has turned it. Cut: where the bucket is (m down the first one).
+	void DeflectPlume(AVessel& Vessel, const AVessel::FEngineTest& Test, const PlanetSimFx::FPlumeShape& Shape, double ToBucket,
+		PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine, TSet<int32>& Seen);
 	void UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt);
 	void UpdateVaporCone(AVessel& Vessel, const FAtmosphereState& Air);
 	void UpdateShockWave(AVessel& Vessel, const FAtmosphereState& Air);

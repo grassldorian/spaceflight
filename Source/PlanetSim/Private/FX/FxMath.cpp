@@ -33,11 +33,24 @@ namespace PlanetSimFx
 		switch (Kind)
 		{
 		case EPropellantKind::Kerolox: return FLinearColor(1.0f, 0.62f, 0.25f);
-		case EPropellantKind::Hydrolox: return FLinearColor(0.55f, 0.62f, 1.0f);
-		case EPropellantKind::Methalox: return FLinearColor(0.42f, 0.5f, 1.0f);
+		case EPropellantKind::Hydrolox: return FLinearColor(1.0f, 0.82f, 0.74f);  // mostly from the Mach disks
+		case EPropellantKind::Methalox: return FLinearColor(0.86f, 0.72f, 1.0f);
 		case EPropellantKind::Hypergolic: return FLinearColor(1.0f, 0.55f, 0.42f);
 		case EPropellantKind::Solid: return FLinearColor(1.0f, 0.82f, 0.55f);
 		default: return FLinearColor(1.0f, 0.75f, 0.5f);
+		}
+	}
+
+	double FlameLight(EPropellantKind Kind)
+	{
+		switch (Kind)
+		{
+		case EPropellantKind::Solid: return 1.3;
+		case EPropellantKind::Kerolox: return 1.0;  // glowing soot
+		case EPropellantKind::Hypergolic: return 0.3;
+		case EPropellantKind::Methalox: return 0.25;
+		case EPropellantKind::Hydrolox: return 0.12;
+		default: return 0.6;
 		}
 	}
 
@@ -84,25 +97,25 @@ namespace PlanetSimFx
 		{
 		case EPropellantKind::Kerolox:
 			// Bright yellow-orange with sooty edges; the diamonds show faintly through the glow.
-			Look = {FLinearColor(1.0f, 0.5f, 0.16f), FLinearColor(1.0f, 0.82f, 0.55f), FLinearColor(1.0f, 0.78f, 0.5f), 1.0, 0.7, 0.6, 0.75};
+			Look = {FLinearColor(1.0f, 0.43f, 0.1f), FLinearColor(1.0f, 0.72f, 0.36f), FLinearColor(1.0f, 0.78f, 0.48f), 5.2, 4.0, 0.6, 0.75, 3.0};
 			break;
 		case EPropellantKind::Hydrolox:
 			// Nearly transparent pale blue, with bright white-orange Mach disks at sea level.
-			Look = {FLinearColor(0.32f, 0.42f, 1.0f), FLinearColor(0.7f, 0.76f, 1.0f), FLinearColor(1.0f, 0.72f, 0.5f), 0.14, 1.8, 0.3, 0.0};
+			Look = {FLinearColor(0.32f, 0.42f, 1.0f), FLinearColor(0.7f, 0.76f, 1.0f), FLinearColor(1.0f, 0.72f, 0.5f), 0.25, 5.0, 0.3, 0.0, 0.0};
 			break;
 		case EPropellantKind::Methalox:
 			// Blue-violet with pink-white diamonds.
-			Look = {FLinearColor(0.34f, 0.34f, 1.0f), FLinearColor(0.75f, 0.68f, 1.0f), FLinearColor(1.0f, 0.62f, 0.72f), 0.45, 1.2, 0.4, 0.05};
+			Look = {FLinearColor(0.34f, 0.34f, 1.0f), FLinearColor(0.75f, 0.68f, 1.0f), FLinearColor(1.0f, 0.62f, 0.72f), 0.8, 4.0, 0.4, 0.05, 0.25};
 			break;
 		case EPropellantKind::Hypergolic:
-			Look = {FLinearColor(1.0f, 0.5f, 0.36f), FLinearColor(1.0f, 0.78f, 0.66f), FLinearColor(1.0f, 0.7f, 0.55f), 0.5, 0.6, 0.4, 0.15};
+			Look = {FLinearColor(1.0f, 0.5f, 0.36f), FLinearColor(1.0f, 0.78f, 0.66f), FLinearColor(1.0f, 0.7f, 0.55f), 0.8, 1.2, 0.4, 0.15, 0.25};
 			break;
 		case EPropellantKind::Solid:
 			// Dazzling white-yellow, full of burning aluminium; no visible cells.
-			Look = {FLinearColor(1.0f, 0.75f, 0.45f), FLinearColor(1.0f, 0.95f, 0.85f), FLinearColor(1.0f, 0.9f, 0.7f), 1.8, 0.15, 0.85, 0.3};
+			Look = {FLinearColor(1.0f, 0.75f, 0.45f), FLinearColor(1.0f, 0.95f, 0.85f), FLinearColor(1.0f, 0.9f, 0.7f), 5.6, 0.15, 0.85, 0.3, 2.0};
 			break;
 		default:
-			Look = {FLinearColor(1.0f, 0.65f, 0.4f), FLinearColor(1.0f, 0.85f, 0.7f), FLinearColor(1.0f, 0.8f, 0.6f), 0.8, 0.6, 0.5, 0.2};
+			Look = {FLinearColor(1.0f, 0.65f, 0.4f), FLinearColor(1.0f, 0.85f, 0.7f), FLinearColor(1.0f, 0.8f, 0.6f), 1.4, 1.2, 0.5, 0.2, 0.5};
 			break;
 		}
 		return Look;

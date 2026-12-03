@@ -10,6 +10,7 @@
 #include "Serialization/JsonWriter.h"
 
 #include "PlanetSim.h"
+#include "Vessels/CustomEngines.h"
 
 namespace VesselDataPrivate
 {
@@ -141,6 +142,7 @@ namespace VesselDataPrivate
 			Module.nozzleRing = static_cast<int>(ReadNumber(*Engine, TEXT("nozzleRing")));
 			Module.nozzleRingRadius = ReadNumber(*Engine, TEXT("nozzleRingRadius"));
 			Module.nozzleTemperature = ReadNumber(*Engine, TEXT("nozzleTemperature"));
+			Module.gimbalZ = ReadNumber(*Engine, TEXT("gimbalZ"));
 			Module.thrustPoint = ReadVec3(*Engine, TEXT("thrustPoint"), astro::Vec3d(0.0, 0.0, Part.profile.front().z));
 			Module.thrustDirection = ReadVec3(*Engine, TEXT("thrustDirection"), astro::Vec3d(0.0, 0.0, 1.0));
 			const TSharedPtr<FJsonObject>* Propellants = nullptr;
@@ -587,7 +589,22 @@ void UPartCatalogSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			UE_LOG(LogPlanetSim, Error, TEXT("Part catalog: %s"), *Error);
 		}
 	}
-	UE_LOG(LogPlanetSim, Log, TEXT("Part catalog: %d parts from %d files"), static_cast<int32>(Catalog.Parts().size()), Files.Num());
+	const TArray<rocket::EngineDesign> Engines = PlanetSim::LoadEngineDesigns();
+	for (const rocket::EngineDesign& Design : Engines)
+	{
+		SetEngine(Design);
+	}
+	UE_LOG(LogPlanetSim, Log, TEXT("Part catalog: %d parts from %d files, %d of them from the Engine Lab"), static_cast<int32>(Catalog.Parts().size()), Files.Num(),
+		Engines.Num());
+}
+
+void UPartCatalogSubsystem::SetEngine(const rocket::EngineDesign& Design)
+{
+	const PlanetSim::FCustomEngine& Engine = PlanetSim::RegisterEngine(Design);
+	if (!Engine.Performance.HasImpossible())
+	{
+		Catalog.Set(rocket::MakePart(Engine.Design, Engine.Performance));
+	}
 }
 
 bool UPartCatalogSubsystem::LoadCraft(const FString& Name, vessel::Craft& OutCraft, FString& OutError) const

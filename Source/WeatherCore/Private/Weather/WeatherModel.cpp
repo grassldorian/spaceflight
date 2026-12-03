@@ -303,7 +303,8 @@ void AddTropical(const Storm& storm, double x, double y, double noise, Layers& l
     }
     const double strength = storm.intensity;
     // The eye is drawn at least about two map texels wide (real eyes are 10-60 km), so it
-    // moves smoothly instead of flickering between texels.
+    // moves smoothly instead of flickering between texels. The cloud shader draws the one
+    // nearest to the camera finer (CoreOf).
     const double eyeRadius = 35.0 + 30.0 * (1.0 - strength);  // km
     const double eye = std::exp(-(r / eyeRadius) * (r / eyeRadius)) * SmoothStep(0.45, 0.7, strength);
     const double core = Gauss(r, 0.0, 0.28 * R + 2.5 * eyeRadius);
@@ -333,6 +334,15 @@ void AddTropical(const Storm& storm, double x, double y, double noise, Layers& l
 uint8_t Byte(double v) { return static_cast<uint8_t>(std::lround(Clamp01(v) * 255.0)); }
 
 }  // namespace
+
+CycloneCore CoreOf(const Storm& storm) {
+    CycloneCore core;
+    if (storm.kind == StormKind::Tropical) {
+        core.reach = (60.0 + 0.28 * storm.radius) * SmoothStep(0.3, 0.6, storm.intensity);
+        core.eye = (12.0 + 18.0 * (1.0 - storm.intensity) + 0.02 * storm.radius) * SmoothStep(0.45, 0.7, storm.intensity);
+    }
+    return core;
+}
 
 WeatherModel::WeatherModel(std::shared_ptr<const ClimateGrid> climate, WeatherSettings settings)
     : climate_(std::move(climate)), settings_(settings) {

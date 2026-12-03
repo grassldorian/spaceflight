@@ -234,6 +234,24 @@ ASTRO_TEST("Vessel/engines burn at the rocket-equation rate and flame out when d
     ASTRO_CHECK_NEAR(model.GetCraft().parts[1].resources[static_cast<int>(Resource::LOX)], 30000.0 * kLoxFraction, 1e-6);
 }
 
+ASTRO_TEST("Vessel/engines that are starting give and burn a part of it") {
+    const PartCatalog catalog = TestCatalog();
+    VesselModel model(catalog, TwoStageCraft(catalog));
+    model.ActivateNextStage();
+    EngineStart start;
+    start.liquid = 0.25;
+    start.solid = 0.0;
+    const EngineOutput out = model.UpdateEngines(0.5, 1.0, 0.0, {}, start);
+    ASTRO_CHECK_REL(out.force.Length(), 0.25 * 8280000.0, 1e-9);
+    ASTRO_CHECK_REL(out.massFlow, 0.25 * 8280000.0 / (311.0 * astro::kG0), 1e-9);
+    EngineModule solid;
+    solid.throttleable = false;
+    ASTRO_CHECK(start.Of(solid) == 0.0);
+    start.liquid = 0.0;
+    ASTRO_CHECK(model.UpdateEngines(0.5, 1.0, 0.0, {}, start).burningEngines == 0);
+    ASTRO_CHECK(!model.GetCraft().parts[5].flamedOut);
+}
+
 ASTRO_TEST("Vessel/gimbal produces torque in the commanded direction") {
     const PartCatalog catalog = TestCatalog();
     VesselModel model(catalog, TwoStageCraft(catalog));

@@ -25,7 +25,7 @@ namespace SitePrivate
 	constexpr double DelugeSquare = 6.6;    // half the square its nozzles stand on
 	constexpr double RetractSeconds = 5.0;  // the arms' way back
 	constexpr double LampGlow = 40.0, WindowGlow = 0.35, BeaconGlow = 60.0;
-	constexpr double FloodCandelas = 90000.0, FacadeCandelas = 60000.0, TowerCandelas = 900.0;
+	constexpr double FloodCandelas = 90000.0, StandCandelas = 12000.0, FacadeCandelas = 60000.0, TowerCandelas = 900.0;
 
 	// Things too small to see from further off aren't drawn (m).
 	double CullDistance(const FString& Model)
@@ -189,6 +189,12 @@ FTransform ASiteActor::PieceTransform(const FVector& Place, double YawDegrees, d
 	return FTransform(FRotator(PitchDegrees, -YawDegrees, 0.0), PlanetSim::ToUnreal(astro::Vec3d(Place.X, Place.Y, Place.Z)));
 }
 
+bool ASiteActor::FindPiece(const FString& Model, FTransform& OutWorld) const
+{
+	const TObjectPtr<UInstancedStaticMeshComponent>* Found = Fixed.Find(Model);
+	return Found && *Found && (*Found)->GetInstanceTransform(0, OutWorld, true);
+}
+
 UStaticMesh* ASiteActor::FindModel(const FString& Model) const
 {
 	const FString Path = FString::Printf(TEXT("/Game/PlanetSim/Site/SM_Site_%s.SM_Site_%s"), *Model, *Model);
@@ -313,6 +319,7 @@ void ASiteActor::FitTo(const vessel::VesselModel* Craft)
 		}
 	}
 	Retraction = 0.0;
+	bReleased = false;
 	ShownRetraction = -1.0;
 	Umbilicals.Reset();
 	bCrewArm = false;
@@ -508,9 +515,14 @@ void ASiteActor::UpdateLights(double SunElevationDeg, double Seconds)
 		// The floodlight masts light the pad and what stands on it.
 		if (Level > 0.0 && Floods.IsEmpty())
 		{
+			const FSitePiece* Stand = Layout.Pieces.FindByPredicate([](const FSitePiece& Piece) { return Piece.Model == TEXT("TestStand"); });
 			for (const FSitePiece& Piece : Layout.Pieces)
 			{
-				if (Piece.Model == TEXT("Floodlights"))
+				if (Piece.Model == TEXT("Floodlights") && Stand && FVector::Dist2D(Piece.Place, Stand->Place) < 300.0)
+				{
+					AddFlood(Piece.Place + FVector(0.0, 0.0, 31.5), Stand->Place + FVector(0.0, 0.0, 18.0), SitePrivate::StandCandelas, 50.0, 200.0, false);
+				}
+				else if (Piece.Model == TEXT("Floodlights"))
 				{
 					AddFlood(Piece.Place + FVector(0.0, 0.0, 31.5), FVector(0.0, 0.0, ALaunchPadActor::TopHeight + 24.0), SitePrivate::FloodCandelas, 46.0, 320.0, Floods.Num() < 2);
 				}
@@ -563,7 +575,7 @@ void ASiteActor::UpdateLights(double SunElevationDeg, double Seconds)
 
 void ASiteActor::UpdateArms(double Clearance, double Dt)
 {
-	if (Clearance > 0.15)
+	if (Clearance > 0.15 || bReleased)
 	{
 		Retraction = FMath::Min(1.0, Retraction + FMath::Max(Dt, 0.0) / SitePrivate::RetractSeconds);
 	}

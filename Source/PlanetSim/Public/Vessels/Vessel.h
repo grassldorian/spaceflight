@@ -9,6 +9,7 @@
 #include "Flight/VesselAutopilot.h"
 #include "Vessel/Aerothermal.h"
 #include "Vessel/VesselModel.h"
+#include "Vessels/PartModels.h"
 
 #include "Vessel.generated.h"
 
@@ -94,6 +95,11 @@ public:
 	void ClearPointingTarget() { bHasPointTarget = false; bHoldValid = false; }
 	FVector GetNoseDirection() const;
 	bool IsThrusting() const;
+	// On the launch table its arms hold the vessel while the liquid engines come up to thrust, for
+	// about three seconds. They let go once the thrust lifts it, and solids light then.
+	static constexpr double EngineStartSeconds = 2.6;
+	bool IsHeldDown() const { return bHeldDown; }
+	const vessel::EngineStart& GetEngineStart() const { return EngineStart; }
 
 	// --- Staging
 	void ActivateNextStage();
@@ -111,6 +117,25 @@ public:
 	// Remaining stages (vacuum delta-v), refreshed twice a second.
 	const TArray<vessel::StageInfo>& GetStageInfo() const { return StageInfo; }
 	double GetCurrentThrust() const { return LastThrust; }
+	// How an engine's nozzles are turned by the gimbal now (part space).
+	FQuat GetNozzleTurn(int32 PartIndex) const;
+
+	// On the test stand the vessel is an engine that is held still and run by AEngineTestDirector.
+	struct FEngineTest
+	{
+		double Fraction = 0.0;         // of full chamber pressure
+		double AmbientPressure = 0.0;  // Pa round the nozzle
+		double ExitPressure = 4.0e4;   // Pa, at full chamber pressure
+		double JetRadius = 0.0;        // m, where the flow leaves the bell
+		double Flow = 0.0;             // kg/s
+		double Soot = 1.0;             // how dark the flame burns, against the usual
+		astro::Vec3d Gimbal;           // rotation vector, part space, rad
+		double WallRadius = 0.0;       // m, the altitude cell's diffuser round the flame (0: none)
+		// The bucket under the stand, world (cm): the flame hits it there and leaves this way.
+		bool bDeflected = false;
+		FVector DeflectAt = FVector::ZeroVector, DeflectEnd = FVector::ZeroVector, DeflectWay = FVector::ForwardVector;
+	};
+	TOptional<FEngineTest> EngineTest;
 
 	// Seconds to deliver DeltaV with the remaining stages (vacuum figures);
 	// infinite if the vessel doesn't have that much.
@@ -228,6 +253,10 @@ public:
 	UFUNCTION(Exec)
 	void PsThrottle(float Value);
 
+	// Holds the stick over, -1..1 each (0 0 0: let go).
+	UFUNCTION(Exec)
+	void PsTurn(float Pitch, float Yaw, float Roll);
+
 	// Places the flight camera: distance (m), pitch and yaw (degrees).
 	UFUNCTION(Exec)
 	void PsCamera(float Distance, float Pitch, float Yaw);
@@ -312,8 +341,10 @@ public:
 private:
 	void RebuildHull();
 	void HandleInput(class APlayerController* Controller, float RealDeltaSeconds);
+	void HandleFlightKeys(class APlayerController* PlayerController, float RealDeltaSeconds);
 	// Drag, parachutes, heating; returns the non-gravitational force applied (N, world).
 	FVector UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
+	void UpdateHoldDown(double Dt, double Pressure);
 	// Water and ground contact; returns the force applied (N, world).
 	FVector UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
 	void UpdateCanopies(const struct FAtmosphereState& Air);
@@ -348,14 +379,16 @@ private:
 	// How hot each engine's nozzle is, 0..1 of its nozzleTemperature, by part id.
 	TMap<int32, float> NozzleHeat;
 
-	// Legs: by part index, the sliding foot and how far the ground pushes it in now (m).
-	struct FLegFoot
+	// By part index: what moves on it (PartModels keeps it alive).
+	struct FMovingPart
 	{
-		UStaticMeshComponent* Mesh = nullptr;  // kept alive by PartModels
-		double Wanted = 0.0;
+		PlanetSim::FPartPieces Pieces;
+		double Wanted = 0.0;  // legs: how far the ground pushes the foot in (m)
 		double Pushed = 0.0;
+		astro::Vec3d Turn;    // engines: how the nozzles stand now (rotation vector, part space, rad)
 	};
-	TMap<int32, FLegFoot> LegFeet;
+	TMap<int32, FMovingPart> Moving;
+	void UpdateNozzles(double Dt);
 	double LastLegAltitude = -1.0;
 	void UpdateLegs(double Dt);
 	// Soot and char (0..1) by part id; it only ever builds up.
@@ -368,7 +401,11 @@ private:
 	float StageInfoTimer = 0.0f;
 
 	float Throttle = 0.0f;
+	bool bHeldDown = false;
+	double StartTime = 0.0;  // s since the engines were lit on the pad
+	vessel::EngineStart EngineStart;
 	FVector RotationInput = FVector::ZeroVector;
+	FVector HeldInput = FVector::ZeroVector;  // PsTurn
 	bool bSas = true;
 	ESasMode SasMode = ESasMode::Stability;
 	bool bHasPointTarget = false;

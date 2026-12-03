@@ -7,7 +7,7 @@ RWTexture2D<float4> Target : register(u0);
 
 cbuffer Constants : register(b0)
 {
-    float4 Camera, Forward, Right, Up, Sun, March, Light, Cloud, Noise, Wind, TargetSize, User;
+    float4 Camera, Forward, Right, Up, Sun, March, Light, Cloud, Noise, Wind, TargetSize, User, Cyclone;
 };
 
 @CLOUDS@

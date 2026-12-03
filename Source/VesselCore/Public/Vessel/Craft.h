@@ -49,6 +49,7 @@ struct CraftPart {
     bool chuteCut = false;         // parachute torn off or cut
     bool legDown = true;           // leg: where it is going
     double legDeploy = 1.0;        // leg: 0 drawn in .. 1 out
+    astro::Vec3d gimbal;           // engine: how its thrust is turned now (rotation vector, craft space, rad)
 
     // Interstage round the engine standing on this part (UpdateShrouds); it stays with
     // this part when the engine's stage leaves.

@@ -12,6 +12,7 @@
 #include "Engine/StaticMesh.h"
 #include "Planets/AuroraActor.h"
 #include "ProceduralMeshComponent.h"
+#include "Universe/AstroConversions.h"
 #include "Vessels/CanopyMesh.h"
 #include "Vessels/PartMeshBuilder.h"
 #include "Vessels/PartModels.h"
@@ -73,6 +74,20 @@ bool FPartModelsTest::RunTest(const FString& Parameters)
 			if (TestNotNull(TEXT("a foot that slides"), Foot))
 			{
 				Box += Foot->GetBoundingBox();
+			}
+		}
+		if (Definition.engine && Definition.engine->gimbalDeg > 0.0)
+		{
+			const UStaticMesh* Nozzle = PlanetSim::FindPartModel(Definition, TEXT("_gimbal"));
+			if (TestNotNull(*FString::Printf(TEXT("%s: nozzles that swing"), *Id), Nozzle))
+			{
+				for (const astro::Vec3d& Axis : Definition.engine->NozzleAxes())
+				{
+					Box += Nozzle->GetBoundingBox().ShiftBy(PlanetSim::ToUnreal(Axis));
+				}
+				const double Pivot = Definition.engine->gimbalZ * 100.0;
+				TestTrue(FString::Printf(TEXT("%s: about a point over the bell (%.0f cm; it is %.0f..%.0f)"), *Id, Pivot, Nozzle->GetBoundingBox().Min.Z, Nozzle->GetBoundingBox().Max.Z),
+					Pivot > 0.0 && Pivot > 0.5 * (Nozzle->GetBoundingBox().Min.Z + Nozzle->GetBoundingBox().Max.Z) && Pivot < Definition.MaxZ() * 100.0);
 			}
 		}
 		const double Radius = FMath::Max(FMath::Max(FMath::Abs(Box.Min.X), Box.Max.X), FMath::Max(FMath::Abs(Box.Min.Y), Box.Max.Y)) / 100.0;
@@ -150,13 +165,13 @@ bool FInterstageTest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		TestEqual(TEXT("a section per part and one interstage"), Vessel->GetHull()->GetNumSections(), Vessel->GetModel().PartCount() + 1);
-		TestEqual(TEXT("pod, both engines and the decoupler are models"), Phase12TestsPrivate::CountModels(*Vessel), 4);
+		TestEqual(TEXT("pod, decoupler, both engines and their ten swinging nozzles are models"), Phase12TestsPrivate::CountModels(*Vessel), 14);
 		Director.PlaceActiveVesselInOrbit(300e3);
 		Vessel->ActivateNextStage();
 		Vessel->ActivateNextStage();
 		TestEqual(TEXT("three parts left"), Vessel->GetModel().PartCount(), 3);
 		TestEqual(TEXT("no interstage on the upper stage"), Vessel->GetHull()->GetNumSections(), 3);
-		TestEqual(TEXT("pod and engine"), Phase12TestsPrivate::CountModels(*Vessel), 2);
+		TestEqual(TEXT("pod, engine and its nozzle"), Phase12TestsPrivate::CountModels(*Vessel), 3);
 		bool bFound = false;
 		for (TActorIterator<AVessel> It(Vessel->GetWorld()); It; ++It)
 		{

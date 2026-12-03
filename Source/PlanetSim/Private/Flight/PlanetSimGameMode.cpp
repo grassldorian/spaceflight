@@ -13,6 +13,9 @@
 #include "UnrealClient.h"
 
 #include "EngineUtils.h"
+#include "EngineLab/EngineLabDirector.h"
+#include "EngineLab/EngineLabPawn.h"
+#include "EngineLab/EngineTestDirector.h"
 #include "FX/VesselFxComponent.h"
 #include "Flight/QualitySettings.h"
 #include "Hangar/HangarDirector.h"
@@ -42,6 +45,9 @@ void APlanetSimGameMode::InitGame(const FString& MapName, const FString& Options
 	Super::InitGame(MapName, Options, ErrorMessage);
 	const FString Mode = UGameplayStatics::ParseOption(Options, TEXT("mode"));
 	bHangarMode = Mode.Equals(TEXT("hangar"), ESearchCase::IgnoreCase);
+	bLabMode = Mode.Equals(TEXT("enginelab"), ESearchCase::IgnoreCase);
+	bTestMode = Mode.Equals(TEXT("teststand"), ESearchCase::IgnoreCase);
+	EngineOption = UGameplayStatics::ParseOption(Options, TEXT("engine"));
 	// The standalone game opens on the main menu; play-in-editor and tests go straight to flight.
 	bMenuMode = Mode.Equals(TEXT("menu"), ESearchCase::IgnoreCase) || (Mode.IsEmpty() && !GIsEditor);
 	const FString Craft = UGameplayStatics::ParseOption(Options, TEXT("craft"));
@@ -49,7 +55,7 @@ void APlanetSimGameMode::InitGame(const FString& MapName, const FString& Options
 	{
 		LaunchCraft = Craft;
 	}
-	if (bHangarMode)
+	if (bHangarMode || bLabMode || bTestMode)
 	{
 		HUDClass = AHUD::StaticClass();
 	}
@@ -77,6 +83,13 @@ void APlanetSimGameMode::HandleStartingNewPlayer_Implementation(APlayerControlle
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
+	// The cursor stays visible: every mode has panels to click.
+	NewPlayer->bShowMouseCursor = true;
+	FInputModeGameAndUI InputMode;
+	InputMode.SetHideCursorDuringCapture(false);
+	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	NewPlayer->SetInputMode(InputMode);
+
 	if (bHangarMode)
 	{
 		if (!Hangar)
@@ -87,15 +100,35 @@ void APlanetSimGameMode::HandleStartingNewPlayer_Implementation(APlayerControlle
 		AHangarPawn* Pawn = GetWorld()->SpawnActor<AHangarPawn>(AHangarPawn::StaticClass(), FTransform::Identity, Params);
 		Pawn->SetDirector(Hangar);
 		NewPlayer->Possess(Pawn);
-		NewPlayer->bShowMouseCursor = true;
-		FInputModeGameAndUI InputMode;
-		InputMode.SetHideCursorDuringCapture(false);
-		InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-		NewPlayer->SetInputMode(InputMode);
+		return;
+	}
+	if (bLabMode)
+	{
+		if (!EngineLab)
+		{
+			EngineLab = GetWorld()->SpawnActor<AEngineLabDirector>(AEngineLabDirector::StaticClass(), FTransform::Identity, Params);
+			EngineLab->InitializeLab(EngineOption);
+		}
+		AEngineLabPawn* Pawn = GetWorld()->SpawnActor<AEngineLabPawn>(AEngineLabPawn::StaticClass(), FTransform::Identity, Params);
+		Pawn->SetDirector(EngineLab);
+		NewPlayer->Possess(Pawn);
 		return;
 	}
 
 	AUniverseDirector* Universe = EnsureDirector();
+	if (bTestMode)
+	{
+		if (!EngineTest)
+		{
+			EngineTest = GetWorld()->SpawnActor<AEngineTestDirector>(AEngineTestDirector::StaticClass(), FTransform::Identity, Params);
+			EngineTest->InitializeTest(Universe, EngineOption);
+		}
+		if (AVessel* Held = EngineTest->GetVessel())
+		{
+			NewPlayer->Possess(Held);
+		}
+		return;
+	}
 	AVessel* Vessel = Universe->GetActiveVesselActor();
 	if (!Vessel)
 	{
@@ -105,12 +138,6 @@ void APlanetSimGameMode::HandleStartingNewPlayer_Implementation(APlayerControlle
 	{
 		NewPlayer->Possess(Vessel);
 	}
-	// The cursor stays visible for the flight UI (SAS buttons, node editor, map).
-	NewPlayer->bShowMouseCursor = true;
-	FInputModeGameAndUI InputMode;
-	InputMode.SetHideCursorDuringCapture(false);
-	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-	NewPlayer->SetInputMode(InputMode);
 }
 
 void APlanetSimGameMode::StartPlay()
@@ -283,6 +310,34 @@ void APlanetSimGameMode::StartPlay()
 	Schedule(Delay + 2.0f, []() { FPlatformMisc::RequestExit(false); });
 }
 
+void APlanetSimGameMode::PsTest(const FString& What, float Value)
+{
+	if (!EngineTest)
+	{
+		return;
+	}
+	const TPair<const TCHAR*, TFunction<void()>> Actions[] = {
+		{TEXT("start"), [&]() { EngineTest->Start(); }},
+		{TEXT("stop"), [&]() { EngineTest->Stop(); }},
+		{TEXT("throttle"), [&]() { EngineTest->SetThrottle(Value); }},
+		{TEXT("altitude"), [&]() { EngineTest->SetAltitude(Value); }},
+		{TEXT("gimbal"), [&]() { EngineTest->SetGimbal(FVector2D(0.0, Value)); }},
+		{TEXT("night"), [&]() { EngineTest->SetNight(Value > 0.0f); }},
+		{TEXT("speed"), [&]() { EngineTest->SetSpeed(FMath::RoundToInt32(Value)); }},
+		{TEXT("abort"), [&]() { EngineTest->SetAutoAbort(Value > 0.0f); }},
+		{TEXT("run"), [&]() { EngineTest->StepRun(Value); }},
+	};
+	for (const TPair<const TCHAR*, TFunction<void()>>& Action : Actions)
+	{
+		if (What.Equals(Action.Key, ESearchCase::IgnoreCase))
+		{
+			Action.Value();
+			return;
+		}
+	}
+	UE_LOG(LogPlanetSim, Warning, TEXT("PsTest: no '%s'"), *What);
+}
+
 void APlanetSimGameMode::TravelToHangar(const UObject* WorldContext, const FString& CraftName)
 {
 	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true,
@@ -293,4 +348,19 @@ void APlanetSimGameMode::TravelToFlight(const UObject* WorldContext, const FStri
 {
 	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true,
 		FString::Printf(TEXT("mode=flight?craft=%s"), *CraftName));
+}
+
+void APlanetSimGameMode::TravelToEngineLab(const UObject* WorldContext)
+{
+	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=enginelab"));
+}
+
+void APlanetSimGameMode::TravelToTestStand(const UObject* WorldContext)
+{
+	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=teststand"));
+}
+
+void APlanetSimGameMode::TravelToMenu(const UObject* WorldContext)
+{
+	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=menu"));
 }

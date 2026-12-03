@@ -282,7 +282,7 @@ void AVessel::RebuildHull()
 		}
 	}
 	PartModels.Reset();
-	LegFeet.Reset();
+	Moving.Reset();
 	// One section per part (its surface, or hidden under its model), then the interstages.
 	int32 NextSection = Model->PartCount();
 	auto Paint = [this](int32 Section, int32 Index, const vessel::PartDefinition& Definition, UMaterialInterface* BaseMaterial) {
@@ -309,15 +309,11 @@ void AVessel::RebuildHull()
 		{
 			Hull->SetMeshSectionVisible(Index, false);
 			PartModels.Add(PartModel);
-			if (Definition.leg)
+			const PlanetSim::FPartPieces Pieces = PlanetSim::AddPartPieces(*this, *PartModel, Definition, ModelMaterials);
+			if (Definition.leg || !Pieces.Nozzles.IsEmpty())
 			{
-				FLegFoot& Foot = LegFeet.Add(Index);
-				Foot.Mesh = PlanetSim::AddPartModel(*this, *Hull, Definition, PlanetSim::ToUnreal(Part.position),
-					PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()), ModelMaterials, TEXT("_foot"));
-				if (Foot.Mesh)
-				{
-					PartModels.Add(Foot.Mesh);
-				}
+				Moving.Add(Index).Pieces = Pieces;
+				PartModels.Append(Pieces.All());
 			}
 			for (UMaterialInstanceDynamic* Material : ModelMaterials)
 			{
@@ -609,6 +605,29 @@ void AVessel::Tick(float DeltaSeconds)
 		StageInfo = TArray<vessel::StageInfo>(Stages.data(), static_cast<int32>(Stages.size()));
 	}
 
+	if (EngineTest)
+	{
+		// Held still by the director; only what is seen and heard goes on.
+		const float Step = static_cast<float>(FMath::Min<double>(DeltaSeconds, VesselPrivate::MaxPhysicsStep));
+		Throttle = static_cast<float>(FMath::Clamp(EngineTest->Fraction, 0.0, 1.0));
+		LastThrust = 0.0;
+		LastBurnDeltaV = FVector::ZeroVector;
+		UpdateNozzles(Step);
+		if (Fx)
+		{
+			Fx->UpdateFx(*this, Director->GetAtmosphereState(this), Step);
+		}
+		GlowTimer -= RealDelta;
+		GlowGameSeconds += Step;
+		if (GlowTimer <= 0.0f)
+		{
+			GlowTimer = 0.1f;
+			UpdateHeatGlow(GlowGameSeconds);
+			GlowGameSeconds = 0.0f;
+		}
+		return;
+	}
+
 	if (Director->IsOnRails() || Rails.bPacked || !Hull->IsSimulatingPhysics())
 	{
 		LastThrust = 0.0;
@@ -629,17 +648,24 @@ void AVessel::Tick(float DeltaSeconds)
 	const double StepDeltaV = Model->AvailableThrust(Pressure, Throttle) * Dt / FMath::Max(MassProps.mass, 1.0);
 	const double BurnFraction = StepDeltaV > BurnLimit ? FMath::Max(BurnLimit, 0.0) / StepDeltaV : 1.0;
 	BurnLimit = UE_DOUBLE_BIG_NUMBER;
-	vessel::EngineOutput Output = Model->UpdateEngines(Dt * BurnFraction, Throttle, Pressure, GimbalCommand);
+	UpdateHoldDown(Dt, Pressure);
+	vessel::EngineOutput Output = Model->UpdateEngines(Dt * BurnFraction, Throttle, Pressure, GimbalCommand, EngineStart);
 	Output.force = Output.force * BurnFraction;  // the same impulse, spread over the step
 	Output.torque = Output.torque * BurnFraction;
 	const FQuat Rotation = Hull->GetComponentQuat();
-	if (Output.burningEngines > 0)
+	LastThrust = Output.force.Length();
+	if (bHeldDown)
+	{
+		// The arms take it all.
+		Output.force = Output.torque = astro::Vec3d();
+		WheelTorqueWorld = FVector::ZeroVector;
+	}
+	if (Output.force.LengthSquared() > 0.0)
 	{
 		Hull->AddForce(Rotation.RotateVector(PlanetSim::ToUnreal(Output.force)));
 	}
 	const FVector EngineTorque = Rotation.RotateVector(PlanetSim::AngularVelocityToUnreal(Output.torque) * VesselPrivate::KgM2ToUnreal);
 	Hull->AddTorqueInRadians(EngineTorque + WheelTorqueWorld);
-	LastThrust = Output.force.Length();
 	const FVector ThrustWorld = Rotation.RotateVector(PlanetSim::DirectionToUnreal(Output.force));  // N
 	LastBurnDeltaV = MassProps.mass > 0.0 ? ThrustWorld * (Dt / MassProps.mass) : FVector::ZeroVector;
 
@@ -658,6 +684,7 @@ void AVessel::Tick(float DeltaSeconds)
 		Fx->UpdateFx(*this, Director->GetAtmosphereState(this), static_cast<float>(Dt));
 	}
 	UpdateLegs(Dt);
+	UpdateNozzles(Dt);
 	GlowTimer -= RealDelta;
 	GlowGameSeconds += static_cast<float>(Dt);
 	if (GlowTimer <= 0.0f)
@@ -670,6 +697,48 @@ void AVessel::Tick(float DeltaSeconds)
 	{
 		DestroyParts(Destroyed, Causes.Num() > 0 ? Causes[0] : FString(TEXT("destroyed")));
 	}
+}
+
+void AVessel::UpdateHoldDown(double Dt, double Pressure)
+{
+	EngineStart = vessel::EngineStart();
+	bHeldDown = Director->IsHeldByPad(*this);
+	const double Thrust = bHeldDown ? Model->AvailableThrust(Pressure, Throttle) : 0.0;
+	if (Thrust <= 0.0)
+	{
+		StartTime = 0.0;
+		return;
+	}
+	if (StartTime <= 0.0)
+	{
+		Director->SetStatusMessage(TEXT("Engines starting: the arms let go at full thrust."));
+	}
+	bool bLiquid = false;
+	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		bLiquid |= Definition.engine && Definition.engine->throttleable && Part.activated && !Part.flamedOut && Throttle > 0.0f;
+	}
+	const double Before = StartTime;
+	StartTime += Dt;
+	if (StartTime >= (bLiquid ? EngineStartSeconds : 0.2))
+	{
+		if (Thrust > 1.01 * MassProps.mass * VesselPrivate::StandardGravity)
+		{
+			bHeldDown = false;
+			Director->ReleaseFromPad();
+			Director->SetStatusMessage(TEXT("Liftoff."));
+			return;
+		}
+		if (Before < EngineStartSeconds)
+		{
+			Director->SetStatusMessage(TEXT("Held down: the thrust is less than the weight. Throttle up, or use bigger engines."));
+		}
+	}
+	// Slow at first, while the turbopumps spin up.
+	EngineStart.liquid = FMath::SmoothStep(0.15, 0.95, StartTime / EngineStartSeconds);
+	EngineStart.solid = 0.0;
 }
 
 FVector AVessel::UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses)
@@ -780,7 +849,7 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 		const vessel::CraftPart& LegPart = Model->GetCraft().parts[Part];
 		const std::optional<vessel::LegModule>& Leg = Model->Definition(Part).leg;
 		const FVector DrawnIn = Leg ? PlanetSim::ToUnreal(LegPart.rotation.Rotate({0.0, 0.0, Leg->travel * (1.0 - LegPart.legDeploy)})) : FVector::ZeroVector;
-		FLegFoot* Foot = LegFeet.Find(Part);
+		FMovingPart* Foot = Moving.Find(Part);
 		if (Foot)
 		{
 			Foot->Wanted = 0.0;
@@ -1046,7 +1115,7 @@ void AVessel::SetLegs(bool bDown)
 
 void AVessel::UpdateLegs(double Dt)
 {
-	if (LegFeet.IsEmpty())
+	if (!HasLegs())
 	{
 		return;
 	}
@@ -1063,17 +1132,45 @@ void AVessel::UpdateLegs(double Dt)
 		}
 	}
 	Model->MoveLegs(Dt);
-	for (TPair<int32, FLegFoot>& Each : LegFeet)
+	for (TPair<int32, FMovingPart>& Each : Moving)
 	{
 		const vessel::PartDefinition& Definition = Model->Definition(Each.Key);
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Each.Key];
-		FLegFoot& Foot = Each.Value;
-		if (Foot.Mesh)
+		FMovingPart& Foot = Each.Value;
+		if (Foot.Pieces.Foot)
 		{
 			// The shock absorber gives by as much as the physics lets the foot sink in.
 			Foot.Pushed = FMath::Lerp(FMath::Min(Foot.Wanted, 0.5), Foot.Pushed, FMath::Exp(-12.0 * Dt));
 			const double In = Definition.leg->travel * (1.0 - Part.legDeploy) + Foot.Pushed;
-			Foot.Mesh->SetRelativeLocation(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate({0.0, 0.0, In})));
+			Foot.Pieces.Foot->SetRelativeLocation(PlanetSim::ToUnreal(astro::Vec3d(0.0, 0.0, In)));
+		}
+	}
+}
+
+FQuat AVessel::GetNozzleTurn(int32 PartIndex) const
+{
+	const FMovingPart* Part = Moving.Find(PartIndex);
+	const astro::Vec3d Turn = Part ? Part->Turn : astro::Vec3d();
+	return PlanetSim::AngularVelocityToUnreal(Turn).IsNearlyZero(1.0e-6) ? FQuat::Identity
+		: FQuat::MakeFromRotationVector(PlanetSim::AngularVelocityToUnreal(Turn));
+}
+
+void AVessel::UpdateNozzles(double Dt)
+{
+	for (TPair<int32, FMovingPart>& Each : Moving)
+	{
+		const vessel::PartDefinition& Definition = Model->Definition(Each.Key);
+		if (Definition.engine)
+		{
+			// The actuators need a moment; the model's thrust turns at once.
+			const vessel::CraftPart& Part = Model->GetCraft().parts[Each.Key];
+			const astro::Vec3d Wanted = EngineTest ? EngineTest->Gimbal : Part.rotation.Conjugate().Rotate(Part.gimbal);
+			if ((Wanted - Each.Value.Turn).LengthSquared() < 1.0e-11)
+			{
+				continue;
+			}
+			Each.Value.Turn = Wanted + (Each.Value.Turn - Wanted) * FMath::Exp(-10.0 * Dt);
+			PlanetSim::TurnNozzles(Each.Value.Pieces, *Definition.engine, GetNozzleTurn(Each.Key));
 		}
 	}
 }
@@ -1115,7 +1212,7 @@ void AVessel::UpdateHeatGlow(float GameSeconds)
 		if (Definition.engine && Definition.engine->nozzleTemperature > 0.0)
 		{
 			float& Heat = NozzleHeat.FindOrAdd(Part.id);
-			const float Power = bBurning ? (Definition.engine->throttleable ? FMath::Lerp(static_cast<float>(Definition.engine->minThrottle), 1.0f, Throttle) : 1.0f) : 0.0f;
+			const float Power = bBurning ? (EngineTest ? Throttle : Definition.engine->throttleable ? FMath::Lerp(static_cast<float>(Definition.engine->minThrottle), 1.0f, Throttle) : 1.0f) : 0.0f;
 			const float Target = FMath::Pow(Power, 0.2f) * (Power > 0.0f ? 1.0f : 0.0f);  // T goes with the 4th root of the heat
 			Heat = FMath::Lerp(Heat, Target, 1.0f - FMath::Exp(-GameSeconds / (Target > Heat ? 5.0f : 20.0f)));
 			Nozzle = PlanetSimFx::HeatGlow(290.0 + Heat * (Definition.engine->nozzleTemperature - 290.0));
@@ -1206,6 +1303,39 @@ void AVessel::UpdateControl(double Dt, astro::Vec3d& OutGimbalCommand, FVector& 
 
 void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 {
+	auto Pressed = [PC](const FKey& Key) { return PC->WasInputKeyJustPressed(Key); };
+	// The test stand has its own controls; only the camera is the same.
+	if (!EngineTest)
+	{
+		HandleFlightKeys(PC, RealDeltaSeconds);
+		if (!IsValid(this) || PC->GetPawn() != this)
+		{
+			return;
+		}
+	}
+	// The map view has its own camera controls.
+	if (Director->IsMapActive())
+	{
+		return;
+	}
+	if (PC->IsInputKeyDown(EKeys::RightMouseButton))
+	{
+		float MouseX = 0.0f, MouseY = 0.0f;
+		PC->GetInputMouseDelta(MouseX, MouseY);
+		Camera->AddYawPitch(MouseX * 3.0f, -MouseY * 3.0f);
+	}
+	if (Pressed(EKeys::MouseScrollUp))
+	{
+		Camera->Zoom(0.85f);
+	}
+	if (Pressed(EKeys::MouseScrollDown))
+	{
+		Camera->Zoom(1.0f / 0.85f);
+	}
+}
+
+void AVessel::HandleFlightKeys(APlayerController* PC, float RealDeltaSeconds)
+{
 	using namespace VesselPrivate;
 	auto Down = [PC](const FKey& Key) { return PC->IsInputKeyDown(Key) ? 1.0f : 0.0f; };
 	auto Pressed = [PC](const FKey& Key) { return PC->WasInputKeyJustPressed(Key); };
@@ -1227,7 +1357,7 @@ void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 		StopAutopilot();
 	}
 
-	RotationInput = FVector(Down(EKeys::A) - Down(EKeys::D), Down(EKeys::W) - Down(EKeys::S), Down(EKeys::Q) - Down(EKeys::E));
+	RotationInput = HeldInput + FVector(Down(EKeys::A) - Down(EKeys::D), Down(EKeys::W) - Down(EKeys::S), Down(EKeys::Q) - Down(EKeys::E));
 	if (!RotationInput.IsNearlyZero())
 	{
 		StopAutopilot();
@@ -1313,26 +1443,6 @@ void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 		StopAutopilot();
 		Throttle = 0.0f;
 		Director->PlaceActiveVesselOnLunarTransfer();
-	}
-
-	// The map view has its own camera controls.
-	if (Director->IsMapActive())
-	{
-		return;
-	}
-	if (PC->IsInputKeyDown(EKeys::RightMouseButton))
-	{
-		float MouseX = 0.0f, MouseY = 0.0f;
-		PC->GetInputMouseDelta(MouseX, MouseY);
-		Camera->AddYawPitch(MouseX * 3.0f, -MouseY * 3.0f);
-	}
-	if (Pressed(EKeys::MouseScrollUp))
-	{
-		Camera->Zoom(0.85f);
-	}
-	if (Pressed(EKeys::MouseScrollDown))
-	{
-		Camera->Zoom(1.0f / 0.85f);
 	}
 }
 
@@ -1765,34 +1875,11 @@ void AVessel::PsEclipse(const FString& Kind, float HeightMeters, float MinutesLa
 
 void AVessel::PsPadTime(float SunElevationDeg, float Morning, float MaxCover)
 {
-	UUniverseSubsystem* Universe = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUniverseSubsystem>() : nullptr;
-	const ASiteActor* Site = Director ? Director->GetSite() : nullptr;
-	if (!Universe || !Site)
+	if (Director && Director->AdvanceToSun(SunElevationDeg, Morning > 0.0f, MaxCover))
 	{
-		return;
+		StopAutopilot();
+		Director->RelaunchCraft();
 	}
-	const double Now = Universe->GetUniversalTime();
-	const weather::WeatherModel* Weather = Director->GetWeather() ? Director->GetWeather()->GetModel() : nullptr;
-	const astro::LatLonAlt Place = astro::BodyFixedToLatLonAlt(Site->GetBodyFixedPosition(), 1.0);
-	double Last = Site->SunElevation(Now);
-	for (double Ahead = 120.0; Ahead < 60.0 * 86400.0; Ahead += 120.0)
-	{
-		const double Next = Site->SunElevation(Now + Ahead);
-		if ((Last - SunElevationDeg) * (Next - SunElevationDeg) <= 0.0 && (Next > Last) == (Morning > 0.0f) &&
-			(MaxCover <= 0.0f || !Weather || Weather->Sample(FMath::RadiansToDegrees(Place.latitude), FMath::RadiansToDegrees(Place.longitude), Now + Ahead).TotalCover() < MaxCover))
-		{
-			StopAutopilot();
-			Universe->AdvanceTime(Ahead);
-			if (Director->GetWeather())
-			{
-				Director->GetWeather()->Rebuild(Universe->GetUniversalTime());
-			}
-			Director->RelaunchCraft();
-			return;
-		}
-		Last = Next;
-	}
-	UE_LOG(LogPlanetSim, Warning, TEXT("PsPadTime: the Sun doesn't get to %.1f degrees there, or not on a clear enough day"), SunElevationDeg);
 }
 
 void AVessel::PsSite(float East, float North, float Up)
@@ -1829,6 +1916,12 @@ void AVessel::PsParking(const FString& BodyName)
 			return;
 		}
 	}
+}
+
+void AVessel::PsTurn(float Pitch, float Yaw, float Roll)
+{
+	StopAutopilot();
+	HeldInput = FVector(Yaw, Pitch, Roll).BoundToCube(1.0);
 }
 
 void AVessel::PsThrottle(float Value)

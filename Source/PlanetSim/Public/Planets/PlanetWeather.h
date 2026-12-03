@@ -39,6 +39,11 @@ public:
 	weather::WeatherSample Sample(double LatitudeDeg, double LongitudeDeg) const;
 	// The current maps' texels (RGBA8), for tests.
 	const TArray<uint8>& GetPixelsA() const { return PixelsA; }
+	// The organised tropical cyclone nearest to a place (a body-fixed direction): the maps are too
+	// coarse for its eye, so the clouds draw it themselves. The direction to its centre, as long as
+	// its overcast shield reaches (km), and in W its eye's radius (km); zero: there is none. Id is the
+	// one shown so far, which stays until another is clearly nearer, and becomes the one returned.
+	FVector4 NearestCyclone(const FVector& Here, uint64& Id) const;
 	// The Sun and the storms at the time of the current maps.
 	const weather::WeatherContext& GetContext() const { return Context; }
 	// A sunlit place with the asked-for weather ("cumulus", "storm", "deck", "hurricane",

@@ -133,6 +133,8 @@ public:
 	AVessel* SpawnVesselOnPad(const FString& CraftName);
 	// Spawns a loaded vessel from a craft with the given actor transform (used for staging).
 	AVessel* SpawnVesselFromCraft(const vessel::PartCatalog& Catalog, vessel::Craft Craft, const FTransform& Transform);
+	// The vessel flown and looked at.
+	void SetActive(AVessel* Vessel);
 	void DestroyVessel(AVessel* Vessel);
 	void SwitchToVessel(AVessel* Vessel);
 	void SwitchToAdjacentVessel(int32 Direction);
@@ -261,6 +263,9 @@ public:
 	ASiteActor* GetSite() const { return Site; }
 	// How far a vessel's lowest point is above the pad (m), and how far it is from the pad's middle.
 	bool GetPadClearance(const AVessel& Vessel, double& OutAbove, double& OutAside) const;
+	// The launch table's hold-down arms are on it; they stay there until told to let go.
+	bool IsHeldByPad(const AVessel& Vessel) const;
+	void ReleaseFromPad();
 	AFxManager* GetFx() const { return Fx; }
 
 	// --- Saves: Saved/Saves/<Name>.json
@@ -274,6 +279,9 @@ public:
 	// Reentry: altitude (m) above the surface, inertial speed (m/s) and flight-path
 	// angle (degrees, negative descending), eastwards, heat shield first, SAS retrograde.
 	void PlaceActiveVesselOnReentry(double Speed, double FlightPathDeg, double Altitude);
+	// Moves the clock on to when the Sun stands that high over the pad (rising or setting), on a day with
+	// less cloud than that (0: any). Whoever is there has to be put in place again.
+	bool AdvanceToSun(double ElevationDeg, bool bMorning, double MaxCover);
 	// Hovers the active vessel at rest above a body's surface (latitude and longitude in
 	// degrees, height above the ground in m), upright, in the body's rotating frame.
 	void PlaceActiveVesselAboveSurface(astro::BodyId Body, double LatitudeDeg, double LongitudeDeg, double HeightAboveGround);
@@ -302,7 +310,6 @@ protected:
 
 private:
 	UUniverseSubsystem* GetUniverse() const;
-	void SetActive(AVessel* Vessel);
 	void RegisterPhysicsBody(UPrimitiveComponent* Body);
 	void UnregisterPhysicsBody(UPrimitiveComponent* Body);
 	void ManageFrame();
@@ -371,6 +378,9 @@ private:
 	// The clouds' drift (body-fixed km, wrapped) and the UT it was last advanced to.
 	FVector CloudDriftKm = FVector::ZeroVector;
 	FVector CloudWindDirection = FVector(1.0, 0.0, 0.0);
+	// The tropical cyclone the clouds draw finer than the maps do (UPlanetWeather::NearestCyclone).
+	FVector4 CloudCyclone = FVector4(0.0, 0.0, 0.0, 0.0);
+	uint64 CloudCycloneId = 0;
 	FVector GroundWindWorld = FVector::ZeroVector;  // cm/s at the ground where the camera is: what smoke drifts with
 	double CloudDriftUt = -1.0;
 	bool bCityLightsSet = false;

@@ -67,7 +67,7 @@
 				"ispSeaLevel": 210,
 				"propellants": { "LOX": 0.7191, "RP1": 0.2809 },
 				"minThrottle": 0.39,
-				"gimbal": 5.0,
+				"gimbal": 5.0, "gimbalZ": 1.25,
 				"thrustPoint": [0, 0, -1.5]
 			}
 		},
@@ -90,7 +90,7 @@
 				"ispSeaLevel": 282,
 				"propellants": { "LOX": 0.7191, "RP1": 0.2809 },
 				"minThrottle": 0.4,
-				"gimbal": 5.0,
+				"gimbal": 5.0, "gimbalZ": 0.15,
 				"thrustPoint": [0, 0, -1.6]
 			}
 		},
@@ -167,7 +167,7 @@
 				"ispSeaLevel": 280,
 				"propellants": { "LOX": 0.8571, "LH2": 0.1429 },
 				"minThrottle": 0.5,
-				"gimbal": 4.0,
+				"gimbal": 4.0, "gimbalZ": 0.7,
 				"thrustPoint": [0, 0, -1.2]
 			}
 		},
@@ -335,7 +335,7 @@
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 2.4 },
 				{ "id": "bottom", "position": [0, 0, -0.9], "direction": [0, 0, -1], "size": 1.2 }
 			],
-			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 45000, "ispVacuum": 311, "ispSeaLevel": 220, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.1, "gimbal": 6.0, "thrustPoint": [0, 0, -0.9] }
+			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 45000, "ispVacuum": 311, "ispSeaLevel": 220, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.1, "gimbal": 6.0, "gimbalZ": 0.21, "thrustPoint": [0, 0, -0.9] }
 		},
 		{
 			"id": "tank_proc_hypergolic",
@@ -366,7 +366,7 @@
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
 				{ "id": "bottom", "position": [0, 0, -1.2], "direction": [0, 0, -1], "size": 1.8 }
 			],
-			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 120000, "ispVacuum": 318, "ispSeaLevel": 250, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.12, "gimbal": 6.0, "thrustPoint": [0, 0, -1.2] }
+			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 120000, "ispVacuum": 318, "ispSeaLevel": 250, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.12, "gimbal": 6.0, "gimbalZ": 0.2, "thrustPoint": [0, 0, -1.2] }
 		},
 		{
 			"id": "heatshield_h90",

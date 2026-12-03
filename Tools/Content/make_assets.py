@@ -37,7 +37,7 @@
 #   M_MilkyWay           the Milky Way on a sphere behind the stars
 #   M_Sky                additive star and planet points: vertex colour x UV1.x
 #                        (brightness) x Intensity, soft round falloff over UV0
-#   M_Plume              ray-marched engine plume inside a capped cone (local +X
+#   M_Plume              ray-marched engine plume (Shaders/Public/Plume.ush) inside a capped cone (local +X
 #                        downstream, cm): flame body, hot core, shock diamonds and
 #                        Mach disks, turbulence. Parameters set per engine by
 #                        UVesselFxComponent (names match the FPlumeShape fields)
@@ -1057,7 +1057,7 @@ float3 bf = float3(LocalPos.x, -LocalPos.y, LocalPos.z) * 1e-5;
 float3 sun = normalize(float3(LocalSun.x, -LocalSun.y, LocalSun.z));
 // What a pixel covers there (across the line of sight: the smaller of the two).
 float pixelKm = 1.3 * min(length(ddx(bf)), length(ddy(bf)));
-return PlanetSimCloudShell(bf, EarthRadiusKm, Time, Drift, sun, CameraTwilight, WeatherMap, WeatherMapSampler, ShapeNoise, ShapeNoiseSampler, pixelKm);
+return PlanetSimCloudShell(bf, EarthRadiusKm, Time, Drift, sun, CameraTwilight, Cyclone, WeatherMap, WeatherMapSampler, ShapeNoise, ShapeNoiseSampler, pixelKm);
 """
 
 
@@ -1077,6 +1077,7 @@ def make_clouds(collection, volumes):
               ('Time', collection_parameter(material, collection, 'CloudTime', -1350, 550), ''),
               ('Drift', collection_parameter(material, collection, 'CloudDrift', -1800, 650, rgb=True), ''),
               ('CameraTwilight', collection_parameter(material, collection, 'CameraTwilight', -1350, 750), ''),
+              ('Cyclone', collection_parameter(material, collection, 'CloudCyclone', -1350, 850), ''),
               ('WeatherMap', weather_texture_object(material, 'WeatherMap', -1350, 50), ''),
               ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -1350, 200), '')]
     cloud = custom_node(material, SHELL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -900, 0, 'Cloud shell')
@@ -1191,90 +1192,32 @@ struct FxLib
 FxLib F;
 """
 
-PLUME_HLSL = FX_HLSL + r"""
+# The flame itself is Shaders/Public/Plume.ush (Tools/CloudLab/plume.hlsl draws it outside Unreal).
+PLUME_HLSL = r"""
 float3 o = Cam * 0.01;
 float3 pp = Pos * 0.01;
 float3 d = pp - o;
 float tp = length(d);
 d /= max(tp, 1e-6);
 float tScene = SceneDepth * tp / max(PixelDepth, 1e-3);
-float B = (Rb1 - Rb0) / Len;
 float t0, t1;
-if (!F.Cone(o, d, Rb0, B, Len, t0, t1)) return float3(0, 0, 0);
-if (tp < 0.5 * (t0 + t1)) return float3(0, 0, 0);
+if (!PSPCone(o, d, Rb0, (Rb1 - Rb0) / Len, Len, t0, t1)) return float4(0, 0, 0, 0);
+if (tp < 0.5 * (t0 + t1)) return float4(0, 0, 0, 0);
 float ta = max(t0, 0.0);
 float tb = min(t1, tScene);
-if (tb <= ta) return float3(0, 0, 0);
-int n = max((int)Steps, 1);
-float dt = (tb - ta) / n;
-float jitter = F.Jitter(Parameters.SvPosition.xy);
-float time = fmod(Time, 600.0);
-float3 sum = float3(0, 0, 0);
-[loop] for (int i = 0; i < n; i++)
-{
-    float3 q = o + (ta + (i + jitter) * dt) * d;
-    float x = q.x;
-    float s = x / Len;
-    if (s <= 0.0 || s >= 1.0) continue;
-    float r = length(q.yz);
-    // R is the jet column; the glowing mixing layer around it reaches 1.6 R.
-    float R = min(R0 + (R1 - R0) * pow(s, Expo), (Rb0 + B * x) / 1.6);
-    float rn = r / R;
-    // A cluster: each jet on its own near the nozzles, then one. The ring is folded onto one jet.
-    float size = R0, rs = r, Rs = R;
-    if (RingCount > 0.5)
-    {
-        float sector = 6.2831853 / RingCount;
-        float a = atan2(q.z, q.y);
-        a -= sector * round(a / sector);
-        float nearest = min(length(r * float2(cos(a), sin(a)) - float2(RingRadius, 0.0)), r);
-        float join = smoothstep(0.0, 1.0, x / JoinLength);
-        float own = NozzleRadius * (1.0 + 0.35 * x / JoinLength);
-        rn = lerp(min(nearest / own, 2.0), rn, join);
-        size = lerp(NozzleRadius, R0, join);
-        rs = lerp(nearest, r, join);
-        Rs = lerp(own, R, join);
-    }
-    if (rn >= 1.6) continue;
-    // Turbulence flowing downstream, breaking up the edge more and more.
-    float noiseSize = RingCount > 0.5 ? 0.6 * R0 : R0;
-    float3 nq = float3(x / (1.7 * noiseSize) - time * FlowSpeed, q.y / (0.9 * noiseSize), q.z / (0.9 * noiseSize)) + Seed;
-    float turb = 0.65 * F.Noise(nq) + 0.35 * F.Noise(nq * 2.3 + 7.1);
-    float edge = saturate(1.0 - rn + Turb * (turb - 0.5) * (0.35 + 0.9 * s));
-    // With no air around there is no edge: the gas thins out sideways, and along as it spreads.
-    float body = lerp(edge * edge * (3.0 - 2.0 * edge), exp(-3.2 * rn * rn) * (0.8 + 0.4 * turb), Vacuum);
-    float thin = lerp(1.0, pow(saturate(R0 / R), 2.4), Vacuum);
-    // It leaves at the nozzle's lip, at most so far outwards.
-    thin *= smoothstep(-0.25, 0.1, (2.2 * x - (r - 1.02 * R0)) / R0);
-    float along = pow(1.0 - s, 1.4) * saturate(s * 30.0 + 0.2 + 0.8 * Vacuum);
-    float glow = 0.3 * exp(-rn * rn * 1.4) * (0.6 + 0.8 * turb) * (1.0 - 0.7 * Vacuum);
-    float flame = FlameK * (body + glow) * along * (0.55 + 0.9 * turb) * thin;
-    // The hot core right behind the nozzle.
-    float core = 1.3 * exp(-x / (3.5 * (RingCount > 0.5 ? 1.6 * NozzleRadius : R0))) * exp(-rn * rn * 3.0) * thin;
-    // Shock cells: a thin bright Mach disk, then a diamond of recompressed gas.
-    float shock = 0.0;
-    if (Cells > 0.5)
-    {
-        // A cluster's cells are as small as its nozzles.
-        float cell = RingCount > 0.5 ? Lambda * NozzleRadius / R0 : Lambda;
-        float jet = Rj * cell / Lambda;
-        float u = x / cell;
-        float k = floor(u);
-        if (k < Cells)
-        {
-            float f = u - k;
-            float fade = exp(-0.4 * k) * CellVis;
-            float w = jet * (1.0 - 0.1 * k);
-            float tri = saturate(1.0 - abs(f - 0.62) / 0.32);
-            float dia = saturate(1.0 - rs / max(0.8 * w * tri, 1e-3));
-            float md = exp(-pow((f - 0.42) * cell / (0.07 * cell + 0.05 * size), 2.0)) * saturate(1.5 - rs / max(0.6 * w, 1e-3));
-            shock = fade * (0.6 * dia * dia + 2.5 * MachDisk * md);
-        }
-    }
-    float3 flameColour = lerp(FlameColor, FlameColor * float3(1.0, 0.45, 0.25), Soot * saturate(s * 2.0) * saturate(rn * 1.4));
-    sum += (flameColour * flame + CoreColor * core + ShockColor * (shock * ShockK)) * (dt / R0);
-}
-return sum * Bright;
+if (tb <= ta) return float4(0, 0, 0, 0);
+float2 pixel = Parameters.SvPosition.xy + 5.588238 * float(View.StateFrameIndexMod8);
+float jitter = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+FPSPlume P;
+P.R0 = R0; P.R1 = R1; P.Len = Len; P.Expo = Expo; P.Rb0 = Rb0; P.Rb1 = Rb1;
+P.Lambda = Lambda; P.Cells = Cells; P.CellVis = CellVis; P.MachDisk = MachDisk; P.Rj = Rj;
+P.FlameK = FlameK; P.ShockK = ShockK; P.Turb = Turb; P.Soot = Soot; P.Opaque = Opaque;
+P.Seed = Seed; P.FlowSpeed = FlowSpeed; P.Time = fmod(Time, 600.0);
+P.RingCount = RingCount; P.RingRadius = RingRadius; P.NozzleRadius = NozzleRadius; P.JoinLength = JoinLength;
+P.Vacuum = Vacuum; P.Cut = Cut; P.Wall = Wall;
+P.FlameColor = FlameColor; P.CoreColor = CoreColor; P.ShockColor = ShockColor;
+float4 plume = PlanetSimPlume(P, o, d, ta, tb, (int)Steps, jitter);
+return float4(plume.rgb * Bright, plume.a);
 """
 
 PLASMA_HLSL = FX_HLSL + r"""
@@ -1566,14 +1509,21 @@ def new_volume_material(name):
 
 def make_plume():
     material, path = new_volume_material('M_Plume')
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ALPHA_COMPOSITE)  # sooty flames also hide what is behind
     scalars = [('R0', 1.0), ('R1', 1.15), ('Len', 24.0), ('Expo', 1.0), ('Rb0', 1.1), ('Rb1', 1.25), ('Lambda', 4.8), ('Cells', 0.0),
                ('CellVis', 0.0), ('MachDisk', 0.0), ('Rj', 0.8), ('Bright', 1.0), ('FlameK', 1.0), ('ShockK', 1.0), ('Turb', 0.5),
                ('Soot', 0.0), ('Steps', 8.0), ('Seed', 0.0), ('FlowSpeed', 6.0), ('RingCount', 0.0), ('RingRadius', 1.0), ('NozzleRadius', 1.0),
-               ('JoinLength', 10.0), ('Vacuum', 0.0)]
+               ('JoinLength', 10.0), ('Vacuum', 0.0), ('Cut', 1.0e6), ('Wall', 1.0e6), ('Opaque', 0.0)]
     vectors = [('FlameColor', (1.0, 0.5, 0.16)), ('CoreColor', (1.0, 0.82, 0.55)), ('ShockColor', (1.0, 0.78, 0.5))]
     inputs = ray_inputs(material, -1600, -400) + parameter_inputs(material, scalars, vectors, -900, -400)
-    plume = custom_node(material, PLUME_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Plume ray march')
-    to_property(plume, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plume = custom_node(material, PLUME_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs, -500, 0, 'Plume ray march')
+    plume.set_editor_property('include_file_paths', ['/PlanetSim/Public/Plume.ush'])
+    light = node(material, unreal.MaterialExpressionComponentMask, -250, 0, r=True, g=True, b=True, a=False)
+    link(plume, '', light, '')
+    hides = node(material, unreal.MaterialExpressionComponentMask, -250, 150, r=False, g=False, b=False, a=True)
+    link(plume, '', hides, '')
+    to_property(light, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_property(hides, '', unreal.MaterialProperty.MP_OPACITY)
     finish(material, path)
 
 
@@ -1867,6 +1817,13 @@ SITE_FINISHES = {
     'Gravel': (SITE_GRAVEL, 0.25, 0.8, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.215, 0.2, 0.172), 0.0, 0.5, 0.0),
     'BayFloor': ('Concrete034', 0.2, 0.25, 0.15, 0.28, 0.0, 0.0, 0.5, 0.0, (0.3, 0.315, 0.32), 0.0, 0.7, 0.0),
     'Beacon': ('Styrofoam004', 1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, (0.5, 0.02, 0.015), 0.0, 0.0, 0.0),
+    # The Engine Lab's.
+    'Epoxy': ('Concrete034', 0.2, 0.12, 0.1, 0.1, 0.0, 0.0, 0.06, 0.0, (0.36, 0.375, 0.385), 0.0, 0.25, 0.0),
+    'LabPanel': ('Styrofoam004', 0.6, 0.05, 0.25, 0.28, 0.0, 0.0, 0.15, 0.0, (0.68, 0.69, 0.69), 0.02, 0.12, 0.0),
+    'LabBlue': ('Styrofoam004', 1.0, 0.1, 0.3, 0.28, 0.0, 0.0, 0.2, 0.0, (0.035, 0.1, 0.19), 0.1, 0.2, 0.0),
+    'Copper': ('Metal009', 2.0, 0.4, 0.8, 0.05, 1.0, 0.0, 0.3, 0.0, (0.72, 0.36, 0.2), 0.0, 0.2, 0.0),
+    'Screen': ('Styrofoam004', 1.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.0, (0.02, 0.03, 0.035), 0.0, 0.0, 0.0),
+    'Daylight': ('Styrofoam004', 1.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.0, (0.5, 0.55, 0.6), 0.0, 0.0, 0.0),
 }
 
 
@@ -2084,11 +2041,12 @@ def volume_texture_object(material, volume, x, y):
     return expression
 
 
-def make_parameter_collection():
+def make_parameter_collection(keep=False):
+    """keep: only add what is missing, so that the materials made earlier still find theirs."""
     path = FOLDER + '/MPC_PlanetSim'
-    if assets.does_asset_exist(path):
+    if assets.does_asset_exist(path) and not keep:
         assets.delete_asset(path)
-    collection = tools.create_asset('MPC_PlanetSim', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    collection = assets.load_asset(path) if assets.does_asset_exist(path) else         tools.create_asset('MPC_PlanetSim', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     scalars = []
     for name, value in (('EarthRadiusKm', 6371.0), ('CloudTime', 0.0), ('CameraTwilight', 1.0), ('CloudShadowExtentKm', 40.0), ('CityLights', 1.0),
                         ('SunRadius', 0.00465), ('EclipseHere', 1.0)):
@@ -2098,7 +2056,7 @@ def make_parameter_collection():
         scalars.append(parameter)
     vectors = []
     for name, value in (('EarthCentre', (0.0, 0.0, -637100000.0)), ('EarthAxisX', (1.0, 0.0, 0.0)), ('EarthAxisY', (0.0, 1.0, 0.0)),
-                        ('EarthAxisZ', (0.0, 0.0, 1.0)), ('CloudDrift', (0.0, 0.0, 0.0)), ('CloudWindDir', (1.0, 0.0, 0.0)),
+                        ('EarthAxisZ', (0.0, 0.0, 1.0)), ('CloudDrift', (0.0, 0.0, 0.0)), ('CloudWindDir', (1.0, 0.0, 0.0)), ('CloudCyclone', (0.0, 0.0, 0.0)),
                         ('SunDirection', (0.0, 0.0, 1.0)), ('CloudShadowCentre', (0.0, 0.0, 0.0)),
                         # Planets and moons that take the Sun from some place in view, where the Earth is, and the light
                         # of the body in the sky at night (SunShadow.ush). Their fourth number is the default 0: none.
@@ -2108,8 +2066,13 @@ def make_parameter_collection():
         parameter.set_editor_property('parameter_name', name)
         parameter.set_editor_property('default_value', unreal.LinearColor(value[0], value[1], value[2], 0.0))
         vectors.append(parameter)
-    collection.set_editor_property('scalar_parameters', scalars)
-    collection.set_editor_property('vector_parameters', vectors)
+    for group, parameters in (('scalar_parameters', scalars), ('vector_parameters', vectors)):
+        old = list(collection.get_editor_property(group))
+        names = [str(p.get_editor_property('parameter_name')) for p in old]
+        new = [p for p in parameters if str(p.get_editor_property('parameter_name')) not in names]
+        if new:
+            collection.set_editor_property(group, old + new)
+            log('parameters added: %d' % len(new))
     assets.save_asset(path, only_if_is_dirty=False)
     log('saved ' + path)
     return collection
@@ -2124,9 +2087,9 @@ def collection_parameter(material, collection, name, x, y, rgb=False):
     return mask
 
 
-CLOUD_SHAPE_CALL = """return PlanetSimCloudShape(Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Drift, WindDir, WeatherA, WeatherASampler, WeatherB, WeatherBSampler,
+CLOUD_SHAPE_CALL = """return PlanetSimCloudShape(Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Drift, WindDir, Cyclone, WeatherA, WeatherASampler, WeatherB, WeatherBSampler,
     ShapeNoise, ShapeNoiseSampler, PixelKm);"""
-CLOUD_DETAIL_CALL = """return PlanetSimCloudDetail(Bounds, Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Time, Drift, SunDir, CameraTwilight, ShadowCentre, ShadowExtentKm,
+CLOUD_DETAIL_CALL = """return PlanetSimCloudDetail(Bounds, Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Time, Drift, SunDir, CameraTwilight, ShadowCentre, ShadowExtentKm, Cyclone,
     ShapeNoise, ShapeNoiseSampler, DetailNoise, DetailNoiseSampler, PixelKm, ShadowKm);"""
 
 
@@ -2155,6 +2118,7 @@ def make_volumetric_clouds(collection, volumes):
              ('AxisZ', collection_parameter(material, collection, 'EarthAxisZ', -1800, 50, rgb=True), ''),
              ('EarthRadiusKm', collection_parameter(material, collection, 'EarthRadiusKm', -1800, 150), ''),
              ('Drift', collection_parameter(material, collection, 'CloudDrift', -2100, 250, rgb=True), ''),
+             ('Cyclone', collection_parameter(material, collection, 'CloudCyclone', -2100, 150), ''),
              ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -1800, 590), ''),
              ('PixelKm', pixel_km, '')]
     # First whether there may be cloud here: the renderer evaluates this output by itself and
@@ -2480,7 +2444,7 @@ def make_aurora(volumes):
         finish(material, path)
 
 
-# PLANETSIM_ASSETS: only some of it, e.g. parts,fx (parts, site, fx, sky, terrain). Remaking M_VolumetricClouds means compiling its shaders
+# PLANETSIM_ASSETS: only some of it, e.g. parts,fx (parts, site, fx, sky, terrain, clouds). Remaking M_VolumetricClouds means compiling its shaders
 # again, about 25 minutes, so leave it alone when only something else changed.
 ONLY = [name for name in os.environ.get('PLANETSIM_ASSETS', '').split(',') if name]
 
@@ -2521,6 +2485,10 @@ try:
     if 'terrain' in ONLY:
         import_surface_textures()
         make_terrain(assets.load_asset(FOLDER + '/MPC_PlanetSim'), import_noise_volumes())
+    if 'clouds' in ONLY:
+        collection, volumes = make_parameter_collection(keep=True), import_noise_volumes()
+        make_clouds(collection, volumes)
+        make_volumetric_clouds(collection, volumes)
     if not ONLY:
         import_planet_textures()
         make_rings()

@@ -26,6 +26,9 @@ public class PlanetSim : ModuleRules
 			"VesselCore",
 			"TerrainCore",
 			"WeatherCore",
+			"EngineCore",
+			"MeshDescription",
+			"StaticMeshDescription",
 		});
 	}
 }

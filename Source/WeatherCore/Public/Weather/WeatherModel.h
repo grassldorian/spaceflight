@@ -57,6 +57,13 @@ struct Storm {
     double genesis = 0.0;    // UT, s
 };
 
+// The middle of a tropical cyclone, finer than the maps resolve: an overcast shield around an eye.
+struct CycloneCore {
+    double reach = 0.0;  // km from the centre to the shield's edge; 0: not organised enough for one
+    double eye = 0.0;    // km: its radius at the sea; 0: closed
+};
+WEATHERCORE_API CycloneCore CoreOf(const Storm& storm);
+
 struct WeatherSettings {
     uint64_t seed = 20261201;
     double noiseWindow = 8.0 * 3600.0;  // s: cloud patterns are re-seeded and cross-faded over this

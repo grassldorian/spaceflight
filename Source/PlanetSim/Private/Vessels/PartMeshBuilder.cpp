@@ -119,7 +119,9 @@ namespace PartMeshPrivate
 		}
 
 		// A bar lying on the surface from one (radius, z) to another: five sides, its outer edges cut.
-		void Bar(double Angle, double R0, double Z0, double R1, double Z1, double Width, double Height, uint8 Bare)
+		// Slope: how much narrower it is at the top, on each side. Steep ribs a few cm high cast
+		// shadows thinner than the shadow map's texels, which came out as broken lines.
+		void Bar(double Angle, double R0, double Z0, double R1, double Z1, double Width, double Height, uint8 Bare, double Slope = 0.0)
 		{
 			const double C = std::cos(Angle), S = std::sin(Angle);
 			const double Length = std::sqrt((R1 - R0) * (R1 - R0) + (Z1 - Z0) * (Z1 - Z0));
@@ -130,7 +132,8 @@ namespace PartMeshPrivate
 			const double OutR = (Z1 - Z0) / Length, OutZ = -(R1 - R0) / Length;
 			const double Cut = FMath::Min(0.3 * Height, 0.25 * Width);
 			// Across: the side's foot, the cut's two corners, and the same again on the other side.
-			const double Across[6] = {-0.5 * Width, -0.5 * Width, -0.5 * Width + Cut, 0.5 * Width - Cut, 0.5 * Width, 0.5 * Width};
+			const double Half = 0.5 * Width, Top = Half - Slope;
+			const double Across[6] = {-Half, -Top, -Top + Cut, Top - Cut, Top, Half};
 			const double Lift[6] = {-0.01, Height - Cut, Height, Height, Height - Cut, -0.01};
 			auto Corner = [&](int32 Index, bool bEnd) {
 				const double R = (bEnd ? R1 : R0) + OutR * Lift[Index], Z = (bEnd ? Z1 : Z0) + OutZ * Lift[Index];
@@ -271,7 +274,7 @@ namespace PartMeshPrivate
 			const double Width = 0.4 * 2.0 * UE_DOUBLE_PI * Radius / Stringers;
 			for (int32 Index = 0; Index < Stringers; ++Index)
 			{
-				Builder.Bar(2.0 * UE_DOUBLE_PI * (Index + 0.5) / Stringers, Radius, Middle - Half, Radius, Middle + Half, Width, 0.35 * Width, 0);
+				Builder.Bar(2.0 * UE_DOUBLE_PI * (Index + 0.5) / Stringers, Radius, Middle - Half, Radius, Middle + Half, Width, 0.25 * Width, 0, 0.22 * Width);
 			}
 			for (const double Z : {Middle - Half, Middle + Half})
 			{
@@ -332,7 +335,7 @@ namespace PartMeshPrivate
 		for (int32 Index = 0; Index < Stringers; ++Index)
 		{
 			Builder.Bar(2.0 * UE_DOUBLE_PI * (Index + 0.5) / Stringers, FMath::Lerp(R0, R1, T0), FMath::Lerp(Z0, Z1, T0), FMath::Lerp(R0, R1, T1), FMath::Lerp(Z0, Z1, T1), Width,
-				0.4 * Width, 0);
+				0.25 * Width, 0, 0.28 * Width);
 		}
 		// Seen from the ends: the inside of the skin, with frames.
 		const double Wall = 0.03;

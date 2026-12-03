@@ -2,7 +2,18 @@
 
 #include "Astro/Constants.h"
 
+#include <cmath>
+
 namespace vessel {
+
+std::vector<astro::Vec3d> EngineModule::NozzleAxes() const {
+    std::vector<astro::Vec3d> axes{astro::Vec3d()};
+    for (int i = 0; i < nozzleRing; ++i) {
+        const double angle = 2.0 * astro::kPi * i / nozzleRing;
+        axes.push_back({nozzleRingRadius * std::cos(angle), nozzleRingRadius * std::sin(angle), 0.0});
+    }
+    return axes;
+}
 
 double ProfileVolume(const std::vector<ProfilePoint>& profile) {
     double volume = 0.0;

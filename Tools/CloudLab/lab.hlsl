@@ -9,7 +9,7 @@ RWTexture2D<float4> Target : register(u0);
 
 cbuffer Constants : register(b0)
 {
-    float4 Camera, Forward, Right, Up, Sun, March, Light, Cloud, Noise, Wind, TargetSize, User;
+    float4 Camera, Forward, Right, Up, Sun, March, Light, Cloud, Noise, Wind, TargetSize, User, Cyclone;
 };
 
 #define PSC_USER User  // u0..u3: knobs for whatever is being tuned
@@ -35,13 +35,13 @@ float PixelKm(float3 p)
 float3 Bounds(float3 p)
 {
     return PlanetSimCloudShape(p * 1e5, float3(1, 0, 0), float3(0, -1, 0), float3(0, 0, 1), EarthKm, float3(0, 0, 0), Wind.xyz,
-        WeatherMapA, LatLon, WeatherMapB, LatLon, ShapeNoise, Wrap, PixelKm(p));
+        Cyclone, WeatherMapA, LatLon, WeatherMapB, LatLon, ShapeNoise, Wrap, PixelKm(p));
 }
 FMedium Medium(float3 p, float3 bounds, float shadowKm)
 {
     FMedium m;
     float4 v = PlanetSimCloudDetail(bounds, p * 1e5, float3(1, 0, 0), float3(0, -1, 0), float3(0, 0, 1), EarthKm, Noise.w, float3(0, 0, 0),
-        Sun.xyz * float3(1, -1, 1), 1.0, float3(0, 0, 0), 1e6, ShapeNoise, Wrap, DetailNoise, Wrap, PixelKm(p), shadowKm);
+        Sun.xyz * float3(1, -1, 1), 1.0, float3(0, 0, 0), 1e6, Cyclone, ShapeNoise, Wrap, DetailNoise, Wrap, PixelKm(p), shadowKm);
     m.density = v.x;
     m.ao = Light.w > 0 ? v.y : -1.0;
     m.twilight = v.w;
@@ -168,7 +168,7 @@ void Main(uint3 id : SV_DispatchThreadID)
         if (shell.x <= shell.y && shell.x > 0.0)
         {
             float3 p = o + d * shell.x;
-            float3 c = PlanetSimCloudShell(p, EarthKm, Noise.w, float3(0, 0, 0), Sun.xyz, 1.0, WeatherMapA, LatLon, ShapeNoise, Wrap, shell.x * Noise.x);
+            float3 c = PlanetSimCloudShell(p, EarthKm, Noise.w, float3(0, 0, 0), Sun.xyz, 1.0, Cyclone, WeatherMapA, LatLon, ShapeNoise, Wrap, shell.x * Noise.x);
             float3 n = normalize(p);
             color = 0.9 * c.x * c.y * (12.0 / 3.14159 * saturate(dot(n, Sun.xyz)) * SunThroughAir(p) + c.z * float3(0.28, 0.42, 0.68) * 0.75);
             through = 1.0 - c.x;

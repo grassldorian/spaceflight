@@ -42,6 +42,14 @@ namespace HangarDirectorPrivate
 		return Catalog;
 	}
 
+	// The craft left open while the player is in the Engine Lab.
+	bool bCraftWaits = false;
+
+	FString WaitingCraftPath()
+	{
+		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("EngineLab"), TEXT("hangar.craft.json"));
+	}
+
 	double EarthSurfaceGravity()
 	{
 		const astro::BodyInfo& Earth = astro::GetBody(astro::BodyId::Earth);
@@ -83,10 +91,16 @@ void AHangarDirector::InitializeHangar(const FString& CraftName)
 	Craft = vessel::Craft();
 	Craft.name = "Untitled";
 	FString Error;
-	if (!CraftName.IsEmpty() && !LoadCraft(CraftName, Error))
+	vessel::Craft Waiting;
+	if (HangarDirectorPrivate::bCraftWaits && PlanetSim::LoadCraftFile(HangarDirectorPrivate::WaitingCraftPath(), GetCatalog(), Waiting, Error))
+	{
+		Craft = MoveTemp(Waiting);
+	}
+	else if (!CraftName.IsEmpty() && !LoadCraft(CraftName, Error))
 	{
 		UE_LOG(LogPlanetSim, Warning, TEXT("Hangar: %s"), *Error);
 	}
+	ForgetWaitingCraft();
 	UndoStack.Reset();
 	OnCraftChanged();
 }
@@ -435,12 +449,9 @@ void AHangarDirector::RebuildPartMeshes()
 		Mesh->SetWorldLocationAndRotation(Location, Rotation);
 		if (PartModel)
 		{
-			if (Def.leg)
+			for (UStaticMeshComponent* Piece : PlanetSim::AddPartPieces(*this, *PartModel, Def, ModelMaterials).All())
 			{
-				if (UStaticMeshComponent* Foot = PlanetSim::AddPartModel(*this, *PartModel, Def, FVector::ZeroVector, FQuat::Identity, ModelMaterials, TEXT("_foot")))
-				{
-					Dressing.Add(Foot);
-				}
+				Dressing.Add(Piece);
 			}
 			Mesh->SetMeshSectionVisible(0, false);  // only there to be clicked on
 			PartModel->SetWorldLocationAndRotation(Location, Rotation);
@@ -684,17 +695,18 @@ void AHangarDirector::UpdateGhost()
 			TArray<UMaterialInstanceDynamic*> Unused;
 			if (UStaticMeshComponent* PartModel = PlanetSim::AddPartModel(*this, *Root, Part.Def, FVector::ZeroVector, FQuat::Identity, Unused))
 			{
-				UStaticMeshComponent* Foot = Part.Def.leg ? PlanetSim::AddPartModel(*this, *PartModel, Part.Def, FVector::ZeroVector, FQuat::Identity, Unused, TEXT("_foot")) : nullptr;
-				for (UStaticMeshComponent* Piece : {PartModel, Foot})
+				TArray<UStaticMeshComponent*> Pieces = PlanetSim::AddPartPieces(*this, *PartModel, Part.Def, Unused).All();
+				for (UStaticMeshComponent* Piece : Pieces)
 				{
-					for (int32 Slot = 0; Piece && Slot < Piece->GetNumMaterials(); ++Slot)
+					GhostPieces.Add(Piece);
+				}
+				Pieces.Add(PartModel);
+				for (UStaticMeshComponent* Piece : Pieces)
+				{
+					for (int32 Slot = 0; Slot < Piece->GetNumMaterials(); ++Slot)
 					{
 						Piece->SetMaterial(Slot, GhostMaterial);
 					}
-				}
-				if (Foot)
-				{
-					GhostPieces.Add(Foot);
 				}
 				GhostMeshes.Add(PartModel);
 				continue;
@@ -1009,6 +1021,19 @@ void AHangarDirector::Launch()
 		return;
 	}
 	APlanetSimGameMode::TravelToFlight(this, GetCraftFileName());
+}
+
+void AHangarDirector::VisitEngineLab()
+{
+	// The craft as it is, without touching the player's file.
+	FString Error;
+	HangarDirectorPrivate::bCraftWaits = !Craft.parts.empty() && PlanetSim::SaveCraftFile(HangarDirectorPrivate::WaitingCraftPath(), Craft, Error);
+	APlanetSimGameMode::TravelToEngineLab(this);
+}
+
+void AHangarDirector::ForgetWaitingCraft()
+{
+	HangarDirectorPrivate::bCraftWaits = false;
 }
 
 FString AHangarDirector::DescribeHover() const

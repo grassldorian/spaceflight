@@ -65,6 +65,36 @@ bool FWeatherMapsTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("six hours later the clouds have changed (%d texels)"), Changed), Changed > First.Num() / 50);
 		Weather->Rebuild(Ut);
 
+		// The clouds draw the cyclone nearest to the camera: it is one of the storms, and stays the
+		// one shown until another is clearly nearer.
+		Weather->DayOffset = 283.0;  // September: there are several
+		Weather->Rebuild(Ut);
+		TArray<FVector> Centres;
+		for (const weather::Storm& Storm : Weather->GetContext().storms)
+		{
+			if (weather::CoreOf(Storm).reach > 1.0)
+			{
+				uint64 Id = 0;
+				const double Lat = FMath::DegreesToRadians(Storm.latitude), Lon = FMath::DegreesToRadians(Storm.longitude);
+				const FVector Centre(FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), FMath::Sin(Lat));
+				const FVector4 Found = Weather->NearestCyclone(Centre, Id);
+				TestTrue(TEXT("the cyclone overhead is the one drawn"), Id == Storm.id && FVector::DotProduct(FVector(Found).GetSafeNormal(), Centre) > 0.999999);
+				TestEqual(TEXT("with the model's eye"), Found.W, weather::CoreOf(Storm).eye);
+				Centres.Add(Centre);
+			}
+		}
+		TestTrue(FString::Printf(TEXT("September has cyclones (%d)"), Centres.Num()), Centres.Num() > 0);
+		if (Centres.Num() > 1)
+		{
+			uint64 Id = 0;
+			Weather->NearestCyclone(Centres[0], Id);
+			const uint64 Shown = Id;
+			Weather->NearestCyclone((Centres[0] * 0.95 + Centres[1]).GetSafeNormal(), Id);
+			TestTrue(TEXT("no flickering between two cyclones"), Id == Shown || Centres.Num() > 2);
+		}
+		Weather->DayOffset = 0.0;
+		Weather->Rebuild(Ut);
+
 		// As game time passes, a rebuild starts on a worker and lands a few frames later.
 		*BuildsBefore = Weather->GetBuildCount();
 		Weather->Update(Ut + 2.0 * UPlanetWeather::UpdateInterval);

@@ -97,6 +97,8 @@ def gimbal(z0, z1, radius):
     out.append(cylinder((-0.78 * radius, 0, middle), (0.78 * radius, 0, middle), 0.13 * radius, 'Metal', 16, 0.004))
     out.append(cylinder((0, -0.78 * radius, middle), (0, 0.78 * radius, middle), 0.13 * radius, 'Metal', 16, 0.004))
     out.append(ellipsoid((0, 0, middle), (0.3 * radius,) * 3, 'Metal', 16, 8))
+    for p in out:
+        p.swings = p.v[:, 2].max() < z1 - 0.1 * h and p.v[:, 2].min() < middle
     return out
 
 
@@ -128,19 +130,21 @@ def valve(centre, axis, radius, actuator, slot='Metal'):
 
 
 def actuator(a, b, radius):
-    """A hydraulic or electric actuator between two points."""
+    """A hydraulic or electric actuator between two points; its rod and the fitting at b swing."""
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     d = (b - a) / np.linalg.norm(b - a)
     length = np.linalg.norm(b - a)
     out = [cylinder(a + d * 0.01 * length, a + d * 0.6 * length, radius, 'White', 24, 0.12 * radius),
            cylinder(a + d * 0.56 * length, a + d * 0.63 * length, 1.15 * radius, 'Metal', 24, 0.1 * radius),
-           cylinder(a + d * 0.6 * length, b - d * 0.05 * length, 0.45 * radius, 'Metal', 16)]
+           cylinder(a + d * 0.4 * length, b - d * 0.3 * radius, 0.45 * radius, 'Metal', 16)]
+    out[2].swings = True
     side = np.cross(d, (0, 0, 1.0))
     side /= np.linalg.norm(side)
     out.append(cylinder(a + d * 0.2 * length + side * radius, a + d * 0.5 * length + side * radius, 0.42 * radius, 'Dark', 14, 0.05 * radius))
     for p in (a, b):
         out.append(cylinder(p - side * 0.9 * radius, p + side * 0.9 * radius, 0.35 * radius, 'Metal', 14, 0.05 * radius))
         out.append(ellipsoid(p, (0.62 * radius,) * 3, 'Metal', 16, 8))
+    out[-1].swings = out[-2].swings = True
     return out
 
 
@@ -168,11 +172,11 @@ def kv980():
     throat_z, rt = 0.68, 0.13
     contour = rao_bell(rt, 1.46, throat_z + 1.5, 42.0, 13.0, 36)
     joint = 0.62
-    m.add(bell(contour, throat_z, 0.022, joint, [0.2, 0.34, 0.48, 0.95, 1.28, 1.62, 1.92, 2.14], 112, band_size=0.02, tubes=110))
+    m.swing(bell(contour, throat_z, 0.022, joint, [0.2, 0.34, 0.48, 0.95, 1.28, 1.62, 1.92, 2.14], 112, band_size=0.02, tubes=110))
     pieces, top = chamber(rt, throat_z, 0.215, 0.17, 0.2, 0.02)
-    m.add(pieces)
+    m.swing(pieces)
     pieces, dome = injector(0.215, top + 0.02, 0.09)
-    m.add(pieces)
+    m.swing(pieces)
     m.add(gimbal(dome - 0.005, 1.36, 0.12))
     # Thrust frame: a cone up to the tank, with lightening holes' rims and a ring.
     m.add(lathe(chamfered([(0.0, 1.36), (0.17, 1.36), (0.3, 1.4), (1.02, 1.47), (1.02, 1.5), (0.0, 1.5)], 0.008), 'Metal', 64))
@@ -184,59 +188,59 @@ def kv980():
     # Cooled bell: the manifold its fuel comes in through, at the joint.
     joint_r = at_distance(contour, joint) + 0.022
     joint_z = throat_z - joint
-    m.add(ring(joint_r + 0.05, 0.05, joint_z + 0.07, 'Nozzle', 96, 14))
+    m.swing(ring(joint_r + 0.05, 0.05, joint_z + 0.07, 'Nozzle', 96, 14))
     # Turbine exhaust goes into the extension through a tapering torus below.
-    m.add(ring(joint_r + 0.12, 0.05, joint_z - 0.085, 'Nozzle', 96, 16, 0.3, 0.97 * TAU, 0.11))
+    m.swing(ring(joint_r + 0.12, 0.05, joint_z - 0.085, 'Nozzle', 96, 16, 0.3, 0.97 * TAU, 0.11))
     for i in range(24):
         a = TAU * i / 24
-        m.add(box(polar(joint_r + 0.03, a, joint_z - 0.005), (0.1, 0.008, 0.13), 'Metal', 0.002, rot_z(a)))
+        m.swing(box(polar(joint_r + 0.03, a, joint_z - 0.005), (0.1, 0.008, 0.13), 'Metal', 0.002, rot_z(a)))
 
     # Turbopump beside the chamber: oxidiser pump, fuel pump, turbine on one shaft.
     tp = np.array([0.52, 0.0, 0.0])
     up = (0, 0, 1)
-    m.add(turned(chamfered([(0.0, 0.66), (0.1, 0.66), (0.135, 0.7), (0.135, 0.78), (0.1, 0.8), (0.1, 0.86), (0.085, 0.88), (0.085, 0.95), (0.1, 0.97), (0.1, 1.02), (0.075, 1.05), (0.075, 1.12),
+    m.swing(turned(chamfered([(0.0, 0.66), (0.1, 0.66), (0.135, 0.7), (0.135, 0.78), (0.1, 0.8), (0.1, 0.86), (0.085, 0.88), (0.085, 0.95), (0.1, 0.97), (0.1, 1.02), (0.075, 1.05), (0.075, 1.12),
                             (0.1, 1.14), (0.1, 1.17), (0.0, 1.17)], 0.004), tp, up, 'Metal', 40))
-    m.add(volute(tp + (0, 0, 0.92), up, 0.115, 0.042, [(0.42, 0.42, 0.86), (0.28, 0.6, 0.45), (joint_r * math.cos(1.2) + 0.02, joint_r * math.sin(1.2) + 0.05, joint_z + 0.07)], start=1.2))
-    m.add(volute(tp + (0, 0, 1.04), up, 0.12, 0.05, [(0.36, -0.36, 1.06), (0.12, -0.3, 1.15), (0.06, -0.12, dome - 0.06)], start=3.6))
-    m.add(bolt_ring(tp + (0, 0, 0.80), (0, 0, 1), 0.122, 20, 0.008))
+    m.swing(volute(tp + (0, 0, 0.92), up, 0.115, 0.042, [(0.42, 0.42, 0.86), (0.28, 0.6, 0.45), (joint_r * math.cos(1.2) + 0.02, joint_r * math.sin(1.2) + 0.05, joint_z + 0.07)], start=1.2))
+    m.swing(volute(tp + (0, 0, 1.04), up, 0.12, 0.05, [(0.36, -0.36, 1.06), (0.12, -0.3, 1.15), (0.06, -0.12, dome - 0.06)], start=3.6))
+    m.swing(bolt_ring(tp + (0, 0, 0.80), (0, 0, 1), 0.122, 20, 0.008))
     # Feed lines from the tank, with bellows.
     for path, r in (([(0.52, 0.0, 1.16), (0.52, 0.0, 1.5)], 0.075), ([(0.72, 0.38, 1.5), (0.72, 0.38, 1.12), (0.62, 0.14, 0.98), (0.56, 0.05, 0.955)], 0.055)):
-        m.add(pipe(path, r, 'Metal', 0.1, 20))
+        m.swing(pipe(path, r, 'Metal', 0.1, 20))
         x, y, _ = path[0] if path[0][2] < 1.4 else path[0]
         for k in range(6):
-            m.add(ring(r + 0.006, 0.011, 1.3 + 0.022 * k, 'Metal', 28, 8).moved(None, (x, y, 0.0)))
-        m.add(flange((x, y, 1.45), up, 1.45 * r, 0.03, 'Metal', 12))
+            m.swing(ring(r + 0.006, 0.011, 1.3 + 0.022 * k, 'Metal', 28, 8).moved(None, (x, y, 0.0)))
+        m.swing(flange((x, y, 1.45), up, 1.45 * r, 0.03, 'Metal', 12))
     # Gas generator over the turbine inlet, and its exhaust down to the torus.
     gg = np.array([0.7, -0.2, 0.0])
-    m.add(turned(chamfered([(0.0, 0.8), (0.055, 0.8), (0.07, 0.83), (0.07, 1.0), (0.085, 1.0), (0.085, 1.03), (0.06, 1.03), (0.05, 1.07), (0.0, 1.07)], 0.004), gg, up, 'Nozzle', 28))
-    m.add(pipe([gg + (0, 0, 0.82), gg + (0, 0, 0.73), (0.6, -0.08, 0.73)], 0.05, 'Nozzle', 0.08, 16))
+    m.swing(turned(chamfered([(0.0, 0.8), (0.055, 0.8), (0.07, 0.83), (0.07, 1.0), (0.085, 1.0), (0.085, 1.03), (0.06, 1.03), (0.05, 1.07), (0.0, 1.07)], 0.004), gg, up, 'Nozzle', 28))
+    m.swing(pipe([gg + (0, 0, 0.82), gg + (0, 0, 0.73), (0.6, -0.08, 0.73)], 0.05, 'Nozzle', 0.08, 16))
     end = 0.3 + 0.97 * TAU
     mouth = polar(joint_r + 0.12, end, joint_z - 0.085)
     ahead = np.array([-math.sin(end), math.cos(end), 0.0])
-    m.add(pipe([(0.52, 0.0, 0.68), (0.52, 0.0, 0.5), (0.8, 0.16, 0.36), mouth + ahead * 0.2 + (0, 0, 0.06), mouth], 0.1, 'Nozzle', 0.16, 20))
-    m.add(flange((0.52, 0.0, 0.6), up, 0.135, 0.03, 'Metal', 14))
+    m.swing(pipe([(0.52, 0.0, 0.68), (0.52, 0.0, 0.5), (0.8, 0.16, 0.36), mouth + ahead * 0.2 + (0, 0, 0.06), mouth], 0.1, 'Nozzle', 0.16, 20))
+    m.swing(flange((0.52, 0.0, 0.6), up, 0.135, 0.03, 'Metal', 14))
 
     # Main valves, small lines.
-    m.add(valve((0.2, -0.335, 1.11), (0.95, 0.2, -0.2), 0.052, (0.1, -1.0, 0.35)))
-    m.add(valve((0.36, 0.5, 0.68), (0.3, -0.3, 0.9), 0.045, (0.3, 1.0, 0.0)))
-    m.add(pipe([(0.62, 0.04, 0.9), (0.74, 0.05, 0.94), (0.78, -0.1, 1.02), (0.72, -0.2, 1.05)], 0.016, 'Metal', 0.05, 10))
-    m.add(pipe([(0.6, -0.1, 1.06), (0.66, -0.3, 1.1), (0.72, -0.24, 1.06)], 0.014, 'Metal', 0.04, 10))
+    m.swing(valve((0.2, -0.335, 1.11), (0.95, 0.2, -0.2), 0.052, (0.1, -1.0, 0.35)))
+    m.swing(valve((0.36, 0.5, 0.68), (0.3, -0.3, 0.9), 0.045, (0.3, 1.0, 0.0)))
+    m.swing(pipe([(0.62, 0.04, 0.9), (0.74, 0.05, 0.94), (0.78, -0.1, 1.02), (0.72, -0.2, 1.05)], 0.016, 'Metal', 0.05, 10))
+    m.swing(pipe([(0.6, -0.1, 1.06), (0.66, -0.3, 1.1), (0.72, -0.24, 1.06)], 0.014, 'Metal', 0.04, 10))
     for k, a in enumerate((2.2, 2.45, 2.7)):
-        m.add(pipe([polar(0.235, a, 0.98), polar(0.36, a, 1.0), polar(0.36, a + 0.5, 0.72), polar(0.3, a + 0.7, 0.45), polar(joint_r + 0.06, a + 0.75, joint_z + 0.1)], 0.009, 'Copper' if k == 1 else 'Metal', 0.05, 8))
+        m.swing(pipe([polar(0.235, a, 0.98), polar(0.36, a, 1.0), polar(0.36, a + 0.5, 0.72), polar(0.3, a + 0.7, 0.45), polar(joint_r + 0.06, a + 0.75, joint_z + 0.1)], 0.009, 'Copper' if k == 1 else 'Metal', 0.05, 8))
 
     # Two actuators at right angles, to brackets on the bell.
     for a in (math.pi * 0.75, math.pi * 1.25):
         low = polar(at_distance(contour, 0.42) + 0.1, a, throat_z - 0.36)
         m.add(actuator(polar(0.86, a, 1.38), low, 0.045))
-        m.add(box(polar(at_distance(contour, 0.42) + 0.05, a, throat_z - 0.37), (0.12, 0.07, 0.05), 'Metal', 0.006, rot_z(a)))
+        m.swing(box(polar(at_distance(contour, 0.42) + 0.05, a, throat_z - 0.37), (0.12, 0.07, 0.05), 'Metal', 0.006, rot_z(a)))
         m.add(box(polar(0.86, a, 1.42), (0.09, 0.07, 0.07), 'Metal', 0.006, rot_z(a)))
     # Helium bottles, the engine's computer, cables.
     m.add(sphere_bottle(polar(0.62, 2.75, 1.2), 0.12, 'Dark'))
     m.add(sphere_bottle(polar(0.62, 3.35, 1.2), 0.12, 'Dark'))
     m.add(box(polar(0.52, 1.75, 1.22), (0.16, 0.24, 0.16), 'White', 0.012, rot_z(1.75)))
     m.add(box(polar(0.61, 1.75, 1.22), (0.02, 0.18, 0.1), 'Dark', 0.004, rot_z(1.75)))
-    m.add(harness([polar(0.5, 1.75, 1.15), polar(0.42, 1.8, 1.05), polar(0.3, 2.0, 1.0), polar(0.3, 2.3, 0.86), polar(0.28, 2.6, 0.7)], 0.011))
-    m.add(harness([polar(0.5, 1.65, 1.15), polar(0.5, 1.3, 1.0), polar(0.52, 0.9, 0.95), (0.6, 0.2, 0.86)], 0.009))
+    m.swing(harness([polar(0.5, 1.75, 1.15), polar(0.42, 1.8, 1.05), polar(0.3, 2.0, 1.0), polar(0.3, 2.3, 0.86), polar(0.28, 2.6, 0.7)], 0.011))
+    m.swing(harness([polar(0.5, 1.65, 1.15), polar(0.5, 1.3, 1.0), polar(0.52, 0.9, 0.95), (0.6, 0.2, 0.86)], 0.009))
     m.add(harness([polar(0.5, 1.9, 1.3), polar(0.6, 2.2, 1.36), polar(0.75, 2.35, 1.4), polar(0.9, 2.3, 1.45)], 0.013))
     return m
 
@@ -274,10 +278,12 @@ def kl9():
     e.add(bell(contour, -0.28, 0.013, None, [0.5, 0.72, 0.94, 1.14], 56, band_size=0.011))
     e.add(ring(at_distance(contour, 0.32) + 0.035, 0.028, -0.6, 'Nozzle', 48, 10))
     # The blanket boot that closes the base round it.
-    e.add(lathe([(0.43, base - 0.004), (0.42, base - 0.035), (0.385, base - 0.055), (0.375, base - 0.075), (0.35, base - 0.095), (0.335, base - 0.12), (0.31, base - 0.14),
+    e.add(lathe([(0.43, base + 0.05), (0.43, base - 0.004), (0.42, base - 0.035), (0.385, base - 0.055), (0.375, base - 0.075), (0.35, base - 0.095), (0.335, base - 0.12), (0.31, base - 0.14),
                  (0.295, base - 0.165), (0.26, base - 0.185)], 'Blanket', 48))
-    e.add(lathe(chamfered([(0.4, base), (0.4, base - 0.02), (0.46, base - 0.02), (0.46, base)], 0.004), 'Metal', 48))
-    e.add(bolt_ring((0, 0, base - 0.02), (0, 0, -1), 0.43, 24, 0.009))
+    # Its frame stays with the base.
+    frame = Model()
+    frame.add(lathe(chamfered([(0.4, base), (0.4, base - 0.02), (0.46, base - 0.02), (0.46, base)], 0.004), 'Metal', 48))
+    frame.add(bolt_ring((0, 0, base - 0.02), (0, 0, -1), 0.43, 24, 0.009))
     for k, a in enumerate((2.3, 4.0)):
         # Gimbal actuators reach out of the base to the bell.
         low = polar(at_distance(contour, 0.52) + 0.035, a, -0.8)
@@ -286,14 +292,16 @@ def kl9():
         e.add(box(low, (0.06, 0.05, 0.05), 'Metal', 0.005, rot_z(a)))
     engine = e
     exhaust = Model()
-    exhaust.add(open_pipe([(0.40, 0.0, base + 0.05), (0.40, 0.0, base - 0.2), (0.485, 0.0, base - 0.62)], 0.06, 'Nozzle', 0.2))
-    exhaust.add(flange((0.40, 0.0, base - 0.07), (0, 0, 1), 0.088, 0.026, 'Metal', 10))
-    exhaust.add(box((0.40, 0.0, base - 0.24), (0.03, 0.15, 0.02), 'Metal', 0.004))
-    m.add(engine.moved(rot_z(0.4)))
+    exhaust.add(open_pipe([(0.41, 0.0, base + 0.05), (0.41, 0.0, base - 0.18), (0.5, 0.0, base - 0.52)], 0.056, 'Nozzle', 0.2))
+    exhaust.add(flange((0.41, 0.0, base - 0.07), (0, 0, 1), 0.088, 0.026, 'Metal', 10))
+    exhaust.add(box((0.41, 0.0, base - 0.22), (0.03, 0.15, 0.02), 'Metal', 0.004))
+    m.swing(engine)
+    m.add(frame)
     m.add(exhaust.moved(rot_z(0.5 * math.pi + TAU / 16)))
     for i in range(8):
         a = TAU * i / 8
-        m.add(engine.moved(rot_z(a + 0.5 * math.pi), polar(1.22, a, 0.0)))
+        m.swing(engine.moved(None, polar(1.22, a, 0.0)), how=None)
+        m.add(frame.moved(None, polar(1.22, a, 0.0)))
         m.add(exhaust.moved(rot_z(a + (0.42 if i % 2 else -0.42)), polar(1.22, a, 0.0)))
 
     # The skirt: panels over a frame.
@@ -358,19 +366,19 @@ def hv110():
     throat_z, rt = 0.2, 0.055
     contour = rao_bell(rt, 0.775, 1.39, 40.0, 10.0, 34)
     joint = 0.56
-    m.add(bell(contour, throat_z, 0.012, joint, [0.14, 0.26, 0.4], 96, 'Metal', 'Dark', 0.011, tubes=120))
+    m.swing(bell(contour, throat_z, 0.012, joint, [0.14, 0.26, 0.4], 96, 'Metal', 'Dark', 0.011, tubes=120))
     r = at_distance(contour, joint) + 0.012
     z = throat_z - joint
-    m.add(ring(r + 0.026, 0.026, z + 0.05, 'Metal', 80, 12))
-    m.add(bolt_ring((0, 0, z + 0.012), (0, 0, 1), r + 0.02, 60, 0.006))
-    m.add(lathe(chamfered([(r - 0.01, z - 0.014), (r + 0.034, z - 0.014), (r + 0.034, z + 0.012), (r - 0.01, z + 0.012)], 0.003), 'Metal', 80))
+    m.swing(ring(r + 0.026, 0.026, z + 0.05, 'Metal', 80, 12))
+    m.swing(bolt_ring((0, 0, z + 0.012), (0, 0, 1), r + 0.02, 60, 0.006))
+    m.swing(lathe(chamfered([(r - 0.01, z - 0.014), (r + 0.034, z - 0.014), (r + 0.034, z + 0.012), (r - 0.01, z + 0.012)], 0.003), 'Metal', 80))
     for x in (0.82, 1.1, 1.34):
         q = at_distance(contour, x) + 0.01
-        m.add(lathe(chamfered([(q - 0.01, throat_z - x - 0.012), (q + 0.01, throat_z - x - 0.012), (q + 0.008, throat_z - x + 0.012), (q - 0.012, throat_z - x + 0.012)], 0.003), 'Dark', 80))
+        m.swing(lathe(chamfered([(q - 0.01, throat_z - x - 0.012), (q + 0.01, throat_z - x - 0.012), (q + 0.008, throat_z - x + 0.012), (q - 0.012, throat_z - x + 0.012)], 0.003), 'Dark', 80))
     pieces, top = chamber(rt, throat_z, 0.1, 0.1, 0.12, 0.012, 'Metal', 40, 3)
-    m.add(pieces)
+    m.swing(pieces)
     pieces, dome = injector(0.1, top + 0.012, 0.045, bolts=24)
-    m.add(pieces)
+    m.swing(pieces)
     m.add(gimbal(dome - 0.004, 0.75, 0.07))
     m.add(lathe(chamfered([(0.0, 0.75), (0.14, 0.75), (0.2, 0.765), (0.46, 0.775), (0.46, 0.8), (0.0, 0.8)], 0.004), 'Metal', 56))
     m.add(bolt_ring((0, 0, 0.775), (0, 0, -1), 0.42, 32, 0.008))
@@ -379,34 +387,34 @@ def hv110():
 
     # Turbopumps: the hydrogen pump and turbine on one shaft, the oxygen pump geared to it.
     a, along = np.array([0.22, -0.05, 0.36]), np.array([0.0, 1.0, 0.0])
-    m.add(turned(chamfered([(0.0, -0.22), (0.045, -0.22), (0.06, -0.2), (0.06, -0.13), (0.045, -0.12), (0.045, -0.06), (0.075, -0.05), (0.075, 0.02), (0.05, 0.03), (0.05, 0.1), (0.07, 0.12),
+    m.swing(turned(chamfered([(0.0, -0.22), (0.045, -0.22), (0.06, -0.2), (0.06, -0.13), (0.045, -0.12), (0.045, -0.06), (0.075, -0.05), (0.075, 0.02), (0.05, 0.03), (0.05, 0.1), (0.07, 0.12),
                             (0.07, 0.2), (0.04, 0.23), (0.0, 0.23)], 0.003), a, along, 'Metal', 32))
-    m.add(volute(a + along * -0.16, -along, 0.06, 0.022, [(0.2, -0.3, 0.2), (0.16, -0.26, -0.1), polar(r + 0.02, -1.1, z + 0.05)], start=2.0))
-    m.add(box(a + (0.0, 0.0, 0.075), (0.15, 0.09, 0.2), 'Metal', 0.018))
-    m.add([hex_bolt(a + np.array([0.075, y, h]), (1, 0, 0), 0.007, 0.005) for y in (-0.035, 0.035) for h in (0.0, 0.05, 0.1, 0.15)])
+    m.swing(volute(a + along * -0.16, -along, 0.06, 0.022, [(0.2, -0.3, 0.2), (0.16, -0.26, -0.1), polar(r + 0.02, -1.1, z + 0.05)], start=2.0))
+    m.swing(box(a + (0.0, 0.0, 0.075), (0.15, 0.09, 0.2), 'Metal', 0.018))
+    m.swing([hex_bolt(a + np.array([0.075, y, h]), (1, 0, 0), 0.007, 0.005) for y in (-0.035, 0.035) for h in (0.0, 0.05, 0.1, 0.15)])
     o = a + np.array([0.0, 0.14, 0.14])
-    m.add(turned(chamfered([(0.0, -0.1), (0.04, -0.1), (0.06, -0.08), (0.06, 0.02), (0.045, 0.04), (0.045, 0.08), (0.0, 0.08)], 0.003), o, along, 'Metal', 28))
-    m.add(volute(o + along * -0.02, along, 0.055, 0.02, [(0.1, 0.24, 0.5), (0.04, 0.16, dome - 0.03), (0.02, 0.06, dome - 0.03)], start=0.5))
-    m.add(pipe([a + along * -0.22, a + along * -0.28, (0.3, -0.3, 0.45), (0.3, -0.3, 0.8)], 0.042, 'Foam', 0.08, 18))
-    m.add(pipe([o + along * 0.06, o + along * 0.13, (0.24, 0.24, 0.62), (0.24, 0.24, 0.8)], 0.034, 'Metal', 0.07, 18))
+    m.swing(turned(chamfered([(0.0, -0.1), (0.04, -0.1), (0.06, -0.08), (0.06, 0.02), (0.045, 0.04), (0.045, 0.08), (0.0, 0.08)], 0.003), o, along, 'Metal', 28))
+    m.swing(volute(o + along * -0.02, along, 0.055, 0.02, [(0.1, 0.24, 0.5), (0.04, 0.16, dome - 0.03), (0.02, 0.06, dome - 0.03)], start=0.5))
+    m.swing(pipe([a + along * -0.22, a + along * -0.28, (0.3, -0.3, 0.45), (0.3, -0.3, 0.8)], 0.042, 'Foam', 0.08, 18))
+    m.swing(pipe([o + along * 0.06, o + along * 0.13, (0.24, 0.24, 0.62), (0.24, 0.24, 0.8)], 0.034, 'Metal', 0.07, 18))
     for x, y, q in ((0.3, -0.3, 0.052), (0.24, 0.24, 0.042)):
-        m.add(flange((x, y, 0.735), (0, 0, 1), 1.35 * q, 0.02, 'Metal', 10))
-        m.add([ring(q - 0.004, 0.007, 0.64 + 0.014 * k, 'Metal', 24, 8).moved(None, (x, y, 0.0)) for k in range(5)])
+        m.swing(flange((x, y, 0.735), (0, 0, 1), 1.35 * q, 0.02, 'Metal', 10))
+        m.swing([ring(q - 0.004, 0.007, 0.64 + 0.014 * k, 'Metal', 24, 8).moved(None, (x, y, 0.0)) for k in range(5)])
     # Hot hydrogen back up from the nozzle through the turbine, then into the injector.
-    m.add(pipe([polar(r + 0.02, 0.9, z + 0.05), (0.36, 0.3, 0.0), (0.33, 0.22, 0.32), a + along * 0.17 + (0.04, 0, 0)], 0.024, 'Metal', 0.09, 14))
-    m.add(pipe([a + along * 0.08 + (0, 0, -0.02), (0.14, 0.06, 0.24), (0.05, 0.14, 0.34), (0.03, 0.1, 0.42)], 0.022, 'Metal', 0.05, 14))
-    m.add(valve((-0.02, 0.22, 0.46), (0.0, 1.0, 0.1), 0.026, (-1.0, 0.1, 0.1)))
-    m.add(pipe([(-0.02, 0.2, 0.46), (-0.02, 0.1, 0.45)], 0.02, 'Metal', 0.05, 12))
-    m.add(pipe([(-0.02, 0.25, 0.465), (0.0, 0.34, 0.47), (0.12, 0.33, 0.42), a + along * 0.2], 0.018, 'Metal', 0.05, 12))
+    m.swing(pipe([polar(r + 0.02, 0.9, z + 0.05), (0.36, 0.3, 0.0), (0.33, 0.22, 0.32), a + along * 0.17 + (0.04, 0, 0)], 0.024, 'Metal', 0.09, 14))
+    m.swing(pipe([a + along * 0.08 + (0, 0, -0.02), (0.14, 0.06, 0.24), (0.05, 0.14, 0.34), (0.03, 0.1, 0.42)], 0.022, 'Metal', 0.05, 14))
+    m.swing(valve((-0.02, 0.22, 0.46), (0.0, 1.0, 0.1), 0.026, (-1.0, 0.1, 0.1)))
+    m.swing(pipe([(-0.02, 0.2, 0.46), (-0.02, 0.1, 0.45)], 0.02, 'Metal', 0.05, 12))
+    m.swing(pipe([(-0.02, 0.25, 0.465), (0.0, 0.34, 0.47), (0.12, 0.33, 0.42), a + along * 0.2], 0.018, 'Metal', 0.05, 12))
     for angle in (2.5, 4.2):
         low = polar(at_distance(contour, 0.3) + 0.04, angle, throat_z - 0.28)
         m.add(actuator(polar(0.4, angle, 0.72), low, 0.022))
         m.add(box(polar(0.4, angle, 0.755), (0.05, 0.04, 0.04), 'Metal', 0.004, rot_z(angle)))
-        m.add(box(polar(at_distance(contour, 0.3) + 0.02, angle, throat_z - 0.29), (0.06, 0.04, 0.03), 'Metal', 0.004, rot_z(angle)))
+        m.swing(box(polar(at_distance(contour, 0.3) + 0.02, angle, throat_z - 0.29), (0.06, 0.04, 0.03), 'Metal', 0.004, rot_z(angle)))
     m.add(box(polar(0.26, 3.3, 0.62), (0.1, 0.15, 0.12), 'White', 0.008, rot_z(3.3)))
     m.add(sphere_bottle(polar(0.3, 1.95, 0.62), 0.065, 'Dark'))
-    m.add(harness([polar(0.24, 3.3, 0.56), polar(0.2, 3.2, 0.46), polar(0.15, 2.9, 0.42), polar(0.14, 2.5, 0.36)], 0.007))
-    m.add(harness([polar(0.26, 3.55, 0.6), polar(0.28, 4.4, 0.6), polar(0.3, 5.2, 0.55), a + along * -0.1 + (0.04, 0, 0.05)], 0.006))
+    m.swing(harness([polar(0.24, 3.3, 0.56), polar(0.2, 3.2, 0.46), polar(0.15, 2.9, 0.42), polar(0.14, 2.5, 0.36)], 0.007))
+    m.swing(harness([polar(0.26, 3.55, 0.6), polar(0.28, 4.4, 0.6), polar(0.3, 5.2, 0.55), a + along * -0.1 + (0.04, 0, 0.05)], 0.006))
     return m
 
 
@@ -420,25 +428,25 @@ def descent_engine(exit_radius, bottom, top, frame, throat, valves):
     throat_z = top - 0.46 * h * (1.0 if h < 1.5 else 0.93)
     contour = rao_bell(throat, exit_radius, throat_z - bottom, 42.0, 14.0, 30)
     joint = 0.28 * (throat_z - bottom)
-    m.add(bell(contour, throat_z, 0.008 * k, joint, [], 80, 'Blanket', 'Nozzle', 0.012 * k))
+    m.swing(bell(contour, throat_z, 0.008 * k, joint, [], 80, 'Blanket', 'Nozzle', 0.012 * k))
     for x in (0.55, 0.78, 0.97):
         q = at_distance(contour, x * (throat_z - bottom)) + 0.005 * k
         z = throat_z - x * (throat_z - bottom)
-        m.add(lathe(chamfered([(q - 0.006, z - 0.008 * k), (q + 0.008 * k, z - 0.008 * k), (q + 0.006 * k, z + 0.008 * k), (q - 0.008, z + 0.008 * k)], 0.002), 'Nozzle', 80))
+        m.swing(lathe(chamfered([(q - 0.006, z - 0.008 * k), (q + 0.008 * k, z - 0.008 * k), (q + 0.006 * k, z + 0.008 * k), (q - 0.008, z + 0.008 * k)], 0.002), 'Nozzle', 80))
     r = at_distance(contour, joint) + 0.01 * k
-    m.add(bolt_ring((0, 0, throat_z - joint + 0.02 * k), (0, 0, 1), r + 0.014 * k, 30, 0.0065 * k))
+    m.swing(bolt_ring((0, 0, throat_z - joint + 0.02 * k), (0, 0, 1), r + 0.014 * k, 30, 0.0065 * k))
     # The chamber: an ablative liner in a glass-fibre wrap, held by straps.
     rc = 0.15 * k
     c = chamfered([(throat + 0.02 * k, throat_z - 0.1 * h), (throat + 0.05 * k, throat_z), (rc, throat_z + 0.09 * h), (rc, throat_z + 0.22 * h)], 0.02 * k)
-    m.add(lathe(c, 'Blanket', 48))
+    m.swing(lathe(c, 'Blanket', 48))
     for t in (0.1, 0.15, 0.2):
         z = throat_z + t * h
-        m.add(lathe(chamfered([(rc - 0.002, z - 0.008 * k), (rc + 0.006 * k, z - 0.008 * k), (rc + 0.006 * k, z + 0.008 * k), (rc - 0.002, z + 0.008 * k)], 0.002), 'Metal', 48))
-        m.add(box(polar(rc + 0.008 * k, 0.4, z), (0.02 * k, 0.03 * k, 0.018 * k), 'Metal', 0.003, rot_z(0.4)))
+        m.swing(lathe(chamfered([(rc - 0.002, z - 0.008 * k), (rc + 0.006 * k, z - 0.008 * k), (rc + 0.006 * k, z + 0.008 * k), (rc - 0.002, z + 0.008 * k)], 0.002), 'Metal', 48))
+        m.swing(box(polar(rc + 0.008 * k, 0.4, z), (0.02 * k, 0.03 * k, 0.018 * k), 'Metal', 0.003, rot_z(0.4)))
     pieces, dome = injector(rc, throat_z + 0.22 * h + 0.015 * k, 0.035 * k, bolts=20)
-    m.add(pieces)
+    m.swing(pieces)
     # The pintle's actuator on top, inside the gimbal ring.
-    m.add(cylinder((0, 0, dome - 0.01), (0, 0, dome + 0.07 * k), 0.045 * k, 'Metal', 24, 0.005))
+    m.swing(cylinder((0, 0, dome - 0.01), (0, 0, dome + 0.07 * k), 0.045 * k, 'Metal', 24, 0.005))
     plate = top - 0.03 * k
     m.add(lathe(chamfered([(0.0, plate), (frame, plate), (frame, top), (0.0, top)], 0.005), 'Metal', 64))
     m.add(bolt_ring((0, 0, plate), (0, 0, -1), 0.93 * frame, 28, 0.008 * k))
@@ -464,10 +472,10 @@ def descent_engine(exit_radius, bottom, top, frame, throat, valves):
     for a in (2.1, 3.67):
         low = polar(at_distance(contour, joint) + 0.03 * k, a, throat_z - joint + 0.03 * k)
         m.add(actuator(polar(0.86 * frame, a, plate - 0.02 * k), low, 0.02 * k))
-        m.add(box(low - polar(0.025 * k, a, 0.0), (0.06 * k, 0.04 * k, 0.03 * k), 'Metal', 0.004, rot_z(a)))
+        m.swing(box(low - polar(0.025 * k, a, 0.0), (0.06 * k, 0.04 * k, 0.03 * k), 'Metal', 0.004, rot_z(a)))
         m.add(box(polar(0.86 * frame, a, plate - 0.01 * k), (0.05 * k, 0.04 * k, 0.04 * k), 'Metal', 0.004, rot_z(a)))
     # Gold foil over the chamber's shoulder, and the cables.
-    m.add(lathe([(c[0][0] + 0.004, c[0][1] - 0.002), *[(q + 0.012 * k, z) for q, z in c[:-1]], (c[-2][0] + 0.004, c[-2][1] + 0.006)], 'Gold', 48))
+    m.swing(lathe([(c[0][0] + 0.004, c[0][1] - 0.002), *[(q + 0.012 * k, z) for q, z in c[:-1]], (c[-2][0] + 0.004, c[-2][1] + 0.006)], 'Gold', 48))
     m.add(box(polar(0.66 * frame, 5.0, plate - 0.04 * k), (0.09 * k, 0.12 * k, 0.06 * k), 'White', 0.006, rot_z(5.0)))
     m.add(harness([polar(0.66 * frame, 5.0, plate - 0.07 * k), polar(0.6 * frame, 5.1, ring_z), polar(1.25 * rc, 5.3, throat_z + 0.2 * h), polar(1.1 * rc, 5.5, throat_z + 0.14 * h)], 0.006 * k))
     return m

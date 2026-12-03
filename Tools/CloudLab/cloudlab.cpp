@@ -40,7 +40,7 @@ std::map<std::string, double> options = {
     {"samples", 128}, {"emptystep", 1}, {"distmax", 20}, {"trace", 100}, {"lightsamples", 6}, {"lightkm", 5}, {"stop", 0.02},
     {"hours", 0}, {"extinction", 0.05}, {"ms", 0.5}, {"msocc", 0.25}, {"msecc", 0.5}, {"pixel", 0.0015}, {"detailtile", 2.4}, {"detail", 0.35},
     {"ao", 0}, {"exposure", 1.0}, {"low", -1}, {"depth", -1}, {"mid", -1}, {"high", -1}, {"base", -1}, {"u0", 0}, {"u1", 0}, {"u2", 0}, {"u3", 0},
-    {"sunel", -999}, {"sunaz", 200}};
+    {"sunel", -999}, {"sunaz", 200}, {"cyclone", 0}};
 
 double opt(const char* name) { return options.at(name); }
 
@@ -73,6 +73,7 @@ struct Constants {
     float wind[4];     // direction (body-fixed)
     float target[4];   // width, height, frame, first row
     float user[4];
+    float cyclone[4];  // the tropical cyclone nearest to the camera, as the game passes it on
 };
 static_assert(sizeof(Constants) % 16 == 0);
 
@@ -209,6 +210,32 @@ int main(int argc, char** argv) {
     ID3D11Buffer* buffer = nullptr;
     check(device->CreateBuffer(&bufferDesc, nullptr, &buffer), "constants");
 
+    // The tropical cyclone nearest to the camera. cyclone=1: lat and lon count from the strongest one's centre.
+    auto toward = [](double latitudeDeg, double longitudeDeg) {
+        const double a = latitudeDeg * 0.017453292519943295, o = longitudeDeg * 0.017453292519943295;
+        return V{std::cos(a) * std::cos(o), std::cos(a) * std::sin(o), std::sin(a)};
+    };
+    weather::Storm cyclone;
+    cyclone.intensity = 0.0;
+    double best = 0.0;
+    const bool strongest = opt("cyclone") > 0.0;
+    for (const weather::Storm& storm : model.StormsAt(ut)) {
+        if (storm.kind == weather::StormKind::Tropical) {
+            const V at = toward(storm.latitude, storm.longitude), from = toward(opt("lat"), opt("lon"));
+            const double score = strongest ? storm.intensity : 2.0 + at.x * from.x + at.y * from.y + at.z * from.z;
+            if (score > best) {
+                best = score;
+                cyclone = storm;
+            }
+        }
+    }
+    if (strongest) {
+        options["lat"] += cyclone.latitude;
+        options["lon"] += cyclone.longitude;
+        std::printf("cyclone %.1f %.1f intensity %.2f radius %.0f  ", cyclone.latitude, cyclone.longitude, cyclone.intensity, cyclone.radius);
+    }
+    const weather::CycloneCore core = weather::CoreOf(cyclone);
+
     // The camera, and the Sun over the Earth at that time (or sunel, sunaz: where it stands here).
     const double rad = 0.017453292519943295;
     const double lat = opt("lat") * rad, lon = opt("lon") * rad;
@@ -244,6 +271,8 @@ int main(int argc, char** argv) {
     set(c.noise, opt("pixel"), opt("detailtile"), opt("detail"), 100.0);
     set(c.wind, wind.x, wind.y, wind.z, 0);
     set(c.user, opt("u0"), opt("u1"), opt("u2"), opt("u3"));
+    const V centre = toward(cyclone.latitude, cyclone.longitude);
+    set(c.cyclone, centre.x * core.reach, centre.y * core.reach, centre.z * core.reach, core.eye);
 
     D3D11_QUERY_DESC disjointDesc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, stampDesc{D3D11_QUERY_TIMESTAMP, 0};
     ID3D11Query *disjoint = nullptr, *begin = nullptr, *end = nullptr;

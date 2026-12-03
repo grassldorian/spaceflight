@@ -132,6 +132,32 @@ void UPlanetWeather::Upload()
 	++BuildCount;
 }
 
+FVector4 UPlanetWeather::NearestCyclone(const FVector& Here, uint64& Id) const
+{
+	FVector4 Nearest(0.0, 0.0, 0.0, 0.0);
+	double Best = 1e9;
+	uint64 BestId = 0;
+	for (const weather::Storm& Storm : Context.storms)
+	{
+		const weather::CycloneCore Core = weather::CoreOf(Storm);
+		if (Core.reach < 1.0)
+		{
+			continue;
+		}
+		const double Lat = FMath::DegreesToRadians(Storm.latitude), Lon = FMath::DegreesToRadians(Storm.longitude);
+		const FVector Centre(FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), FMath::Sin(Lat));
+		const double Distance = (Centre - Here).Size() * (Storm.id == Id ? 0.75 : 1.0);
+		if (Distance < Best)
+		{
+			Best = Distance;
+			BestId = Storm.id;
+			Nearest = FVector4(Centre * Core.reach, Core.eye);
+		}
+	}
+	Id = BestId;
+	return Nearest;
+}
+
 bool UPlanetWeather::FindWeather(const FString& Kind, double& OutLatitudeDeg, double& OutLongitudeDeg) const
 {
 	if (!Model)

@@ -30,20 +30,21 @@ $shots = [ordered]@{
     'capsule'        = @{ Commands = 'PsOrbit 300;PsCameraFocus 28;PsCamera 10 12 30;PsHud 0'; Delay = 8 }
     'interstage'     = @{ Commands = 'PsOrbit 300;PsCameraFocus 19;PsCamera 14 8 30;PsHud 0'; Delay = 8 }
     'cluster'        = @{ Commands = 'PsOrbit 300;PsCameraFocus -24.5;PsCamera 9 -28 30;PsHud 0'; Delay = 8 }
+    'gimbal'         = @{ Commands = 'PsOrbit 300;PsStage;PsThrottle 1;PsTurn 1 0 0;PsCameraFocus -24.5;PsCamera 9 -18 30;PsHud 0'; Delay = 4 }
     'upperengine'    = @{ Commands = 'PsOrbit 300;PsStage;PsStage;PsThrottle 1;PsCameraFocus -7;PsCamera 12 -12 30;PsHud 0'; Delay = 20 }
     'marslander'     = @{ Commands = 'PsCraft MarsLander;PsOrbit 300;PsCamera 22 10 30;PsHud 0'; Delay = 8 }
     'legsin'         = @{ Commands = 'PsCraft Lander;PsOrbit 300;PsLegs 0;PsCamera 16 -10 30;PsHud 0'; Delay = 8 }
     'canopy'         = @{ Commands = 'PsCraft Capsule;PsLandSunlit Earth 40 2500;PsStage;PsCameraFocus 24;PsCamera 75 -14 30;PsHud 0'; Delay = 16 }
     'lander'         = @{ Commands = 'PsCraft Lander;PsOrbit 300;PsCamera 16 -10 30;PsHud 0'; Delay = 8 }
-    'liftoff'        = @{ Commands = 'PsAscent 200;PsCamera 120 -4 40;PsHud 0'; Delay = 9 }
-    'ignition'       = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -25;PsCamera 75 6 35;PsHud 0'; Delay = 5 }
-    'padfire'        = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 7 }
-    'padfirenight'   = @{ Commands = 'PsPadTime -12 0 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 7 }
+    'liftoff'        = @{ Commands = 'PsAscent 200;PsCamera 120 -4 40;PsHud 0'; Delay = 12 }
+    'ignition'       = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -25;PsCamera 75 6 35;PsHud 0'; Delay = 6 }
+    'padfire'        = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 10 }
+    'padfirenight'   = @{ Commands = 'PsPadTime -12 0 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 10 }
     'vents'          = @{ Commands = 'PsPadTime 25 1 0.5;PsCameraFocus 12;PsCamera 34 4 20;PsHud 0'; Delay = 10 }
     'ascent'         = @{ Commands = 'PsAscent 200;PsWarp 3'; Delay = 150 }
-    'plumeclose'     = @{ Commands = 'PsAscent 200;PsCameraFocus -45;PsCamera 55 -4 70;PsHud 0'; Delay = 7 }
-    'maxq'           = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus -10;PsCamera 70 -4 60'; Delay = 44 }
-    'plume20km'      = @{ Commands = 'PsAscent 200;PsWarp 3;PsCameraFocus -50;PsCamera 90 -6 60;PsHud 0'; Delay = 105 }
+    'plumeclose'     = @{ Commands = 'PsAscent 200;PsCameraFocus -45;PsCamera 55 -4 70;PsHud 0'; Delay = 10 }
+    'maxq'           = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus -10;PsCamera 70 -4 60'; Delay = 45 }
+    'plume20km'      = @{ Commands = 'PsAscent 200;PsWarp 3;PsCameraFocus -50;PsCamera 90 -6 60;PsHud 0'; Delay = 106 }
     'vacuum'         = @{ Commands = 'PsOrbit 300;PsStage;PsStage;PsThrottle 1;PsCamera 90 10 60;PsHud 0'; Delay = 6 }
     'map'            = @{ Commands = 'PsOrbit 200;PsMoonTransfer 100;PsMap'; Delay = 10 }
     'reentry'        = @{ Commands = 'PsCraft Capsule;PsReentry 7800 -1.2;PsStage;PsWarp 3;PsCamera 60 10 100'; Delay = 380 }
@@ -82,10 +83,11 @@ $shots = [ordered]@{
     'behindmoon'     = @{ Commands = 'PsCraft Lander;ps.HoverVessel 1;PsLandSunlit Moon -8 60000;PsCamera 40 15 0;PsCameraBearing 270;PsHud 0'; Delay = 12 }
     'earthshine'     = @{ Commands = 'PsCraft Lander;ps.HoverVessel 1;PsLandSunlit Moon -60 400000;PsCamera 40 25 0;PsHud 0'; Delay = 12 }
     'moonlight'      = @{ Commands = 'ps.HoverVessel 1;PsEclipse lunar 100000 -600;PsLandSunlit Earth -50 3500;PsCamera 60 10 40;PsHud 0'; Delay = 12 }
-    'transonic'      = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 5;PsCamera 85 -4 70;PsHud 0'; Delay = 35; Mach = 0.99 }
-    'shockwaves'     = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 0;PsCamera 140 8 70;PsHud 0'; Delay = 40; Mach = 1.5 }
+    'transonic'      = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 5;PsCamera 85 -4 70;PsHud 0'; Delay = 36; Mach = 0.99 }
+    'shockwaves'     = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 0;PsCamera 140 8 70;PsHud 0'; Delay = 41; Mach = 1.5 }
     'front'          = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather front 600 0;PsCamera 60 2 40;PsHud 0'; Delay = 10 }
-    'hurricane'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather hurricane 700000 650;PsCamera 40 38 0;PsCameraBearing 335;PsHud 0'; Delay = 10 }
+    'hurricane'      = @{ Commands = 'PsCraft Capsule;ps.HoverVessel 1;PsWeather 283.3;PsGoToWeather hurricane 500000 520;PsCamera 60 40 0;PsCameraBearing 0;PsHud 0'; Delay = 10 }
+    'eye'            = @{ Commands = 'PsCraft Capsule;ps.HoverVessel 1;PsWeather 283.3;PsGoToWeather hurricane 60000 75;PsCamera 60 38 0;PsCameraBearing 0;PsHud 0'; Delay = 10 }
     'earthhigh'      = @{ Commands = 'PsOrbit 12000;PsCamera 80 0 0;PsLook Earth 26;PsHud 0'; Delay = 8 }
     'earthfar'       = @{ Commands = 'PsOrbit 45000;PsCamera 80 0 0;PsLook Earth 12;PsHud 0'; Delay = 8 }
     'cloudtops'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather cumulus 35000 0;PsCamera 60 30 0;PsHud 0'; Delay = 10 }
@@ -113,6 +115,21 @@ $shots = [ordered]@{
     'marsorbit'      = @{ Commands = 'PsCraft Lander;PsLandSunlit Mars 35 400000;PsCamera 30 18 120;PsHud 0'; Delay = 6 }
     'saturn'         = @{ Commands = 'PsCraft Lander;PsLandSunlit Saturn 40 400000000;PsCamera 30 0 0;PsLook Saturn 25;PsHud 0'; Delay = 25 }
     'jupiter'        = @{ Commands = 'PsCraft Lander;PsLandSunlit Jupiter 40 300000000;PsCamera 30 0 0;PsLook Jupiter 0;PsHud 0'; Delay = 6 }
+    'lab'            = @{ Commands = ''; Delay = 14; Mode = 'enginelab?engine=custom_kestrel_booster' }
+    'lababove'       = @{ Commands = 'PsLabLook 20 30 2 0'; Delay = 14; Mode = 'enginelab?engine=custom_kestrel_booster' }
+    'labclose'       = @{ Commands = 'PsLabLook -40 8 0.4 0.25'; Delay = 14; Mode = 'enginelab?engine=custom_kestrel_booster' }
+    'labback'        = @{ Commands = 'PsLabLook 200 6 1 0'; Delay = 14; Mode = 'enginelab?engine=custom_kestrel_booster' }
+    'standready'     = @{ Commands = 'PsTest abort 0'; Delay = 25; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standfire'      = @{ Commands = 'PsTest abort 0;PsTest start 0;PsTest run 4'; Delay = 25; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standclose'     = @{ Commands = 'PsTest abort 0;PsTest start 0;PsTest run 4;PsCameraFocus -0.5;PsCamera 5 0 0;PsCameraBearing 182'; Delay = 25; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standwide'      = @{ Commands = 'PsTest start 0;PsTest run 4;PsCameraFocus -8;PsCamera 75 6 0;PsCameraBearing 220'; Delay = 25; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standnight'     = @{ Commands = 'PsTest night 1;PsTest start 0;PsTest run 4;PsCameraFocus -8;PsCamera 75 6 0;PsCameraBearing 220'; Delay = 25; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standmethane'   = @{ Commands = 'PsTest start 0;PsTest run 4'; Delay = 25; Mode = 'teststand?engine=custom_swift_250' }
+    'standhydrogen'  = @{ Commands = 'PsTest night 1;PsTest start 0;PsTest run 6'; Delay = 25; Mode = 'teststand?engine=custom_heron' }
+    'standgoliath'   = @{ Commands = 'PsTest start 0;PsTest run 6'; Delay = 25; Mode = 'teststand?engine=custom_goliath' }
+    'standgimbal'    = @{ Commands = 'PsTest start 0;PsTest run 4;PsTest gimbal 5'; Delay = 14; Mode = 'teststand?engine=custom_kestrel_booster' }
+    'standfail'      = @{ Commands = 'PsTest abort 0;PsTest start 0'; Delay = 19; Mode = 'teststand?engine=custom_tern_vacuum' }
+    'standcell'      = @{ Commands = 'PsTest altitude 40;PsTest start 0;PsTest run 4'; Delay = 25; Mode = 'teststand?engine=custom_tern_vacuum' }
     'menu'           = @{ Commands = ''; Delay = 8; Mode = 'menu' }
 }
 if (-not $Names -or $Names.Count -eq 0) { $Names = @($shots.Keys) }

@@ -67,6 +67,9 @@ public:
 	bool SaveCraft(FString& OutError);
 	bool LoadCraft(const FString& Name, FString& OutError);
 	void Launch();
+	// To the Engine Lab; the craft, saved or not, is open again on the way back.
+	void VisitEngineLab();
+	static void ForgetWaitingCraft();
 	void SetCraftName(const FString& Name);
 	FString GetCraftName() const;
 	// File name used for saving: the craft name with unsafe characters replaced.

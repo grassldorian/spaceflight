@@ -182,6 +182,11 @@ void SHangarPanel::Construct(const FArguments& InArgs)
 							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Load"), [this]() { bShowLoadList = !bShowLoadList; RebuildDynamic(); })]
 							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Launch"), [this]() { if (Director.IsValid()) { Director->Launch(); } })]
 						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Engine Lab"), [this]() { if (Director.IsValid()) { Director->VisitEngineLab(); } })]
+						]
 						+ SVerticalBox::Slot().AutoHeight()[SAssignNew(LoadList, SVerticalBox)]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f)
 						[

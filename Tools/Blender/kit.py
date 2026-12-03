@@ -44,12 +44,15 @@ class Piece:
         self.inside = inside  # a surface round its axis that is seen from there
         self.facing = facing  # which way an open, flattish surface looks (None: away from its axis)
         self.axis = axis
+        self.swings = False  # it turns with the gimbal; None: stands where the game puts another copy (shades only)
 
     def moved(self, matrix=None, offset=(0.0, 0.0, 0.0)):
         v = self.v if matrix is None else self.v @ np.asarray(matrix).T
         turn = np.eye(3) if matrix is None else np.asarray(matrix)
         facing = None if self.facing is None else turn @ np.asarray(self.facing, dtype=float)
-        return Piece(v + np.asarray(offset), self.f, self.uv, self.slot, self.smooth, self.inside, facing, turn @ np.asarray(self.axis, dtype=float))
+        piece = Piece(v + np.asarray(offset), self.f, self.uv, self.slot, self.smooth, self.inside, facing, turn @ np.asarray(self.axis, dtype=float))
+        piece.swings = self.swings
+        return piece
 
     def looking(self, direction):
         self.facing = np.asarray(direction, dtype=float)
@@ -69,6 +72,19 @@ class Model:
             else:
                 self.pieces.append(p)
         return self
+
+    def swing(self, *pieces, how=True):
+        """Adds pieces that turn with the gimbal."""
+        before = len(self.pieces)
+        self.add(*pieces)
+        for p in self.pieces[before:]:
+            p.swings = how
+        return self
+
+    def only(self, swings):
+        m = Model()
+        m.pieces = [p for p in self.pieces if p.swings is swings]
+        return m
 
     def moved(self, matrix=None, offset=(0.0, 0.0, 0.0)):
         m = Model()
@@ -520,8 +536,19 @@ def _hemisphere(count):
     return out
 
 
-def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40, inset=0.0):
+def surroundings(model):
+    """What shades a part of the model that is built by itself."""
+    vertices, faces = [], []
+    for p in model.pieces:
+        faces += [tuple(len(vertices) + i for i in f) for f in p.f if len(set(f)) > 2]
+        vertices += [tuple(v) for v in p.v]
+    return BVHTree.FromPolygons(vertices, faces)
+
+
+def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40, inset=0.0, around=None, inner=0.0):
     """One Blender object from all pieces. reach: how far away things darken a point (m).
+    around: surroundings() of the whole, where this is only a part of it.
+    inner: the darkest that surfaces seen from inside get (nozzles: light gets everywhere in them).
     inset: trace from this far in from each face's corners towards its middle, not from the corners (a
     long member's corners all sit in its joints, and would darken the whole of it)."""
     slots = []
@@ -595,13 +622,13 @@ def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40, inset=0.0):
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     bpy.ops.object.modifier_apply(modifier='Normals')
-    _colour(mesh, soot, reach, rays, inset)
+    _colour(mesh, soot, reach, rays, inset, around, np.concatenate([np.full(len(p.v), inner if p.inside else 0.0) for p in model.pieces]))
     return obj
 
 
-def _colour(mesh, soot, reach, rays, inset):
+def _colour(mesh, soot, reach, rays, inset, tree, least):
     n = len(mesh.vertices)
-    tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], [tuple(p.vertices) for p in mesh.polygons])
+    tree = tree or BVHTree.FromPolygons([v.co for v in mesh.vertices], [tuple(p.vertices) for p in mesh.polygons])
     directions = _hemisphere(rays)
     # Convexity: how far the neighbours lie below the vertex's plane.
     flat = np.zeros(3 * n, dtype=np.float32)
@@ -654,7 +681,7 @@ def _colour(mesh, soot, reach, rays, inset):
         return
     occlusion = np.array([seen(positions[i], Vector(normals[i])) if np.linalg.norm(normals[i]) > 0.5 else 1.0 for i in range(n)])
     colours = np.ones((n, 4), dtype=np.float32)
-    colours[:, 0] = occlusion
+    colours[:, 0] = np.maximum(occlusion, least)
     colours[:, 1] = wear
     colours[:, 2] = np.clip(dirt, 0.0, 1.0)
     attribute = mesh.color_attributes.new('Shade', 'FLOAT_COLOR', 'POINT')
@@ -734,7 +761,7 @@ def preview(obj, path, direction=(1.0, -1.35, 0.35), focus=None, reach=None, siz
     """A quick Cycles picture (focus, reach: what to look at and how much round it)."""
     scene = bpy.context.scene
     use_cycles(scene, samples)
-    shade_materials(obj.data.materials)
+    shade_materials([m for m in bpy.data.materials if m.name in LOOKS and not m.use_nodes])
     box = [Vector(c) for c in obj.bound_box]
     centre = sum(box, Vector()) / 8.0
     radius = max((c - centre).length for c in box)

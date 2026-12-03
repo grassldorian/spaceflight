@@ -47,10 +47,13 @@ struct EngineModule {
     int nozzleRing = 0;              // clusters: how many nozzles stand round a middle one, the first at +x
     double nozzleRingRadius = 0.0;   // m
     double nozzleTemperature = 0.0;  // K its hottest part glows at (0: cooled, stays dark)
+    double gimbalZ = 0.0;            // m, part space: where the nozzles swing about
 
     double NozzleRadius(double profileRadius) const { return nozzleRadius > 0.0 ? nozzleRadius : profileRadius; }
     // Around the whole cluster.
     double ClusterRadius(double profileRadius) const { return NozzleRadius(profileRadius) + (nozzleRing > 0 ? nozzleRingRadius : 0.0); }
+    // Where each nozzle's axis is (z = 0), the middle one first.
+    VESSELCORE_API std::vector<astro::Vec3d> NozzleAxes() const;
 };
 
 struct TankModule {
@@ -168,6 +171,16 @@ VESSELCORE_API astro::Vec3d ProfileCentroid(const std::vector<ProfilePoint>& pro
 class PartCatalog {
 public:
     void Add(PartDefinition part) { parts_.push_back(std::move(part)); }
+    // Adds it, or puts it in the place of the part with its id.
+    void Set(PartDefinition part) {
+        for (PartDefinition& old : parts_) {
+            if (old.id == part.id) {
+                old = std::move(part);
+                return;
+            }
+        }
+        Add(std::move(part));
+    }
     const PartDefinition* Find(std::string_view id) const {
         for (const PartDefinition& part : parts_) {
             if (part.id == id) {

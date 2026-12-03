@@ -29,7 +29,10 @@
     {"model": "Vab", "at": [-2600, 60]},
     {"model": "LaunchControl", "at": [-2395, -230]},
     {"model": "EngineLab", "at": [-2640, 430]},
-    {"model": "TestStand", "at": [-1500, 1700]}
+    {"model": "TestStand", "at": [-1500, 1700]},
+    {"model": "Floodlights", "at": [-1442, 1752], "yaw": 222},
+    {"model": "Floodlights", "at": [-1558, 1752], "yaw": -42},
+    {"model": "Floodlights", "at": [-1470, 1638], "yaw": 116}
   ],
   "rows": [
     {"model": "PipeRack", "from": [-200, 150], "to": [-96, 76], "spacing": 12},

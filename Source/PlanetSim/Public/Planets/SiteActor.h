@@ -75,8 +75,11 @@ public:
 	static constexpr int32 DelugeNozzles = 8;
 	void GetDelugeNozzle(int32 Index, FVector& OutPlace, FVector& OutWay) const;
 	// Clearance: how far the vessel's lowest point is above the pad (m); beyond a hand's breadth
-	// the arms let go. Dt: game seconds.
+	// the arms let go, if nothing released them before. Dt: game seconds.
 	void UpdateArms(double Clearance, double Dt);
+	void Release() { bReleased = true; }
+	// The hold-down arms are on the vessel the site was fitted to.
+	bool IsHolding() const { return !bReleased && Retraction <= 0.0; }
 	// 0: the arms hold the vessel, 1: they are back.
 	void HideModel(const FString& Model);
 	// Lamps, windows and floodlights come on as the Sun goes down; the red beacons blink. Seconds: any clock.
@@ -89,6 +92,8 @@ public:
 	// How high the Sun stands over the pad then (degrees).
 	double SunElevation(double Ut) const;
 
+	// The (first) such model's place in the world.
+	bool FindPiece(const FString& Model, FTransform& OutWorld) const;
 	// The same for every model: site metres -> this actor's space.
 	static FTransform PieceTransform(const FVector& Place, double YawDegrees, double PitchDegrees = 0.0);
 
@@ -137,6 +142,7 @@ private:
 	double BaseRadius = 0.0;  // of the vessel's foot
 	double TowerTop = 0.0;
 	double Retraction = 0.0;
+	bool bReleased = false;
 	double ShownRetraction = -1.0;
 
 	astro::BodyId Body = astro::BodyId::Earth;

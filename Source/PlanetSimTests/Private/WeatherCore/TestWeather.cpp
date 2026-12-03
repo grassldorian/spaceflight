@@ -202,6 +202,23 @@ ASTRO_TEST("Weather/tropical cyclones come in season") {
     ASTRO_CHECK(atlanticMarch == 0);
 }
 
+ASTRO_TEST("Weather/strong cyclones have an eye") {
+    Storm storm;
+    storm.kind = StormKind::Tropical;
+    storm.radius = 450.0;
+    storm.intensity = 0.2;  // a depression: not organised yet
+    ASTRO_CHECK(weather::CoreOf(storm).reach == 0.0);
+    storm.intensity = 0.4;  // an overcast shield, without an eye
+    ASTRO_CHECK(weather::CoreOf(storm).reach > 10.0);
+    ASTRO_CHECK(weather::CoreOf(storm).eye == 0.0);
+    storm.intensity = 0.9;
+    const weather::CycloneCore strong = weather::CoreOf(storm);
+    ASTRO_CHECK(strong.reach > 150.0 && strong.reach < 300.0);
+    ASTRO_CHECK(strong.eye > 10.0 && strong.eye < 35.0);
+    storm.kind = StormKind::Extratropical;
+    ASTRO_CHECK(weather::CoreOf(storm).reach == 0.0);
+}
+
 ASTRO_TEST("Weather/stratocumulus decks lie off the cool west coasts") {
     const WeatherModel model(EarthClimate());
     const WeatherContext context = model.MakeContext(Ut2027(250, 12.0));

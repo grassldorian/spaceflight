@@ -25,6 +25,7 @@ public class PlanetSimTests : ModuleRules
 			"VesselCore",
 			"TerrainCore",
 			"WeatherCore",
+			"EngineCore",
 			"PlanetSim",
 		});
 	}

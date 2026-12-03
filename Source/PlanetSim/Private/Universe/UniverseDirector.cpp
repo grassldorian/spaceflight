@@ -756,6 +756,13 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 				Parameters->SetScalarParameterValue(TEXT("CloudShadowExtentKm"), SunLight->CloudShadowExtent);
 				Parameters->SetVectorParameterValue(TEXT("CloudDrift"), Axis(CloudDriftKm));
 				Parameters->SetVectorParameterValue(TEXT("CloudWindDir"), Axis(CloudWindDirection));
+				// Its place comes with the maps, once a minute: glide there, unless it is another one.
+				const uint64 ShownCyclone = CloudCycloneId;
+				const FVector4 Cyclone = Weather->NearestCyclone(FVector(Local.X, -Local.Y, Local.Z).GetSafeNormal(), CloudCycloneId);
+				const bool bSameCyclone = CloudCycloneId == ShownCyclone && (Cyclone - CloudCyclone).Size3() < 5.0;
+				CloudCyclone = bSameCyclone ? CloudCyclone + (Cyclone - CloudCyclone) * FMath::Min(GetWorld()->GetDeltaSeconds() * 0.5, 1.0) : Cyclone;
+				Parameters->SetVectorParameterValue(TEXT("CloudCyclone"), FLinearColor(static_cast<float>(CloudCyclone.X), static_cast<float>(CloudCyclone.Y),
+					static_cast<float>(CloudCyclone.Z), static_cast<float>(CloudCyclone.W)));
 			}
 		}
 		CloudMaterial->SetScalarParameterValue(TEXT("Fade"), VolumetricCloudFade);
@@ -776,9 +783,9 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 			// samples per ray. At 25 km over a storm field 64 look like 128 and save 7 ms (GTX 1060).
 			Clouds->SetViewSampleCountScale(PlanetSimQuality::CloudSampleScale(UnderDeck) *
 				static_cast<float>(FMath::Lerp(1.0, 0.5, FMath::SmoothStep(12.0, 22.0, CameraAltitudeKm)) *
-					FMath::Lerp(1.0, 0.55, FMath::SmoothStep(20.0, 250.0, CameraAltitudeKm))));
+					FMath::Lerp(1.0, 0.46, FMath::SmoothStep(20.0, 250.0, CameraAltitudeKm))));
 			Clouds->SetShadowViewSampleCountScale(PlanetSimQuality::CloudShadowSampleScale() *
-				static_cast<float>(FMath::Lerp(1.0, 0.67, FMath::SmoothStep(20.0, 300.0, CameraAltitudeKm))));
+				static_cast<float>(FMath::Lerp(1.0, 0.54, FMath::SmoothStep(20.0, 300.0, CameraAltitudeKm))));
 			Clouds->SetShadowTracingDistance(PlanetSimQuality::CloudShadowTraceKm());
 			Clouds->SetStopTracingTransmittanceThreshold(PlanetSimQuality::CloudStopTransmittance());
 		}
@@ -1178,7 +1185,7 @@ void AUniverseDirector::Tick(float DeltaSeconds)
 		return;
 	}
 	const double Ut = GetUniversalTime();
-	const bool bHover = UniverseDirectorPrivate::CVarHoverVessel.GetValueOnGameThread() != 0;
+	const bool bHover = UniverseDirectorPrivate::CVarHoverVessel.GetValueOnGameThread() != 0 || (ActiveVesselActor && ActiveVesselActor->EngineTest);
 	for (const TWeakObjectPtr<UPrimitiveComponent>& Weak : PhysicsBodies)
 	{
 		UPrimitiveComponent* Body = Weak.Get();
@@ -1777,6 +1784,20 @@ bool AUniverseDirector::GetPadClearance(const AVessel& Vessel, double& OutAbove,
 	return true;
 }
 
+bool AUniverseDirector::IsHeldByPad(const AVessel& Vessel) const
+{
+	double Above = 0.0, Aside = 0.0;
+	return Site && SiteVessel == &Vessel && Site->IsHolding() && GetPadClearance(Vessel, Above, Aside) && Above < 0.5 && Aside < 3.0;
+}
+
+void AUniverseDirector::ReleaseFromPad()
+{
+	if (Site)
+	{
+		Site->Release();
+	}
+}
+
 const terrain::TerrainModel* AUniverseDirector::GetTerrain(astro::BodyId Body) const
 {
 	const UTerrainSubsystem* Terrains = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTerrainSubsystem>() : nullptr;
@@ -1958,6 +1979,36 @@ void AUniverseDirector::PlaceActiveVesselAboveSurface(astro::BodyId Body, double
 	Hull->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
 	ActiveVesselActor->ApplyMassProperties();
 	UpdateScene();
+}
+
+bool AUniverseDirector::AdvanceToSun(double ElevationDeg, bool bMorning, double MaxCover)
+{
+	UUniverseSubsystem* Universe = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUniverseSubsystem>() : nullptr;
+	if (!Universe || !Site)
+	{
+		return false;
+	}
+	const double Now = Universe->GetUniversalTime();
+	const weather::WeatherModel* Model = GetWeather() ? GetWeather()->GetModel() : nullptr;
+	const astro::LatLonAlt Place = astro::BodyFixedToLatLonAlt(Site->GetBodyFixedPosition(), 1.0);
+	double Last = Site->SunElevation(Now);
+	for (double Ahead = 120.0; Ahead < 60.0 * 86400.0; Ahead += 120.0)
+	{
+		const double Next = Site->SunElevation(Now + Ahead);
+		if ((Last - ElevationDeg) * (Next - ElevationDeg) <= 0.0 && (Next > Last) == bMorning &&
+			(MaxCover <= 0.0 || !Model || Model->Sample(FMath::RadiansToDegrees(Place.latitude), FMath::RadiansToDegrees(Place.longitude), Now + Ahead).TotalCover() < MaxCover))
+		{
+			Universe->AdvanceTime(Ahead);
+			if (GetWeather())
+			{
+				GetWeather()->Rebuild(Universe->GetUniversalTime());
+			}
+			return true;
+		}
+		Last = Next;
+	}
+	UE_LOG(LogPlanetSim, Warning, TEXT("The Sun doesn't get to %.1f degrees over the pad, or not on a clear enough day"), ElevationDeg);
+	return false;
 }
 
 void AUniverseDirector::CheckForCrash()

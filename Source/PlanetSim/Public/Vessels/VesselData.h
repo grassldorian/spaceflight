@@ -4,6 +4,7 @@
 #include "Dom/JsonObject.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 
+#include "Rocket/EngineDesign.h"
 #include "Vessel/Craft.h"
 #include "Vessel/PartDefinition.h"
 
@@ -49,6 +50,9 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 
 	const vessel::PartCatalog& GetCatalog() const { return Catalog; }
+
+	// An engine from the Engine Lab becomes a part (or changes the one it was).
+	void SetEngine(const rocket::EngineDesign& Design);
 
 	// Loads Data/Crafts/<Name>.craft.json.
 	bool LoadCraft(const FString& Name, vessel::Craft& OutCraft, FString& OutError) const;

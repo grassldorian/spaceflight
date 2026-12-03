@@ -163,8 +163,32 @@ bool FSiteArmsTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("and points at its middle"), FVector::DotProduct(Way, (Site->GetActorLocation() - Place).GetSafeNormal2D()) > 0.99
 				|| FVector::DotProduct(Site->GetActorTransform().InverseTransformVectorNoScale(Way), -Local.GetSafeNormal2D()) > 0.99);
 		}
+		TestTrue(TEXT("held"), Director.IsHeldByPad(*Vessel));
 		Vessel->ActivateNextStage();
 		Vessel->SetThrottle(1.0f);
+		return true;
+	}));
+	// The arms hold it while the engines come up, then let go.
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
+		const AVessel* Vessel = Director.GetActiveVesselActor();
+		const double Full = Vessel->GetModel().AvailableThrust(101325.0, 1.0);
+		if (Vessel->GetCurrentThrust() < 0.3 * Full)
+		{
+			return false;
+		}
+		double Above = 0.0, Aside = 0.0;
+		Director.GetPadClearance(*Vessel, Above, Aside);
+		TestTrue(FString::Printf(TEXT("at %.0f%% of its thrust it is held down (%.2f m above)"), 100.0 * Vessel->GetCurrentThrust() / Full, Above),
+			Vessel->IsHeldDown() && FMath::Abs(Above) < 0.1 && Director.GetSite()->GetRetraction() == 0.0);
+		return true;
+	}));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
+		const AVessel* Vessel = Director.GetActiveVesselActor();
+		if (Vessel->IsHeldDown())
+		{
+			return false;
+		}
+		TestEqual(TEXT("let go at full thrust"), Vessel->GetEngineStart().liquid, 1.0);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(6.0f));

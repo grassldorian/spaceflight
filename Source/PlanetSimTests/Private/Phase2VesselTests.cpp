@@ -56,12 +56,13 @@ bool FVesselOnPadTest::RunTest(const FString& Parameters)
 		Vessel->SetThrottle(1.0f);
 		return true;
 	}));
-	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(4.0f));
+	// The arms hold it while the engines build their thrust.
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(static_cast<float>(AVessel::EngineStartSeconds) + 4.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		const double Altitude = Director.GetActiveVesselAltitude();
 		const double Start = ALaunchPadActor::TopHeight + (Vessel->GetMassProperties().centerOfMass.z - Vessel->GetModel().MinZ());
-		TestTrue(FString::Printf(TEXT("climbed %.1f m in 4 s at TWR ~1.5"), Altitude - Start), Altitude - Start > 20.0);
+		TestTrue(FString::Printf(TEXT("climbed %.1f m in the 4 s after release at TWR ~1.5"), Altitude - Start), Altitude - Start > 20.0);
 		TestTrue(FString::Printf(TEXT("thrust %.0f kN"), Vessel->GetCurrentThrust() / 1000.0), Vessel->GetCurrentThrust() > 7.0e6);
 		TestTrue(TEXT("still upright under SAS"), FVector::DotProduct(Vessel->GetNoseDirection(), Director.GetLocalUp(Vessel->GetCenterOfMassWorld())) > 0.99);
 		TestTrue(TEXT("propellant is being used"), Vessel->GetModel().ResourceTotal(vessel::Resource::LOX) < 341573.0 - 1000.0);

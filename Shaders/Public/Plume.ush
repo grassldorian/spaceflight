@@ -1,0 +1,186 @@
+// The engine flames (M_Plume), one ray-march step at a time. Plain HLSL, so that Tools/CloudLab/plume.hlsl can
+// draw it outside Unreal. Metres, x along the flame from the nozzle's exit, y and z across.
+#pragma once
+
+struct FPSPlume
+{
+    float R0, R1, Len, Expo;         // the exit's and the end's radius, the length, how it widens
+    float Rb0, Rb1;                  // the cone it is drawn in
+    float Lambda, Cells, CellVis, MachDisk, Rj;  // the shock cells: spacing, how many, how clear, how strong a Mach disk, the jet's radius
+    float FlameK, ShockK, Turb, Soot, Opaque;
+    float Seed, FlowSpeed, Time;
+    float RingCount, RingRadius, NozzleRadius, JoinLength;  // a cluster
+    float Vacuum, Cut, Wall;
+    float3 FlameColor, CoreColor, ShockColor;
+};
+
+float PSPHash(float3 p)
+{
+    p = frac(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return frac(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+float PSPNoise(float3 x)
+{
+    float3 i = floor(x);
+    float3 f = frac(x);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = lerp(PSPHash(i), PSPHash(i + float3(1, 0, 0)), f.x);
+    float b = lerp(PSPHash(i + float3(0, 1, 0)), PSPHash(i + float3(1, 1, 0)), f.x);
+    float c = lerp(PSPHash(i + float3(0, 0, 1)), PSPHash(i + float3(1, 0, 1)), f.x);
+    float d = lerp(PSPHash(i + float3(0, 1, 1)), PSPHash(i + float3(1, 1, 1)), f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+}
+
+// What the gas at q gives off (rgb) and how much it hides (a), per exit radius of depth.
+float4 PSPlumeAt(FPSPlume P, float3 q)
+{
+    float x = q.x;
+    float s = x / P.Len;
+    if (s <= 0.0 || s >= 1.0 || x >= P.Cut)
+    {
+        return 0.0;
+    }
+    float r = length(q.yz);
+    // R is the jet column; the glowing mixing layer around it reaches 1.6 R.
+    float R = min(P.R0 + (P.R1 - P.R0) * pow(s, P.Expo), (P.Rb0 + (P.Rb1 - P.Rb0) * s) / 1.6);
+    float rn = r / R;
+    // A cluster: each jet on its own near the nozzles, then one. The ring is folded onto one jet.
+    float size = P.R0, rs = r, own = P.R0;
+    float join = 1.0;
+    if (P.RingCount > 0.5)
+    {
+        float sector = 6.2831853 / P.RingCount;
+        float a = atan2(q.z, q.y);
+        a -= sector * round(a / sector);
+        float nearest = min(length(r * float2(cos(a), sin(a)) - float2(P.RingRadius, 0.0)), r);
+        join = smoothstep(0.0, 1.0, x / P.JoinLength);
+        own = P.NozzleRadius * (1.0 + 0.35 * x / P.JoinLength);
+        rn = lerp(min(nearest / own, 2.0), rn, join);
+        size = lerp(P.NozzleRadius, P.R0, join);
+        rs = lerp(nearest, r, join);
+    }
+    if (rn >= 1.6 || r >= P.Wall)
+    {
+        return 0.0;
+    }
+    float unit = P.RingCount > 0.5 ? 0.6 * P.R0 : P.R0;
+    float far = x / (P.RingCount > 0.5 ? P.NozzleRadius * 2.2 : P.R0);   // in jet radii
+
+    // The flow is far too fast to see eddies in: they are drawn out into streaks, and break the edge up further down.
+    float3 streak = float3(x / (2.6 * unit) - P.Time * P.FlowSpeed, q.y / (0.55 * unit), q.z / (0.55 * unit)) + P.Seed;
+    float turb = 0.5 * PSPNoise(streak) + 0.32 * PSPNoise(streak * float3(2.1, 2.3, 2.3) + 7.1) + 0.18 * PSPNoise(streak * float3(4.0, 4.9, 4.9) + 3.3);
+    turb = saturate(0.5 + lerp(1.9, 0.45, P.Vacuum) * (turb - 0.5));
+    float rough = turb - 0.5;
+
+    // The shear layer between the jet and the air: thin at the lip, a jet radius thick a dozen further down.
+    float layer = lerp(saturate(0.16 + 0.07 * far), 1.0, P.Vacuum);
+    float inside = saturate((1.0 + P.Turb * rough * (0.2 + 1.1 * layer) - rn) / layer + 0.35);
+    float body = inside * inside * (3.0 - 2.0 * inside);
+    // With no air around there is no edge: the gas thins out sideways, and along as it spreads.
+    body = lerp(body, exp(-3.2 * rn * rn) * (0.8 + 0.4 * turb), P.Vacuum);
+    float thin = lerp(1.0, pow(saturate(P.R0 / R), 2.4), P.Vacuum);
+    // It leaves at the nozzle's lip, at most so far outwards.
+    thin *= smoothstep(-0.25, 0.1, (2.2 * x - (r - 1.02 * P.R0)) / P.R0);
+    float along = pow(1.0 - s, 1.3) * lerp(1.0, saturate(s * 30.0 + 0.2 + 0.8 * P.Vacuum), P.Vacuum);
+
+    // Soot only glows once air has mixed in and it burns again: clear and dim at the lip, brightest a few jet diameters on.
+    float burns = lerp(1.0, 0.42 + 0.58 * smoothstep(0.5, 7.0, far + 2.5 * rn), saturate(P.Soot * 1.3) * (1.0 - P.Vacuum));
+    float halo = 0.16 * exp(-rn * rn * 1.4) * (1.0 - 0.7 * P.Vacuum);
+    float flame = P.FlameK * (body + halo) * along * burns * (0.25 + 1.5 * turb) * thin;
+
+    // The hot core right behind the nozzle.
+    float core = 0.9 * (1.0 - 0.75 * P.Soot * (1.0 - P.Vacuum)) * exp(-x / (3.5 * (P.RingCount > 0.5 ? 1.6 * P.NozzleRadius : P.R0))) * exp(-rn * rn * 3.0) * thin;
+
+    // Shock cells: the lip's shocks close in on a small Mach disk, behind it the gas glows, then it spreads again.
+    float shock = 0.0;
+    if (P.Cells > 0.5)
+    {
+        // A cluster's cells are as small as its nozzles.
+        float cell = P.RingCount > 0.5 ? P.Lambda * P.NozzleRadius / P.R0 : P.Lambda;
+        float jet = P.Rj * cell / P.Lambda;
+        // The disks are a little cup-shaped: further down towards the edge.
+        float u = max(x / cell - 0.22 * rs * rs / max(P.Rj * cell, 1e-3), 0.0);
+        float k = floor(u);
+        if (k < P.Cells)
+        {
+            const float at = 0.4;                         // where the disk stands in its cell
+            float f = u - k;
+            float fade = exp(-0.3 * k) * P.CellVis;
+            float w = jet * (1.0 - 0.09 * k);             // the mixing layer eats into it
+            float disk = w * lerp(0.1, 0.42, P.MachDisk) * (1.0 - 0.1 * k);
+            float cone = f < at ? lerp(w, disk, pow(f / at, 0.85)) : lerp(disk, w, pow((f - at) / (1.0 - at), 1.15));
+            float soft = 0.09 * w + 0.015 * x;
+            float lines = exp(-pow((rs - cone) / soft, 2.0)) * smoothstep(1.05 * w, 0.8 * w, rs) * (1.0 - 0.8 * smoothstep(0.0, 0.5, abs(f - at)));
+            float after = f < at ? exp(-pow((at - f) * cell / (0.15 * w + 0.5 * rs * rs / w), 2.0)) : exp(-(f - at) * cell / (0.7 * w));
+            float width = rs / max(1.25 * lerp(disk, 0.62 * w, saturate((f - at) * 1.5)), 1e-3);
+            float glow = after * exp(-pow(width, 2.0));
+            shock = fade * (0.2 * lines + (1.0 + 3.6 * P.MachDisk) * glow) * smoothstep(0.0, 0.5, P.Cells - u);
+        }
+    }
+
+    // White-hot inside, its own colour further out, and for soot dark orange at the edge.
+    float heat = saturate(inside * 1.3 - 0.35 * rn - 0.45 * s + 0.5 * rough);
+    float3 own3 = lerp(P.FlameColor, P.CoreColor, 0.5 * heat * heat);
+    own3 = lerp(own3, P.FlameColor * float3(0.95, 0.42, 0.2), P.Soot * saturate(0.25 + s) * saturate(1.7 * rn - 0.55));
+    // Something solid in its way (Cut: how far down) spreads it out over itself, hot and bright.
+    float splash = exp(-pow((P.Cut - x) / (0.7 * R), 2.0)) * exp(-0.8 * rn * rn);
+    // In the altitude cell's diffuser (Wall: its radius) it runs into the wall, and lights up there.
+    splash += 0.6 * exp(-pow((P.Wall - r) / (0.12 * P.Wall), 2.0)) * saturate(2.0 * R / P.Wall - 1.0);
+    float3 light = own3 * (flame + 0.5 * P.FlameK * splash * along) + P.CoreColor * core + P.ShockColor * (shock * P.ShockK);
+    float hides = P.Opaque * body * along * burns * (0.5 + turb) * thin * (1.0 - P.Vacuum);
+    return float4(light, hides);
+}
+
+// Along a ray (metres, plume space) from Ta to Tb: the light (rgb) and how much of what lies behind is hidden (a).
+float4 PlanetSimPlume(FPSPlume P, float3 Origin, float3 Direction, float Ta, float Tb, int Steps, float Jitter)
+{
+    float dt = (Tb - Ta) / max(Steps, 1);
+    float3 sum = 0.0;
+    float through = 1.0;
+    [loop] for (int i = 0; i < max(Steps, 1); i++)
+    {
+        float4 at = PSPlumeAt(P, Origin + (Ta + (i + Jitter) * dt) * Direction) * (dt / P.R0);
+        float left = exp(-at.a);
+        sum += through * at.rgb * (at.a > 1e-4 ? (1.0 - left) / at.a : 1.0);
+        through *= left;
+    }
+    return float4(sum, 1.0 - through);
+}
+
+// Ray o + t d against the solid truncated cone r <= A + B x, 0 <= x <= L.
+bool PSPCone(float3 o, float3 d, float A, float B, float L, out float t0, out float t1)
+{
+    t0 = 1e30;
+    t1 = -1e30;
+    float k = A + B * o.x;
+    float qa = d.y * d.y + d.z * d.z - B * B * d.x * d.x;
+    float qb = 2.0 * (o.y * d.y + o.z * d.z - B * d.x * k);
+    float qc = o.y * o.y + o.z * o.z - k * k;
+    if (abs(qa) > 1e-9)
+    {
+        float disc = qb * qb - 4.0 * qa * qc;
+        if (disc >= 0.0)
+        {
+            float sq = sqrt(disc);
+            float ta = (-qb - sq) / (2.0 * qa);
+            float tb = (-qb + sq) / (2.0 * qa);
+            float xa = o.x + ta * d.x;
+            float xb = o.x + tb * d.x;
+            if (xa >= 0.0 && xa <= L && A + B * xa >= 0.0) { t0 = min(t0, ta); t1 = max(t1, ta); }
+            if (xb >= 0.0 && xb <= L && A + B * xb >= 0.0) { t0 = min(t0, tb); t1 = max(t1, tb); }
+        }
+    }
+    if (abs(d.x) > 1e-9)
+    {
+        float tc = -o.x / d.x;
+        float2 q = o.yz + tc * d.yz;
+        if (dot(q, q) <= A * A) { t0 = min(t0, tc); t1 = max(t1, tc); }
+        tc = (L - o.x) / d.x;
+        q = o.yz + tc * d.yz;
+        float RL = A + B * L;
+        if (dot(q, q) <= RL * RL) { t0 = min(t0, tc); t1 = max(t1, tc); }
+    }
+    return t1 > t0;
+}

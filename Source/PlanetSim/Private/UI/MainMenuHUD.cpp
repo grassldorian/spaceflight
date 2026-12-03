@@ -110,6 +110,12 @@ void AMainMenuHUD::DrawHUD()
 		return;
 	}
 	Y += Step;
+	if (Button(FVector2D(PanelPos.X + 32.0f * S, Y), Size, TEXT("Engine Lab"), TEXT("Design a rocket engine, fire it on the test stand, and fly it.")))
+	{
+		APlanetSimGameMode::TravelToEngineLab(this);
+		return;
+	}
+	Y += Step;
 	const bool bHaveSave = IFileManager::Get().FileExists(*AUniverseDirector::GetSavePath(TEXT("quicksave")));
 	if (bHaveSave && Button(FVector2D(PanelPos.X + 32.0f * S, Y), Size, TEXT("Continue"), TEXT("Load the quicksave (F5 saves in flight).")))
 	{

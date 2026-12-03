@@ -31,6 +31,10 @@ VIEWS = {
     'storm': dict(alt=9000, pitch=-4, bearing=120, fov=70),
     'aurora': dict(lat=66, lon=-18, alt=200, pitch=22, bearing=10, fov=75, sunel=-35, sunaz=200, u0=0.5),
     'auroraorbit': dict(lat=54, lon=-40, alt=400000, pitch=-16, bearing=20, fov=60, sunel=-45, sunaz=200, u0=0.5),
+    # lat and lon: from the centre of the strongest tropical cyclone
+    'hurricane': dict(cyclone=1, lat=-6.5, lon=0, alt=700000, pitch=-45, bearing=0, fov=50, trace=1500, sunel=40, sunaz=70),
+    'eye': dict(cyclone=1, lat=-1.6, lon=0, alt=120000, pitch=-32, bearing=0, fov=55, trace=600, sunel=40, sunaz=70),
+    'plume': dict(u0=0.3, u2=8, exposure=0.7),
     'cirrus': dict(alt=40, pitch=40, bearing=200, fov=80),
 }
 
@@ -69,7 +73,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument('--clouds', default=os.path.join(ROOT, 'Shaders', 'Public', 'Clouds.ush'))
     a.add_argument('--noise', default=NOISE)
-    a.add_argument('--lab', default='lab.hlsl', help='aurora.hlsl for the aurora')
+    a.add_argument('--lab', default='lab.hlsl', help='aurora.hlsl for the aurora, plume.hlsl for engine flames')
     a.add_argument('--tag', default='')
     a.add_argument('--set', default='')
     a.add_argument('--sheet', default='')

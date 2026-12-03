@@ -25,6 +25,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "EngineCore",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "PlanetSimShaders",
 			"Type": "Runtime",
 			"LoadingPhase": "PostConfigInit"

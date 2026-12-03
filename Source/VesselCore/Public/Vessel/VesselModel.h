@@ -23,6 +23,13 @@ struct MassProperties {
     astro::Mat3d principalAxes;      // columns: principal axes in craft space (right-handed)
 };
 
+// How far up engines are that have just been lit, as a share of their thrust (and flow).
+struct EngineStart {
+    double liquid = 1.0;
+    double solid = 1.0;  // 0: not lit yet
+    double Of(const EngineModule& engine) const { return engine.throttleable ? liquid : solid; }
+};
+
 struct EngineOutput {
     astro::Vec3d force;    // N, craft space
     astro::Vec3d torque;   // N m about the centre of mass, craft space
@@ -91,8 +98,9 @@ public:
     // Burns all active engines for dt seconds. throttle 0..1; ambientPressure in Pa;
     // gimbalCommand is the desired torque direction in craft space with magnitude
     // 0..1 (scales the gimbal deflection). Draws propellant through crossfeed.
+    // start: engines still coming up to thrust on the pad.
     VESSELCORE_API EngineOutput UpdateEngines(double dt, double throttle, double ambientPressure,
-                                              const astro::Vec3d& gimbalCommand);
+                                              const astro::Vec3d& gimbalCommand, const EngineStart& start = {});
     // Thrust (N) all active engines would give right now at this throttle.
     VESSELCORE_API double AvailableThrust(double ambientPressure, double throttle = 1.0) const;
     // Sum of reaction-wheel torque on board, N m per axis.

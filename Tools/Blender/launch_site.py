@@ -8,7 +8,8 @@ import math
 
 import numpy as np
 
-from kit import (TAU, Model, Piece, bolt_ring, box, chamfered, cylinder, ellipsoid, flange, lathe, pipe, polar, ring, rot_z, sweep)
+from kit import (TAU, Model, Piece, bolt_ring, box, chamfered, cylinder, ellipsoid, flange, harness, hex_bolt, lathe, pipe, polar, ring, rot_z, sweep, turned,
+                 with_ends)
 
 # The pad: a mound with a flame trench through it, north to south.
 HARDSTAND = 12.0      # its top, above the ground
@@ -908,12 +909,23 @@ def engine_lab():
     return m
 
 
+STAND_MOUNT = 25.2     # the underside of the stand's thrust block
+STAND_OPENING = 4.2    # half the hole in its deck
+
+
+def _deck(z0, z1):
+    """Round three sides of the engine: open to the north, where the flame leaves and the cameras look in."""
+    h = STAND_OPENING
+    return [slab(-13.5, -h, -10.0, 10.0, z0, z1, 'Concrete', 3.0), slab(h, 13.5, -10.0, 10.0, z0, z1, 'Concrete', 3.0),
+            slab(-h, h, -10.0, -h, z0, z1, 'Concrete', 3.0)]
+
+
 def test_stand():
     """A 34 m concrete and steel stand for firing engines downwards into a flame bucket facing north."""
     m = Model()
     for x in (-10.0, 10.0):
         m.add(slab(x - 2.5, x + 2.5, -9.0, 9.0, -1.0, 20.0, 'Concrete', 3.0))
-    m.add(slab(-7.5, 7.5, -9.0, -5.0, -1.0, 20.0, 'Concrete', 3.0), slab(-13.5, 13.5, -10.0, 10.0, 20.0, 22.0, 'Concrete', 3.0))
+    m.add(slab(-7.5, 7.5, -9.0, -5.0, -1.0, 20.0, 'Concrete', 3.0), *_deck(20.0, 22.0))
     # The bucket.
     points = [(-5.0, 15.0), (-4.2, 10.0), (-2.0, 5.5), (2.0, 2.4), (7.0, 0.8), (16.0, 0.3), (30.0, 0.15)]
     for (a, b), (c, d) in zip(points, points[1:]):
@@ -927,10 +939,132 @@ def test_stand():
             m.add(beam((*a, z), (*b, z), 0.4, 0.6, 'Steel', kind='I'), beam((*a, z - 6.0 + 0.3), (*b, z - 0.3), 0.25, 0.25, 'Steel'))
         m.add(slab(-10.0, -3.5, -8.5, 8.5, z + 0.3, z + 0.36, 'Grating', 4.0), slab(3.5, 10.0, -8.5, 8.5, z + 0.3, z + 0.36, 'Grating', 4.0), handrail([(-10.2, -8.6, z + 0.36), (10.2, -8.6, z + 0.36), (10.2, 8.6, z + 0.36), (-10.2, 8.6, z + 0.36), (-10.2, -8.6, z + 0.36)], spacing=2.5))
     m.add(cylinder((-6.5, 0.0, 24.0), (-6.5, 0.0, 38.0), 1.9, 'White', 28, 0.1), cylinder((6.5, 0.0, 24.0), (6.5, 0.0, 38.0), 1.9, 'White', 28, 0.1))
-    m.add(beam((-4.0, 0.0, 27.5), (4.0, 0.0, 27.5), 1.2, 1.6, 'Steel', kind='I'), box((0.0, 0.0, 26.0), (2.4, 2.4, 1.6), 'Metal', 0.05))
+    for y in (-1.6, 1.6):
+        m.add(beam((-10.0, y, 27.5), (10.0, y, 27.5), 0.9, 1.6, 'Steel', kind='I'))
+    m.add(box((0.0, 0.0, 26.9), (3.6, 4.2, 0.5), 'Steel', 0.05), box((0.0, 0.0, STAND_MOUNT + 0.65), (2.2, 2.2, 1.0), 'Yellow', 0.05))
     m.add(stairs((14.6, -8.0, 0.2), (14.6, 8.0, 11.0), 1.4, (1, 0, 0)), stairs((16.4, 8.0, 11.0), (16.4, -8.0, 22.0), 1.4, (1, 0, 0)), slab(13.5, 17.2, 8.0, 9.6, 10.9, 11.0, 'Grating', 2.0))
     m.add(lattice(1.0, 0.4, 40.0, 52.0, 5, leg=0.14, brace=0.07, legs=3), ellipsoid((0.0, 0.0, 52.4), (0.2, 0.2, 0.3), 'Beacon', 10, 6))
     return m
+
+
+def test_cell():
+    """What is seen close up where the engine hangs: feed lines, valves, water rings, instruments. Only there in the
+    test stand's own mode (the same origin as the stand)."""
+    m = Model()
+    h, deck = STAND_OPENING, 22.0
+    # Round the opening: an edge plate with stripes, a rail, the water ring with its nozzles.
+    end = 10.0
+    m.add(box((0.0, -h - 0.1, deck + 0.02), (2.0 * h + 0.4, 0.24, 0.05), 'Yellow', 0.004), box((0.0, -h + 0.06, 21.0), (2.0 * h, 0.12, 1.96), 'Steel', 0.01))
+    m.add(handrail([(-h - 0.5, end - 0.3, deck), (-h - 0.5, -h - 0.5, deck), (h + 0.5, -h - 0.5, deck), (h + 0.5, end - 0.3, deck)], 'Yellow', spacing=1.45))
+    for k in range(12):
+        m.add(box((-h + 0.35 + 0.7 * k, -h - 0.1, deck + 0.022), (0.35, 0.241, 0.05), 'Dark', 0.0))
+    for s in (-1.0, 1.0):
+        m.add(box(((h + 0.1) * s, 0.5 * (end - h), deck + 0.02), (0.24, end + h, 0.05), 'Yellow', 0.004), box(((h - 0.06) * s, 0.5 * (end - h), 21.0), (0.12, end + h, 1.96), 'Steel', 0.01))
+        for k in range(20):
+            m.add(box(((h + 0.1) * s, -h + 0.35 + 0.7 * k, deck + 0.022), (0.241, 0.35, 0.05), 'Dark', 0.0))
+        for k in range(8):
+            m.add(box(((h - 0.2) * s, -h + 0.9 + 1.8 * k, 21.0), (0.18, 0.1, 1.7), 'Steel', 0.004))
+    m.add(ring(h - 0.35, 0.13, 20.35, 'White', 44, 12, 0.5 * TAU, 0.5 * TAU), ring(h - 0.35, 0.08, 20.75, 'White', 44, 10, 0.5 * TAU, 0.5 * TAU))
+    for k in range(19):
+        a = TAU * (0.5 + 0.5 * k / 18)
+        p, q = np.array(polar(h - 0.4, a, 20.33)), np.array(polar(h - 0.72, a, 20.1))
+        m.add(cylinder(p, q, 0.035, 'Metal', 10, 0.0, 0.05))
+    m.add(pipe_run([(h - 0.35, 0.0, 20.35), (h + 2.2, 0.0, 19.5), (h + 2.2, 0.0, 2.0)], 0.16, 'White', 3.0))
+    # The thrust block's load cells and its plate.
+    for k in range(3):
+        a = TAU * (k + 0.25) / 3
+        c = polar(0.8, a, 0.0)
+        m.add(cylinder((c[0], c[1], STAND_MOUNT + 1.1), (c[0], c[1], STAND_MOUNT + 1.46), 0.17, 'Metal', 28, 0.015), cylinder((c[0], c[1], STAND_MOUNT + 1.2), (c[0], c[1], STAND_MOUNT + 1.36), 0.2, 'LabBlue', 28, 0.01))
+        m.add(harness([(c[0], c[1] + 0.2, STAND_MOUNT + 1.28), (c[0] * 1.6, c[1] * 1.6 + 0.2, STAND_MOUNT + 1.2), (2.6, 0.4 + 0.1 * k, 26.4), (6.0, 2.6 + 0.1 * k, 26.4)], 0.012))
+    m.add(bolt_ring((0.0, 0.0, STAND_MOUNT + 0.15), (0.0, 0.0, -1.0), 0.62, 16, 0.03))
+    for x in (-1.0, 1.0):
+        for y in (-1.6, 1.6):
+            for k in range(5):
+                m.add(box((x * (1.8 + 1.7 * k), y, 27.5), (0.05, 0.84, 1.42), 'Steel', 0.004))
+    # Feed lines from the run tanks: oxidiser on the left under frosted lagging, fuel on the right.
+    for s, slot, r in ((-1.0, 'Blanket', 0.24), (1.0, 'White', 0.19)):
+        x = 6.5 * s
+        m.add(pipe([(x, 0.0, 24.0), (x, 0.0, 23.1), (3.6 * s, 0.0, 23.1), (3.6 * s, 0.0, 25.9), (1.5 * s, 0.0, 25.9)], r, slot, 0.5, 20))
+        m.add(flange((x, 0.0, 23.85), (0.0, 0.0, 1.0), 1.6 * r, 0.07, 'Metal', 14), flange((4.4 * s, 0.0, 23.1), (1.0, 0.0, 0.0), 1.6 * r, 0.07, 'Metal', 14), flange((3.6 * s, 0.0, 24.1), (0.0, 0.0, 1.0), 1.6 * r, 0.07, 'Metal', 14), flange((1.9 * s, 0.0, 25.9), (1.0, 0.0, 0.0), 1.6 * r, 0.07, 'Metal', 14))
+        # The main valve with its actuator, a bellows, a flow meter.
+        m.add(cylinder((5.45 * s - 0.28, 0.0, 23.1), (5.45 * s + 0.28, 0.0, 23.1), 1.45 * r, 'Metal', 28, 0.03), cylinder((5.45 * s, 0.0, 23.1), (5.45 * s, 0.0, 23.85), 0.09, 'Metal', 16, 0.01), cylinder((5.45 * s, -0.42, 23.95), (5.45 * s, 0.42, 23.95), 0.14, 'LabBlue' if s > 0.0 else 'Red', 24, 0.02))
+        for k in range(9):
+            m.add(ring(1.08 * r, 0.032, 24.5 + 0.07 * k, 'Metal', 32, 8).moved(None, (3.6 * s, 0.0, 0.0)))
+        m.add(cylinder((3.0 * s, 0.0, 25.9), (2.5 * s, 0.0, 25.9), 1.3 * r, 'Metal', 24, 0.02), box((2.75 * s, 0.0, 25.9 + 1.6 * r), (0.22, 0.16, 0.16), 'White', 0.01))
+        m.add(beam((4.9 * s, 0.0, 22.0), (4.9 * s, 0.0, 22.85), 0.12, 0.12, 'Steel'), box((4.9 * s, 0.0, 22.02), (0.34, 0.34, 0.04), 'Steel', 0.004))
+        m.add(pipe([(x + 0.5, 0.9, 24.4), (x + 0.5, 0.9, 22.6), (x + 0.5, 7.6, 22.6)], 0.06, 'Metal', 0.2, 12), pipe([(x + 0.8, 0.9, 24.4), (x + 0.8, 0.9, 22.4), (x + 0.8, 7.6, 22.4)], 0.04, 'Metal', 0.2, 10))
+        # Ladder up to the tank's platform.
+        for a in (-0.22, 0.22):
+            m.add(beam((x + a, 2.15, deck), (x + a, 2.15, 35.4), 0.05, 0.05, 'Yellow', caps=False))
+        for k in range(44):
+            m.add(cylinder((x - 0.22, 2.15, deck + 0.3 * (k + 1)), (x + 0.22, 2.15, deck + 0.3 * (k + 1)), 0.014, 'Yellow', 6))
+        for z in (24.6, 37.4):
+            m.add(ring(1.93, 0.05, z, 'Steel', 48, 8).moved(None, (x, 0.0, 0.0)))
+    # Gas bottles, instrument boxes and cameras on posts; floodlights.
+    for k in range(8):
+        m.add(cylinder((-11.6 + 0.42 * k, 8.2, deck + 0.1), (-11.6 + 0.42 * k, 8.2, deck + 2.1), 0.17, ('White', 'LabBlue')[k % 2], 22, 0.06))
+    m.add(box((-10.1, 8.45, deck + 1.2), (3.6, 0.05, 0.08), 'Steel', 0.005), box((-10.1, 8.45, deck + 0.5), (3.6, 0.05, 0.08), 'Steel', 0.005))
+    for k in range(4):
+        m.add(box((8.3 + 0.95 * k, 8.4, deck + 1.0), (0.85, 0.5, 1.9), 'White', 0.02), box((8.3 + 0.95 * k, 8.14, deck + 1.0), (0.75, 0.02, 1.75), 'White', 0.005), box((8.6 + 0.95 * k, 8.12, deck + 1.1), (0.03, 0.04, 0.2), 'Dark', 0.004))
+    for x, y in ((5.6, -5.6), (-5.6, 5.6), (5.6, 5.6)):
+        m.add(cylinder((x, y, deck), (x, y, deck + 1.5), 0.05, 'Steel', 14), box((x, y, deck + 0.01), (0.3, 0.3, 0.03), 'Steel', 0.004))
+        d = np.array([-x, -y, 0.0]) / math.hypot(x, y)
+        side = np.array([-d[1], d[0], 0.0])
+        turn = np.column_stack([d, side, (0.0, 0.0, 1.0)])
+        m.add(box((x, y, deck + 1.62), (0.42, 0.22, 0.24), 'White', 0.02, turn), cylinder(np.array([x, y, deck + 1.62]) + 0.2 * d, np.array([x, y, deck + 1.62]) + 0.3 * d, 0.075, 'Dark', 18, 0.01))
+    for x, y in ((-9.6, -8.1), (9.6, -8.1), (-9.6, 8.1), (9.6, 8.1)):
+        m.add(lamp_head((x, y, 33.0), (-x, -y, -11.0), 0.8, 0.5), lamp_head((x, y, 27.2), (-x, -y, -5.0), 0.8, 0.5))
+    # Trays of cables along the girders.
+    for y in (-2.2, 2.3):
+        m.add(box((0.0, y, 26.55), (19.0, 0.4, 0.03), 'Grating', 0.0))
+        for k in range(5):
+            m.add(cylinder((-9.5, y - 0.14 + 0.07 * k, 26.6), (9.5, y - 0.14 + 0.07 * k, 26.6), 0.026, ('Rubber', 'Dark', 'Red', 'Rubber', 'LabBlue')[k], 8))
+    return m
+
+
+def test_adapter():
+    """A metre of the frame between the thrust block and a shorter engine; the game stretches it."""
+    m = Model()
+    for a in (-0.34, 0.34):
+        for b in (-0.34, 0.34):
+            m.add(beam((a, b, 0.0), (a, b, 1.0), 0.12, 0.12, 'Yellow', caps=False))
+    for s in (-0.34, 0.34):
+        m.add(beam((-0.34, s, 0.06), (0.34, s, 0.94), 0.07, 0.07, 'Yellow', caps=False), beam((s, 0.34, 0.06), (s, -0.34, 0.94), 0.07, 0.07, 'Yellow', caps=False))
+    m.add(box((0.0, 0.0, 0.02), (0.9, 0.9, 0.04), 'Metal', 0.004), box((0.0, 0.0, 0.98), (1.0, 1.0, 0.04), 'Metal', 0.004))
+    return m
+
+
+SHELL = (3.75, 14.6, 26.2)     # the altitude cell: its radius, its lower end and its top
+
+
+def test_shell():
+    """An eighth of the altitude cell, round the engine (the game hides the ones towards the camera)."""
+    m = Model()
+    r, low, high = SHELL
+    arc, start = TAU / 8.0, -TAU / 16.0
+    wall = [(r - 0.35, low), (r - 0.35, 16.6), (r, 17.6), (r, 25.0), (r - 0.5, 25.8), (2.3, high)]
+    m.add(lathe(wall, 'Steel', 16, start, arc).looking((1, 0, 0)), lathe([(a - 0.06, z) for a, z in wall], 'Metal', 16, start, arc).looking((-1, 0, 0)))
+    for z in (17.8, 19.4, 22.6, 24.6):
+        m.add(rim_arc(r + 0.01, r + 0.16, z, z + 0.06, start, arc))
+    for s in (-1.0, 1.0):
+        a = s * (0.5 * arc - 0.012)
+        for z0, z1 in ((17.7, 24.9),):
+            p, q = np.array(polar(r + 0.07, a, z0)), np.array(polar(r + 0.07, a, z1))
+            m.add(beam(p, q, 0.05, 0.16, 'White', up=polar(1.0, a, 0.0)))
+            for k in range(18):
+                c = np.array(polar(r + 0.09, a, z0 + 0.2 + 0.4 * k))
+                d = np.array([-math.sin(a), math.cos(a), 0.0]) * -s
+                m.add(hex_bolt(c + 0.02 * d, d, 0.025, 0.025))
+    # A round window, and the cooling water's pipes on the diffuser.
+    c = np.array([r, 0.0, 23.6])
+    m.add(cylinder(c - (0.1, 0.0, 0.0), c + (0.1, 0.0, 0.0), 0.42, 'White', 40, 0.02), cylinder(c + (0.1, 0.0, 0.0), c + (0.108, 0.0, 0.0), 0.3, 'Glass', 36), bolt_ring(c + (0.1, 0.0, 0.0), (1.0, 0.0, 0.0), 0.36, 14, 0.02))
+    for z in (14.8, 15.4, 16.0, 16.6):
+        m.add(ring(r - 0.28, 0.07, z, 'White', 16, 8, start, arc))
+    return m
+
+
+def rim_arc(inner, outer, z0, z1, start, arc, slot='White'):
+    return lathe([(inner, z0), (outer, z0), (outer, z1), (inner, z1)], slot, 16, start, arc).looking((1, 0, 0))
 
 
 # --- The high bay (the hangar's room) ---------------------------------------------------
@@ -1118,6 +1252,315 @@ def bay_roof():
     return m
 
 
+# --- The Engine Lab's hall ---------------------------------------------------------------
+
+LAB_X, LAB_Y, LAB_HIGH = 18.0, 13.0, 15.0   # half its length and width, and its height
+LAB_RAIL = 12.0        # the crane's rails
+LAB_PLINTH = (3.2, 0.3)
+
+
+def _lab_wall(half, openings=()):
+    """A wall of white insulated panels between columns, seen from -y. openings: (x0, x1, z0, z1) left free."""
+    m = Model()
+    m.add(quad((-half, 0.12, 0.0), (half, 0.12, 0.0), (half, 0.12, LAB_HIGH), (-half, 0.12, LAB_HIGH), 'Dark', (0, -1, 0), 2.0))
+    count = int(round(2.0 * half / 3.0))
+    width = 2.0 * half / count
+    rows = [(0.25, 1.25), (1.25, 4.0), (4.0, 6.75), (6.75, 9.5), (9.5, 12.25), (12.25, LAB_HIGH)]
+    for i in range(count):
+        x0, x1 = -half + width * i, -half + width * (i + 1)
+        for j, (z0, z1) in enumerate(rows):
+            if any(x0 < b - 0.1 and x1 > a + 0.1 and z0 < d - 0.1 and z1 > c + 0.1 for a, b, c, d in openings):
+                continue
+            m.add(box((0.5 * (x0 + x1), 0.05, 0.5 * (z0 + z1)), (width - 0.016, 0.1, z1 - z0 - 0.016), 'LabBlue' if j == 0 else 'LabPanel', 0.008, None, 1))
+    m.add(box((0.0, 0.03, 0.12), (2.0 * half, 0.1, 0.24), 'Dark', 0.01))
+    for x in np.arange(-half, half + 0.1, 6.0):
+        if any(a < x < b and c < 1.0 for a, b, c, d in openings):
+            continue
+        m.add(beam((x, -0.22, 0.0), (x, -0.22, LAB_HIGH), 0.34, 0.42, 'Steel', up=(0, 1, 0), kind='I', caps=False), box((x, -0.22, 0.02), (0.6, 0.6, 0.04), 'Steel', 0.005))
+        m.add(box((x, -0.22, 1.05), (0.36, 0.46, 0.7), 'Yellow', 0.01))
+    return m
+
+
+def _bench(x, y=-0.75, wide=2.4, seed=0):
+    """A workbench against the wall, with a board of tools over it and things on it."""
+    random = np.random.default_rng(seed)
+    out = [box((x, y, 0.9), (wide, 0.8, 0.05), 'LabPanel', 0.01), box((x, y, 0.86), (wide - 0.06, 0.74, 0.05), 'Steel', 0.005)]
+    for s in (-1.0, 1.0):
+        for d in (-0.34, 0.34):
+            out.append(beam((x + s * (0.5 * wide - 0.06), y + d, 0.0), (x + s * (0.5 * wide - 0.06), y + d, 0.86), 0.06, 0.06, 'Steel', caps=False))
+    out.append(box((x, y + 0.02, 0.25), (wide - 0.14, 0.66, 0.03), 'Steel', 0.005))
+    out.append(box((x - 0.28 * wide, y - 0.04, 0.63), (0.5, 0.68, 0.42), 'Red', 0.01))
+    for k in range(3):
+        out.append(box((x - 0.28 * wide, y - 0.39, 0.5 + 0.14 * k), (0.44, 0.015, 0.012), 'Metal', 0.0))
+    out.append(box((x, y + 0.42, 1.62), (wide, 0.04, 0.9), 'LabBlue', 0.01))
+    for k in range(int(wide / 0.17)):
+        at = x - 0.5 * wide + 0.12 + 0.17 * k
+        long = random.uniform(0.12, 0.34)
+        top = 1.95 - random.uniform(0.0, 0.06)
+        out.append(box((at, y + 0.385, top - 0.5 * long), (0.025, 0.02, long), 'Metal', 0.004, None, 1))
+        out.append(box((at, y + 0.38, top - long - 0.03), (random.uniform(0.04, 0.08), 0.025, 0.06), 'Metal' if random.random() < 0.6 else 'Red', 0.006, None, 1))
+    out.append(box((x, y + 0.2, 2.2), (wide, 0.16, 0.05), 'White', 0.01))
+    out.append(box((x, y + 0.2, 2.172), (wide - 0.08, 0.1, 0.006), 'Lamp', 0.0))
+    kind = seed % 4
+    if kind == 0:     # a turbopump, opened
+        out += [turned([(0.0, 0.0), (0.16, 0.0), (0.19, 0.04), (0.19, 0.12), (0.12, 0.16), (0.09, 0.3), (0.13, 0.33), (0.13, 0.42), (0.05, 0.46), (0.0, 0.46)], (x + 0.2, y, 1.14), (1.0, 0.1, 0.0), 'Metal', 32)]
+        out.append(ring(0.2, 0.045, 0.0, 'Metal', 32, 10).moved(np.array([[0.0, 0, 1.0], [0, 1.0, 0], [-1.0, 0, 0]]), (x + 0.28, y, 1.14)))
+        out += [box((x + 0.42, y, 0.955), (0.5, 0.3, 0.06), 'Dark', 0.01), box((x + 0.28, y, 1.0), (0.08, 0.24, 0.1), 'Steel', 0.01), box((x + 0.58, y, 1.0), (0.08, 0.2, 0.1), 'Steel', 0.01)]
+    elif kind == 1:   # screens
+        for s in (-0.32, 0.32):
+            out += [box((x + s, y + 0.12, 1.28), (0.6, 0.03, 0.36), 'Dark', 0.008), box((x + s, y + 0.102, 1.28), (0.57, 0.004, 0.33), 'Screen', 0.0), box((x + s, y + 0.14, 1.02), (0.05, 0.03, 0.2), 'Dark', 0.004), box((x + s, y + 0.12, 0.935), (0.24, 0.18, 0.015), 'Dark', 0.004)]
+        out.append(box((x, y - 0.18, 0.935), (0.46, 0.15, 0.02), 'Dark', 0.004))
+    elif kind == 2:   # an injector's face and a valve
+        out += [turned([(0.0, 0.0), (0.2, 0.0), (0.22, 0.02), (0.22, 0.06), (0.17, 0.08), (0.17, 0.13), (0.0, 0.15)], (x + 0.15, y, 0.925), (0.0, 0.0, 1.0), 'Copper', 40)]
+        out += [cylinder((x + 0.62, y, 0.925), (x + 0.62, y, 1.15), 0.07, 'Metal', 20, 0.01), cylinder((x + 0.5, y, 1.02), (x + 0.74, y, 1.02), 0.045, 'Metal', 16, 0.006), box((x + 0.62, y, 1.2), (0.12, 0.12, 0.12), 'LabBlue', 0.01)]
+    else:             # boxes
+        for k in range(4):
+            out.append(box((x - 0.1 + 0.3 * k, y + 0.1, 1.01), (0.26, 0.36, 0.16), 'LabBlue' if k % 2 else 'Yellow', 0.012))
+    return out
+
+
+def _chest(x, y=-0.55):
+    """A tall tool chest on wheels."""
+    out = [box((x, y, 0.72), (1.0, 0.6, 1.2), 'Red', 0.02), box((x, y, 1.34), (1.04, 0.64, 0.04), 'Dark', 0.01)]
+    for k in range(6):
+        out += [box((x, y - 0.303, 0.24 + 0.19 * k), (0.94, 0.012, 0.17), 'Red', 0.006, None, 1), box((x, y - 0.315, 0.29 + 0.19 * k), (0.84, 0.02, 0.018), 'Metal', 0.003, None, 1)]
+    for a in (-0.4, 0.4):
+        for b in (-0.22, 0.22):
+            out.append(cylinder((x + a - 0.025, y + b, 0.06), (x + a + 0.025, y + b, 0.06), 0.06, 'Rubber', 14, 0.01))
+    return out
+
+
+def _rack(x, y=-0.62, seed=1):
+    """Shelves of parts: pipes, domes, boxes."""
+    random = np.random.default_rng(seed)
+    out = []
+    for a in (-1.35, 1.35):
+        for b in (-0.4, 0.4):
+            out.append(beam((x + a, y + b, 0.0), (x + a, y + b, 3.6), 0.07, 0.07, 'LabBlue'))
+    for z in (0.25, 1.15, 2.05, 2.95):
+        out += [box((x, y, z), (2.7, 0.84, 0.04), 'Steel', 0.004), beam((x - 1.35, y - 0.41, z - 0.05), (x + 1.35, y - 0.41, z - 0.05), 0.03, 0.1, 'Yellow', caps=False)]
+        at = x - 1.2
+        while at < x + 1.0:
+            kind = random.integers(0, 4)
+            if kind == 0:
+                w = random.uniform(0.3, 0.6)
+                h = random.uniform(0.2, 0.5)
+                out.append(box((at + 0.5 * w, y, z + 0.025 + 0.5 * h), (w, 0.6, h), 'LabBlue' if random.random() < 0.4 else 'White', 0.015))
+                at += w + 0.06
+            elif kind == 1:
+                r = random.uniform(0.12, 0.22)
+                out.append(turned([(0.0, 0.0), (r, 0.0), (r, 0.03), (0.92 * r, 0.05), (0.8 * r, 0.4 * r + 0.05), (0.4 * r, 0.75 * r + 0.05), (0.0, 0.85 * r + 0.05)], (at + r, y, z + 0.02), (0.0, 0.0, 1.0), 'Metal', 28))
+                at += 2.0 * r + 0.06
+            elif kind == 2:
+                r = random.uniform(0.03, 0.06)
+                for k in range(4):
+                    out.append(cylinder((at + r + (2.0 * r + 0.015) * k, y - 0.38, z + 0.02 + r), (at + r + (2.0 * r + 0.015) * k, y + 0.38, z + 0.02 + r), r, 'Metal', 14))
+                at += 8.0 * r + 0.12
+            else:
+                r = random.uniform(0.1, 0.17)
+                out.append(ring(r, 0.035, z + 0.06, 'Metal', 28, 8).moved(None, (at + r + 0.035, y - 0.05, 0.0)))
+                at += 2.0 * r + 0.14
+    return out
+
+
+def _bottles(x, y=-0.5, count=5):
+    out = []
+    for k in range(count):
+        out += [cylinder((x + 0.28 * k, y, 0.02), (x + 0.28 * k, y, 1.45), 0.115, ('White', 'LabBlue', 'Red')[k % 3], 20, 0.04), cylinder((x + 0.28 * k, y, 1.45), (x + 0.28 * k, y, 1.62), 0.04, 'Metal', 12, 0.01)]
+    out.append(box((x + 0.14 * (count - 1), y - 0.14, 1.0), (0.28 * count, 0.02, 0.05), 'Steel', 0.004))
+    return out
+
+
+def _cabinets(x, count, y=-0.5):
+    out = []
+    for k in range(count):
+        out += [box((x + 0.82 * k, y, 1.06), (0.8, 0.6, 2.1), 'White', 0.015), box((x + 0.82 * k, y - 0.303, 1.06), (0.72, 0.01, 1.98), 'White', 0.004), box((x + 0.82 * k + 0.29, y - 0.315, 1.1), (0.025, 0.03, 0.2), 'Dark', 0.004)]
+        if k % 2 == 0:
+            out.append(box((x + 0.82 * k, y - 0.31, 1.62), (0.4, 0.008, 0.26), 'Screen', 0.0))
+        for j in range(3):
+            out.append(box((x + 0.82 * k - 0.2 + 0.12 * j, y - 0.312, 1.4), (0.03, 0.02, 0.03), ('Beacon', 'Yellow', 'White')[j], 0.0))
+    return out
+
+
+def lab_back_wall():
+    """The long wall behind the engine: a glazed control room on a gallery, benches and racks under it."""
+    m = _lab_wall(LAB_X, ((-6.0, 6.0, 5.0, 8.3),))
+    # The control room: a window over the hall.
+    m.add(box((0.0, -0.75, 4.35), (13.0, 1.9, 0.24), 'White', 0.02), box((0.0, -0.75, 8.3), (13.0, 1.9, 0.24), 'White', 0.02))
+    m.add(box((0.0, 0.05, 8.95), (11.98, 0.1, 1.08), 'LabPanel', 0.008), box((0.0, 0.05, 4.2), (11.98, 0.1, 0.4), 'LabPanel', 0.008))
+    for x in (-6.4, 6.4):
+        m.add(box((x, -0.75, 6.33), (0.2, 1.9, 3.74), 'White', 0.02))
+    m.add(quad((-6.3, -1.45, 5.2), (6.3, -1.45, 5.2), (6.3, -1.62, 8.18), (-6.3, -1.62, 8.18), 'Windows', (0, -1, 0), 1.5), box((0.0, -1.45, 4.83), (12.6, 0.12, 0.74), 'LabBlue', 0.01))
+    for x in np.arange(-6.3, 6.31, 1.8):
+        m.add(beam((x, -1.5, 5.2), (x, -1.67, 8.18), 0.06, 0.08, 'White', up=(1, 0, 0), caps=False))
+    m.add(beam((-6.3, -1.5, 5.2), (6.3, -1.5, 5.2), 0.08, 0.06, 'White', caps=False))
+    for x in (-5.2, 0.0, 5.2):
+        m.add(beam((x, -1.5, 4.2), (x, -0.1, 2.9), 0.16, 0.16, 'Steel'))
+    # Galleries on both sides of it, and the stairs down.
+    for s in (-1.0, 1.0):
+        m.add(slab(min(6.5 * s, LAB_X * s), max(6.5 * s, LAB_X * s), -1.6, -0.1, 4.32, 4.4, 'Grating', 3.0), beam((6.5 * s, -1.6, 4.3), (LAB_X * s, -1.6, 4.3), 0.1, 0.24, 'Steel', kind='C', caps=False), handrail([(6.5 * s, -1.55, 4.4), (LAB_X * s, -1.55, 4.4)], 'Yellow', spacing=1.9))
+        for x in (9.0, 12.0, 15.0):
+            m.add(beam((x * s, -1.5, 4.2), (x * s, -0.1, 3.0), 0.1, 0.1, 'Steel'))
+    for k, x in enumerate((-16.2, -13.3)):
+        m.add(_rack(x, seed=20 + k))
+    for k, x in enumerate((-10.2, -7.4, -4.6)):
+        m.add(_bench(x, seed=k))
+    m.add(_chest(-2.5), _chest(-1.3), _cabinets(0.4, 6), _bench(7.0, seed=5), _bench(10.0, seed=3), _bottles(12.2), _rack(15.6, seed=31))
+    # Ducts and pipes high up.
+    m.add(pipe_run([(-LAB_X, -0.62, 10.6), (LAB_X, -0.62, 10.6)], 0.32, 'Metal', 3.0), pipe_run([(-LAB_X, -0.5, 9.75), (LAB_X, -0.5, 9.75)], 0.09, 'LabBlue', 3.0), pipe_run([(-LAB_X, -0.5, 9.45), (LAB_X, -0.5, 9.45)], 0.06, 'Red', 3.0))
+    return m
+
+
+def lab_front_wall():
+    """The long wall opposite: tall windows, benches."""
+    windows = [(-12.0, -6.0), (-6.0, 0.0), (0.0, 6.0), (6.0, 12.0)]
+    m = _lab_wall(LAB_X, [(a, b, 4.0, 9.5) for a, b in windows])
+    for a, b in windows:
+        m.add(quad((a, 0.06, 4.0), (b, 0.06, 4.0), (b, 0.06, 9.5), (a, 0.06, 9.5), 'Daylight', (0, -1, 0), 2.0))
+        for x in np.arange(a, b + 0.1, 1.5):
+            m.add(beam((x, -0.02, 4.0), (x, -0.02, 9.5), 0.07, 0.12, 'White', up=(0, 1, 0), caps=False))
+        for z in (4.0, 5.83, 7.67, 9.5):
+            m.add(beam((a, -0.02, z), (b, -0.02, z), 0.12, 0.07, 'White', caps=False))
+    for k, x in enumerate((-15.5, -12.6, -9.7, -6.6)):
+        m.add(_bench(x, seed=40 + k))
+    m.add(_chest(-4.5), _bench(-1.5, seed=45), _bench(1.4, seed=47), _rack(5.2, seed=51), _rack(8.2, seed=52), _cabinets(10.6, 4), _bottles(15.0, count=7))
+    m.add(pipe_run([(-LAB_X, -0.5, 10.6), (LAB_X, -0.5, 10.6)], 0.14, 'White', 3.0), pipe_run([(-LAB_X, -0.5, 10.2), (LAB_X, -0.5, 10.2)], 0.09, 'LabBlue', 3.0))
+    return m
+
+
+def lab_side_wall():
+    """A short wall with a rolling door tall enough for the biggest engines."""
+    m = _lab_wall(LAB_Y, ((-4.0, 4.0, 0.0, 9.5),))
+    z = 0.06
+    while z < 9.4:
+        m.add(box((0.0, 0.06, z + 0.145), (8.1, 0.08, 0.28), 'DoorPanel', 0.02, None, 1))
+        z += 0.295
+    for s in (-1.0, 1.0):
+        m.add(box((4.25 * s, -0.1, 4.9), (0.5, 0.45, 9.8), 'Yellow', 0.02))
+        for k in range(8):
+            m.add(box((4.25 * s, -0.1, 0.3 + 0.62 * k), (0.51, 0.46, 0.3), 'Dark', 0.018))
+        m.add(lamp_head((6.0 * s, -0.5, 10.3), (-0.3 * s, -1.0, -0.8), 0.7, 0.45))
+    m.add(box((0.0, -0.2, 10.0), (9.6, 0.9, 0.85), 'Steel', 0.03), box((0.0, -0.15, 0.06), (8.1, 0.14, 0.12), 'Yellow', 0.01))
+    m.add(box((-7.6, -0.02, 1.1), (1.1, 0.1, 2.2), 'LabBlue', 0.01), box((-7.6, -0.02, 2.28), (1.3, 0.14, 0.14), 'White', 0.01), box((-7.2, -0.1, 1.05), (0.12, 0.06, 0.03), 'Metal', 0.005), box((-7.6, -0.08, 2.6), (0.5, 0.08, 0.2), 'Screen', 0.01))
+    m.add(cylinder((-8.7, -0.28, 0.5), (-8.7, -0.28, 1.0), 0.09, 'Red', 18, 0.03), cylinder((-8.7, -0.28, 1.0), (-8.7, -0.28, 1.1), 0.03, 'Dark', 10))
+    m.add(_cabinets(6.6, 3), _bottles(9.4), _chest(-10.3))
+    return m
+
+
+def lab_floor():
+    """Poured epoxy with marked lanes and a plinth under the crane for the engine."""
+    m = Model()
+    radius, high = LAB_PLINTH
+    m.add(sheet(lambda s, t: (s, t, 0.0), (-LAB_X, LAB_X), (-LAB_Y, LAB_Y), 'Epoxy', 1.3).looking((0, 0, 1)))
+    m.add(lathe([(radius + 0.02, 0.0), (radius + 0.02, 0.05), (radius, 0.07), (radius, high - 0.03), (radius - 0.03, high), (0.0, high)], 'LabPanel', 96))
+    m.add(lathe([(radius + 0.004, 0.09), (radius + 0.012, 0.1), (radius + 0.012, 0.15), (radius + 0.004, 0.16)], 'Lamp', 96))
+    m.add(lathe([(radius - 0.35, high + 0.003), (radius - 0.25, high + 0.003)], 'LabBlue', 96).looking((0, 0, 1)), lathe([(0.55, high + 0.003), (0.6, high + 0.003)], 'LabBlue', 64).looking((0, 0, 1)))
+    for k in range(4):
+        a = TAU * k / 4
+        m.add(box((1.75 * math.cos(a), 1.75 * math.sin(a), high + 0.002), (2.1, 0.035, 0.004), 'LabBlue', 0.0, rot_z(a)))
+    for r0, r1 in ((4.6, 4.72),):
+        m.add(lathe([(r0, 0.006), (r1, 0.006)], 'Yellow', 96).looking((0, 0, 1)))
+    for s in (-1.0, 1.0):
+        m.add(box((0.0, 9.8 * s, 0.004), (2.0 * LAB_X, 0.12, 0.006), 'Yellow', 0.0))
+        m.add(box((14.0 * s, 0.0, 0.004), (0.12, 19.6, 0.006), 'Yellow', 0.0))
+        m.add(box((0.0, 7.4 * s, 0.006), (26.0, 0.3, 0.016), 'Grating', 0.0))
+    return m
+
+
+def lab_roof():
+    """White steel under a white deck, rows of light panels, and the crane that holds the engine."""
+    m = Model()
+    z = LAB_HIGH
+    m.add(quad((-LAB_X, -LAB_Y, z), (LAB_X, -LAB_Y, z), (LAB_X, LAB_Y, z), (-LAB_X, LAB_Y, z), 'Corrugated', (0, 0, -1), 3.0))
+    for x in np.arange(-15.0, 15.1, 6.0):
+        m.add(beam((x, -LAB_Y, z - 0.2), (x, LAB_Y, z - 0.2), 0.22, 0.3, 'White', kind='I', caps=False), beam((x, -LAB_Y, z - 1.1), (x, LAB_Y, z - 1.1), 0.18, 0.2, 'White', kind='I', caps=False))
+        for k in range(13):
+            a, b = -LAB_Y + 2.0 * k, -LAB_Y + 2.0 * (k + 1)
+            m.add(beam((x, a, z - 1.1 if k % 2 else z - 0.2), (x, b, z - 0.2 if k % 2 else z - 1.1), 0.09, 0.09, 'White', caps=False))
+    for y in (-9.6, -4.8, 0.0, 4.8, 9.6):
+        for x in (-12.0, -6.0, 0.0, 6.0, 12.0):
+            m.add(box((x, y, z - 1.28), (4.6, 0.85, 0.08), 'White', 0.02), box((x, y, z - 1.325), (4.46, 0.72, 0.012), 'Lamp', 0.0))
+    rail = LAB_RAIL
+    for s in (-1.0, 1.0):
+        m.add(beam((-LAB_X, (LAB_Y - 0.9) * s, rail - 0.35), (LAB_X, (LAB_Y - 0.9) * s, rail - 0.35), 0.3, 0.7, 'Steel', kind='I', caps=False), box((0.0, (LAB_Y - 0.9) * s, rail + 0.03), (2.0 * LAB_X, 0.07, 0.07), 'Metal', 0.0))
+        for x in np.arange(-LAB_X, LAB_X + 0.1, 6.0):
+            m.add(beam((x, (LAB_Y - 0.1) * s, rail - 1.3), (x, (LAB_Y - 1.0) * s, rail - 0.75), 0.2, 0.24, 'Steel'))
+        # The bridge's girders and its end carriages.
+        m.add(beam((0.85 * s, -LAB_Y + 0.7, rail + 0.6), (0.85 * s, LAB_Y - 0.7, rail + 0.6), 0.42, 0.95, 'Yellow'), box((0.0, (LAB_Y - 0.9) * s, rail + 0.3), (3.4, 0.34, 0.45), 'Yellow', 0.03))
+        for x in (-1.3, 1.3):
+            m.add(cylinder((x, (LAB_Y - 0.9) * s - 0.1, rail + 0.14), (x, (LAB_Y - 0.9) * s + 0.1, rail + 0.14), 0.15, 'Metal', 20, 0.01))
+    # The trolley over the middle.
+    m.add(box((0.0, 0.0, rail + 1.2), (2.3, 1.9, 0.22), 'Yellow', 0.03), cylinder((-0.55, -0.35, rail + 1.55), (0.55, -0.35, rail + 1.55), 0.24, 'Dark', 24, 0.02), cylinder((0.6, -0.35, rail + 1.55), (1.05, -0.35, rail + 1.55), 0.19, 'LabBlue', 20, 0.03), box((-0.2, 0.55, rail + 1.5), (1.1, 0.5, 0.42), 'White', 0.02))
+    m.add(handrail([(1.2, -LAB_Y + 1.2, rail + 1.05), (1.2, LAB_Y - 1.2, rail + 1.05)], 'Yellow', spacing=2.0))
+    return m
+
+
+def lab_hook():
+    """The crane's hook and the lifting plate bolted to an engine's mount. Its origin is the mount's face."""
+    m = Model()
+    m.add(cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 0.045), 0.17, 'Yellow', 40, 0.006), bolt_ring((0.0, 0.0, 0.045), (0.0, 0.0, 1.0), 0.135, 8, 0.016), box((0.0, 0.0, 0.14), (0.05, 0.2, 0.2), 'Yellow', 0.015))
+    shackle = [(0.075 * math.cos(a), 0.0, 0.3 + 0.085 * math.sin(a)) for a in np.linspace(0.0, math.pi, 13)]
+    m.add(sweep(np.array([(0.075, 0.0, 0.19)] + shackle + [(-0.075, 0.0, 0.19)]), 0.017, 'Metal', 12), cylinder((-0.1, 0.0, 0.19), (0.1, 0.0, 0.19), 0.018, 'Metal', 14, 0.003))
+    hook = [(0.075 * math.cos(a), 0.075 * math.sin(a)) for a in np.linspace(-0.25 * math.pi - math.pi, 0.4 * math.pi, 19)]
+    m.add(sweep(np.array([(0.0, 0.0, 0.66), (0.0, 0.0, 0.58), (0.0, -0.03, 0.53)] + [(0.0, y, 0.43 + z) for y, z in hook]), 0.03, 'Dark', 14))
+    m.add(box((0.0, 0.0, 0.92), (0.2, 0.46, 0.5), 'Yellow', 0.05), cylinder((0.0, 0.0, 0.62), (0.0, 0.0, 0.7), 0.05, 'Metal', 20, 0.008))
+    for s in (-1.0, 1.0):
+        m.add(cylinder((-0.11 * s, 0.0, 0.95), (-0.13 * s, 0.0, 0.95), 0.1, 'Dark', 24, 0.005))
+        for k in range(3):
+            m.add(box((0.101 * s, -0.14 + 0.14 * k, 0.78), (0.004, 0.07, 0.1), 'Dark', 0.0, None))
+    return m
+
+
+def lab_cable():
+    """A metre of the crane's four ropes; the game stretches it."""
+    m = Model()
+    for x in (-0.035, 0.035):
+        for y in (-0.15, 0.15):
+            m.add(cylinder((x, y, 0.0), (x, y, 1.0), 0.008, 'Dark', 8))
+    return m
+
+
+def lab_furniture():
+    """What stands about in the hall: a work stair, a bell on its cart, a stand of instruments."""
+    m = Model()
+    # The work stair, by the plinth.
+    x0, y0 = 5.6, 1.5
+    for k in range(7):
+        m.add(box((x0 + 0.28 * k, y0, 0.3 * (k + 1)), (0.3, 0.9, 0.04), 'Grating', 0.0))
+    for s in (-0.47, 0.47):
+        m.add(beam((x0 - 0.15, y0 + s, 0.1), (x0 + 1.9, y0 + s, 2.2), 0.05, 0.16, 'Yellow'), beam((x0 + 1.9, y0 + s, 0.1), (x0 + 1.9, y0 + s, 3.2), 0.06, 0.06, 'Yellow'), beam((x0 + 3.0, y0 + s, 0.1), (x0 + 3.0, y0 + s, 3.2), 0.06, 0.06, 'Yellow'), beam((x0 - 0.15, y0 + s, 0.1), (x0 + 3.0, y0 + s, 0.1), 0.06, 0.06, 'Yellow'))
+        m.add(beam((x0 - 0.1, y0 + s, 1.1), (x0 + 1.9, y0 + s, 3.2), 0.045, 0.045, 'Yellow'), beam((x0 + 1.9, y0 + s, 3.2), (x0 + 3.0, y0 + s, 3.2), 0.045, 0.045, 'Yellow'), beam((x0 + 1.9, y0 + s, 2.7), (x0 + 3.0, y0 + s, 2.7), 0.04, 0.04, 'Yellow'), beam((x0 + 1.9, y0 + s, 0.2), (x0 + 3.0, y0 + s, 2.1), 0.04, 0.04, 'Yellow'))
+        for k in (0, 1):
+            m.add(cylinder((x0 + 0.2 + 2.6 * k, y0 + s - 0.04, 0.1), (x0 + 0.2 + 2.6 * k, y0 + s + 0.04, 0.1), 0.1, 'Rubber', 18, 0.015))
+    m.add(box((x0 + 2.45, y0, 2.2), (1.15, 0.95, 0.05), 'DeckPlate', 0.01))
+    # A bell on a cart.
+    cx, cy = -9.0, 4.4
+    m.add(box((cx, cy, 0.42), (2.1, 2.1, 0.12), 'LabBlue', 0.02))
+    for a in (-0.85, 0.85):
+        for b in (-0.85, 0.85):
+            m.add(cylinder((cx + a - 0.04, cy + b, 0.13), (cx + a + 0.04, cy + b, 0.13), 0.13, 'Rubber', 18, 0.02), box((cx + a, cy + b, 0.31), (0.12, 0.12, 0.12), 'Steel', 0.01))
+    bell = [(0.9 * math.sqrt(1.0 - 0.94 * t), 0.5 + 1.7 * t) for t in np.linspace(0.0, 1.0, 20)]
+    pieces = [lathe(bell + [(0.3, 2.28), (0.36, 2.36), (0.36, 2.7), (0.3, 2.8)], 'Copper', 72), lathe([(r - 0.012, z) for r, z in bell], 'Copper', 72), cylinder((0.0, 0.0, 2.78), (0.0, 0.0, 2.84), 0.38, 'Metal', 48, 0.008)]
+    pieces += [ring(0.9 * math.sqrt(1.0 - 0.94 * t) + 0.01, 0.02, 0.5 + 1.7 * t, 'Metal', 72, 8) for t in (0.0, 0.12, 0.26, 0.42, 0.6)]
+    m.add(*(p.moved(None, (cx, cy, 0.0)) for p in pieces))
+    # Instruments on wheels, with cables to the plinth.
+    ix, iy = -4.9, -2.4
+    turn = rot_z(0.55)
+    for piece in (box((0.0, 0.0, 0.95), (0.7, 0.6, 1.5), 'White', 0.02), box((-0.0, -0.305, 1.35), (0.6, 0.012, 0.5), 'Dark', 0.004), box((0.0, -0.313, 1.35), (0.55, 0.004, 0.42), 'Screen', 0.0), box((0.0, -0.31, 0.9), (0.6, 0.02, 0.26), 'Dark', 0.004), box((0.0, -0.36, 1.03), (0.62, 0.16, 0.03), 'Dark', 0.006)):
+        m.add(piece.moved(turn, (ix, iy, 0.0)))
+    for a, b in ((-0.3, -0.25), (0.3, -0.25), (-0.3, 0.25), (0.3, 0.25)):
+        at = turn @ np.array([a, b, 0.0])
+        m.add(cylinder((ix + at[0] - 0.02, iy + at[1], 0.07), (ix + at[0] + 0.02, iy + at[1], 0.07), 0.07, 'Rubber', 14, 0.01), box((ix + at[0], iy + at[1], 0.16), (0.06, 0.06, 0.08), 'Steel', 0.004))
+    for k in range(3):
+        m.add(pipe([(ix + 0.1, iy + 0.3, 0.3), (ix + 0.2, iy + 0.5 + 0.1 * k, 0.03), (ix + 1.0, iy + 1.1 + 0.16 * k, 0.03), (-LAB_PLINTH[0] - 0.02, -0.5 + 0.1 * k, 0.03), (-LAB_PLINTH[0] + 0.1, -0.4 + 0.1 * k, LAB_PLINTH[1] + 0.02)], 0.014, 'Rubber', 0.15, 8))
+    # Cones and a pallet of crates by the door.
+    for x, y in ((4.9, -2.6), (3.4, -4.5), (-3.6, 4.6)):
+        m.add(box((x, y, 0.02), (0.36, 0.36, 0.04), 'Rubber', 0.01), cylinder((x, y, 0.04), (x, y, 0.62), 0.13, 'Yellow', 20, 0.0, 0.025))
+    for k, (x, y, z, w, d, h) in enumerate(((11.0, 5.4, 0.15, 1.6, 1.2, 1.1), (11.0, 5.4, 1.25, 1.3, 1.0, 0.7), (12.2, 3.7, 0.15, 1.2, 1.2, 0.9))):
+        m.add(box((x, y, z + 0.5 * h), (w, d, h), 'White' if k else 'LabBlue', 0.02), box((x, y, 0.07), (w, d, 0.12), 'Bark', 0.01))
+    return m
+
+
 # --- What grows there -------------------------------------------------------------------
 
 
@@ -1242,6 +1685,9 @@ SITE = {  # id: (function, options for kit.build, whether it casts the soot of l
     'LaunchControl': (launch_control, dict(reach=6.0, rays=24)),
     'EngineLab': (engine_lab, dict(reach=8.0, rays=24)),
     'TestStand': (test_stand, dict(reach=6.0, rays=20)),
+    'TestCell': (test_cell, dict(reach=1.5, rays=24, views={'': ((1.0, -1.35, 0.35), (0.0, 0.0, 24.0), 9.0)})),
+    'TestAdapter': (test_adapter, dict(reach=0.4, rays=24)),
+    'TestShell': (test_shell, dict(reach=0.8, rays=24)),
     'Palmetto': (palmetto, dict(reach=0.6, rays=16)),
     'CabbagePalm': (cabbage_palm, dict(reach=1.0, rays=16)),
     'ScrubOak': (scrub_oak, dict(reach=0.9, rays=16)),
@@ -1251,6 +1697,14 @@ SITE = {  # id: (function, options for kit.build, whether it casts the soot of l
     'BayFloor': (bay_floor, dict(reach=1.0, rays=10)),
     'BayGround': (bay_ground, dict(reach=0.1, rays=2)),
     'BayRoof': (bay_roof, dict(reach=4.0, rays=16, views={'': ((0.4, -1.0, -0.6),)})),
+    'LabBackWall': (lab_back_wall, dict(reach=2.0, rays=24, views={'': ((0.3, -1.0, 0.1),), 'Near': ((0.3, -1.0, 0.25), (-5.0, 0.0, 2.0), 7.0)})),
+    'LabFrontWall': (lab_front_wall, dict(reach=2.0, rays=24, views={'': ((0.3, -1.0, 0.1),)})),
+    'LabSideWall': (lab_side_wall, dict(reach=2.0, rays=24, views={'': ((0.3, -1.0, 0.1),)})),
+    'LabFloor': (lab_floor, dict(reach=1.0, rays=16)),
+    'LabRoof': (lab_roof, dict(reach=2.0, rays=16, views={'': ((0.4, -1.0, -0.6),)})),
+    'LabHook': (lab_hook, dict(reach=0.3, rays=30, inset=0.0)),
+    'LabCable': (lab_cable, dict(reach=0.1, rays=4)),
+    'LabFurniture': (lab_furniture, dict(reach=0.8, rays=24, views={'': ((-0.6, -1.0, 0.4),)})),
 }
 
 LOOKS = {
@@ -1262,4 +1716,5 @@ LOOKS = {
     'LeafPalm': ((0.12, 0.17, 0.07), 0.0, 0.6), 'LeafOak': ((0.07, 0.11, 0.04), 0.0, 0.7), 'LeafCore': ((0.02, 0.025, 0.012), 0.0, 0.9), 'LeafPine': ((0.08, 0.12, 0.05), 0.0, 0.7), 'Bark': ((0.2, 0.17, 0.14), 0.0, 0.9),
     'Grass': ((0.09, 0.1, 0.045), 0.0, 0.9), 'Asphalt': ((0.07, 0.07, 0.072), 0.0, 0.85), 'Gravel': ((0.25, 0.23, 0.2), 0.0, 0.9),
     'Lamp': ((1.0, 0.95, 0.8), 0.0, 0.3), 'Beacon': ((0.9, 0.05, 0.02), 0.0, 0.3), 'ChainLink': ((0.5, 0.5, 0.5), 0.8, 0.4), 'BayFloor': ((0.36, 0.37, 0.38), 0.0, 0.3),
+    'Epoxy': ((0.42, 0.44, 0.45), 0.0, 0.15), 'LabPanel': ((0.75, 0.76, 0.76), 0.0, 0.35), 'LabBlue': ((0.05, 0.13, 0.24), 0.0, 0.4), 'Screen': ((0.05, 0.3, 0.35), 0.0, 0.2), 'Daylight': ((0.7, 0.8, 0.9), 0.0, 0.2),
 }  # for previews; the game has its own finishes
