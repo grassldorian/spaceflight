@@ -8,7 +8,9 @@
 # 1600x900 unless PLANETSIM_SHOT_RES is set (e.g. 1920x1080 for frame budgets), at the
 # Medium preset unless PLANETSIM_SHOT_QUALITY is set (0-3). The logged frame time is the
 # mean over the two seconds before the shot; PLANETSIM_SHOT_PROFILE=1 also logs a GPU
-# profile (ProfileGPU) to Saved/Logs/PlanetSim.log.
+# profile (ProfileGPU) to Saved/Logs/PlanetSim.log, PLANETSIM_SHOT_EXTRA adds console commands,
+# PLANETSIM_SHOT_DELAY changes the delay, and PLANETSIM_SHOT_MACH makes the shot wait, from the
+# delay on, for that Mach number.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Names)
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -25,6 +27,14 @@ $shots = [ordered]@{
     'pad'            = @{ Commands = ''; Delay = 8 }
     'padclose'       = @{ Commands = 'PsCameraFocus 12;PsCamera 30 8 35;PsHud 0'; Delay = 25 }
     'hangar'         = @{ Commands = ''; Delay = 8; Mode = 'hangar' }
+    'capsule'        = @{ Commands = 'PsOrbit 300;PsCameraFocus 28;PsCamera 10 12 30;PsHud 0'; Delay = 8 }
+    'interstage'     = @{ Commands = 'PsOrbit 300;PsCameraFocus 19;PsCamera 14 8 30;PsHud 0'; Delay = 8 }
+    'cluster'        = @{ Commands = 'PsOrbit 300;PsCameraFocus -24.5;PsCamera 9 -28 30;PsHud 0'; Delay = 8 }
+    'upperengine'    = @{ Commands = 'PsOrbit 300;PsStage;PsStage;PsThrottle 1;PsCameraFocus -7;PsCamera 12 -12 30;PsHud 0'; Delay = 20 }
+    'marslander'     = @{ Commands = 'PsCraft MarsLander;PsOrbit 300;PsCamera 22 10 30;PsHud 0'; Delay = 8 }
+    'legsin'         = @{ Commands = 'PsCraft Lander;PsOrbit 300;PsLegs 0;PsCamera 16 -10 30;PsHud 0'; Delay = 8 }
+    'canopy'         = @{ Commands = 'PsCraft Capsule;PsLandSunlit Earth 40 2500;PsStage;PsCameraFocus 24;PsCamera 75 -14 30;PsHud 0'; Delay = 16 }
+    'lander'         = @{ Commands = 'PsCraft Lander;PsOrbit 300;PsCamera 16 -10 30;PsHud 0'; Delay = 8 }
     'liftoff'        = @{ Commands = 'PsAscent 200;PsCamera 120 -4 40;PsHud 0'; Delay = 9 }
     'ascent'         = @{ Commands = 'PsAscent 200;PsWarp 3'; Delay = 150 }
     'plumeclose'     = @{ Commands = 'PsAscent 200;PsCameraFocus -45;PsCamera 55 -4 70;PsHud 0'; Delay = 7 }
@@ -38,6 +48,7 @@ $shots = [ordered]@{
     'earthorbit'     = @{ Commands = 'PsOrbit 400;PsCamera 40 25 200;PsHud 0'; Delay = 8 }
     'cumulus'        = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather cumulus 300 0;PsCamera 70 -12 40;PsHud 0'; Delay = 10 }
     'cumulustop'     = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather cumulus 4000 0;PsCamera 70 10 40;PsHud 0'; Delay = 10 }
+    'cirrus'         = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth -25.5 -26.5 300;PsCamera 70 -28 0;PsCameraBearing 100;PsHud 0'; Delay = 10 }
     'storm'          = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather storm 2500 0;PsCamera 90 -8 0;PsHud 0'; Delay = 10 }
     'stormhigh'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather storm 12000 0;PsCamera 90 4 0;PsHud 0'; Delay = 10 }
     'deck'           = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather deck 3500 0;PsCamera 60 15 40;PsHud 0'; Delay = 10 }
@@ -45,12 +56,38 @@ $shots = [ordered]@{
     'sunsetback'     = @{ Commands = 'ps.HoverVessel 1;PsLandSunlit Earth 3 1500;PsCamera 80 -4 0;PsCameraBearing 90;PsHud 0'; Delay = 10 }
     'dusk'           = @{ Commands = 'ps.HoverVessel 1;PsLandSunlit Earth -3 1500;PsCamera 80 -4 0;PsCameraBearing 270;PsHud 0'; Delay = 10 }
     'terminator'     = @{ Commands = 'ps.HoverVessel 1;PsLandSunlit Earth -6 400000;PsCamera 60 25 0;PsCameraBearing 270;PsHud 0'; Delay = 10 }
+    'sealow'         = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 26.5 -73 30;PsCamera 60 4 0;PsCameraBearing 170;PsHud 0'; Delay = 12 }
+    'seamid'         = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 26.5 -73 3000;PsCamera 45 20 0;PsCameraBearing 170;PsHud 0'; Delay = 12 }
+    'coast'          = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 25 -77.8 25000;PsCamera 45 40 0;PsHud 0'; Delay = 15 }
+    'seasunset'      = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 35.5 18 30;PsCamera 60 4 0;PsCameraBearing 238;PsHud 0'; Delay = 12 }
+    'seasunsethigh'  = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 35.5 18 200000;PsCamera 60 25 0;PsCameraBearing 238;PsHud 0'; Delay = 12 }
+    'shore'          = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 28.6 -80.585 250;PsCamera 60 14 0;PsCameraBearing 315;PsHud 0'; Delay = 15 }
+    'citylights'     = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth 26 78 400000;PsCamera 40 45 0;PsHud 0'; Delay = 12 }
     'nightside'      = @{ Commands = 'ps.HoverVessel 1;PsLandSunlit Earth -25 400000;PsCamera 60 20 0;PsCameraBearing 270;PsHud 0'; Delay = 10 }
+    'aurora'         = @{ Commands = 'ps.HoverVessel 1;PsAurora 0.5;PsCamera 60 -20 0;PsGoToWeather aurora 300 0;PsHud 0'; Delay = 12 }
+    'auroraup'       = @{ Commands = 'ps.HoverVessel 1;PsAurora 0.5;PsLandOn Earth 77 105 300;PsCamera 60 -65 0;PsCameraBearing 180;PsHud 0'; Delay = 12 }
+    'auroraorbit'    = @{ Commands = 'ps.HoverVessel 1;PsAurora 0.5;PsLandOn Earth 64 95 400000;PsCamera 60 16 0;PsCameraBearing 20;PsHud 0'; Delay = 12 }
+    'aurorasouth'    = @{ Commands = 'ps.HoverVessel 1;PsAurora 0.7;PsLandOn Earth -50 105 400000;PsCamera 60 30 0;PsCameraBearing 170;PsHud 0'; Delay = 12 }
+    'milkyway'       = @{ Commands = 'ps.HoverVessel 1;PsLandOn Earth -20 130 400000;PsCamera 30 -15 0;PsCameraBearing 150;PsHud 0'; Delay = 10 }
+    'milkywayup'     = @{ Commands = 'ps.HoverVessel 1;PsLandSunlit Earth -40 1500;PsCamera 60 -35 0;PsCameraBearing 200;PsHud 0'; Delay = 12 }
+    'eclipse'        = @{ Commands = 'ps.HoverVessel 1;PsEclipse total 3000 0;PsCamera 60 5 0;PsLook Sun 18;PsHud 0;fov 45'; Delay = 14 }
+    'eclipsesky'     = @{ Commands = 'ps.HoverVessel 1;PsEclipse total 3000 0;PsCamera 70 -4 40;PsHud 0'; Delay = 14 }
+    'eclipseorbit'   = @{ Commands = 'ps.HoverVessel 1;PsEclipse total 1500000 0;PsCamera 60 70 0;PsHud 0'; Delay = 12 }
+    'lunareclipse'   = @{ Commands = 'ps.HoverVessel 1;PsEclipse lunar 6000000 0;PsCamera 60 0 0;PsLook Moon 0;PsHud 0'; Delay = 12 }
+    'bloodmoon'      = @{ Commands = 'PsCraft Lander;ps.HoverVessel 1;PsEclipse lunar 15000 0;PsCamera 40 25 0;PsHud 0'; Delay = 12 }
+    'behindmoon'     = @{ Commands = 'PsCraft Lander;ps.HoverVessel 1;PsLandSunlit Moon -8 60000;PsCamera 40 15 0;PsCameraBearing 270;PsHud 0'; Delay = 12 }
+    'earthshine'     = @{ Commands = 'PsCraft Lander;ps.HoverVessel 1;PsLandSunlit Moon -60 400000;PsCamera 40 25 0;PsHud 0'; Delay = 12 }
+    'moonlight'      = @{ Commands = 'ps.HoverVessel 1;PsEclipse lunar 100000 -600;PsLandSunlit Earth -50 3500;PsCamera 60 10 40;PsHud 0'; Delay = 12 }
+    'transonic'      = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 5;PsCamera 85 -4 70;PsHud 0'; Delay = 35; Mach = 0.99 }
+    'shockwaves'     = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus 0;PsCamera 140 8 70;PsHud 0'; Delay = 40; Mach = 1.5 }
     'front'          = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather front 600 0;PsCamera 60 2 40;PsHud 0'; Delay = 10 }
     'hurricane'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather hurricane 700000 650;PsCamera 40 38 0;PsCameraBearing 335;PsHud 0'; Delay = 10 }
-    'earthhigh'      = @{ Commands = 'PsOrbit 12000;PsCamera 30 0 0;PsLook Earth 0;PsHud 0'; Delay = 8 }
+    'earthhigh'      = @{ Commands = 'PsOrbit 12000;PsCamera 80 0 0;PsLook Earth 26;PsHud 0'; Delay = 8 }
+    'earthfar'       = @{ Commands = 'PsOrbit 45000;PsCamera 80 0 0;PsLook Earth 12;PsHud 0'; Delay = 8 }
+    'cloudtops'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather cumulus 35000 0;PsCamera 60 30 0;PsHud 0'; Delay = 10 }
     'padterrain'     = @{ Commands = 'PsCamera 2500 25 90;PsHud 0'; Delay = 8 }
     'moonlanding'    = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 4;PsCamera 30 12 60;PsHud 0'; Delay = 10 }
+    'moonsun'        = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 4;PsCamera 30 5 0;PsLook Sun 0;PsHud 0'; Delay = 10 }
     'moonhorizon'    = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 4;PsCamera 60 4 150;PsHud 0'; Delay = 10 }
     'moonorbit'      = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 12000;PsCamera 40 30 60;PsHud 0'; Delay = 8 }
     'mars'           = @{ Commands = 'PsOrbit 400;PsCamera 60 0 0;PsLook Mars 14;PsHud 0'; Delay = 8 }
@@ -66,12 +103,17 @@ if (-not $Names -or $Names.Count -eq 0) { $Names = @($shots.Keys) }
 foreach ($name in $Names) {
     if (-not $shots.Contains($name)) { Write-Host "Unknown shot '$name' (known: $($shots.Keys -join ', '))"; continue }
     $shot = $shots[$name]
+    if ($env:PLANETSIM_SHOT_MACH) { $shot.Mach = $env:PLANETSIM_SHOT_MACH }
+    # A longer wait before the shot, in seconds (e.g. to see whether terrain is still loading).
+    if ($env:PLANETSIM_SHOT_DELAY) { $shot.Delay = [int]$env:PLANETSIM_SHOT_DELAY }
     $file = Join-Path $root "Saved\Shots\$name.png"
     $mode = if ($shot.Mode) { $shot.Mode } else { 'flight' }
     $resolution = if ($env:PLANETSIM_SHOT_RES) { $env:PLANETSIM_SHOT_RES.Split('x') } else { @('1600', '900') }
     $arguments = @("`"$root\PlanetSim.uproject`"", "/Engine/Maps/Entry?mode=$($mode)?craft=Orbiter2", '-game', '-windowed', "-ResX=$($resolution[0])", "-ResY=$($resolution[1])",
         '-unattended', "-PsScreenshot=`"$file`"", "-PsScreenshotDelay=$($shot.Delay)")
     if ($env:PLANETSIM_SHOT_PROFILE -eq '1') { $arguments += '-PsProfileGPU' }
+    # From the delay on, wait until the vessel is at this Mach number (a slow GPU runs the game slower).
+    if ($shot.Mach) { $arguments += "-PsShotMach=$($shot.Mach)" }
     # Scenes placed in mid-air pause once set up, so the shot shows the clouds, not the fall.
     if ($shot.PauseAt) { $arguments += "-PsPauseAt=$($shot.PauseAt)" }
     # Shots use the Medium preset (the GTX 1060 budget) unless PLANETSIM_SHOT_QUALITY says otherwise.

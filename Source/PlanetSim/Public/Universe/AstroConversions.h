@@ -94,12 +94,30 @@ namespace PlanetSim
 	//  - Bloom and a faint lens flare around bright sources (sun, plumes, plasma).
 	//  - A filmic grade: a touch of contrast and saturation, a soft vignette, a hint
 	//    of chromatic fringing, gentle motion blur.
+	// The darkest picture the exposure opens up for. A black sky round a sunlit ship is no reason to:
+	// a camera in space is set for the ship (SpaceSunlight 1), one in the dark opens up.
+	inline float DarkestExposure(double SpaceSunlight)
+	{
+		return static_cast<float>(0.35 + 0.55 * SpaceSunlight);
+	}
+
+	// The light that looks white (K): the Sun's own in space; on the ground by day what the air
+	// leaves of it, as with a camera set to daylight (clouds looked brown otherwise). It isn't
+	// followed into the evening, or sunsets would lose their colour.
+	inline float WhiteBalance(double AirSunlight)
+	{
+		return static_cast<float>(6500.0 - 900.0 * AirSunlight);
+	}
+
 	inline void ApplyCameraLook(FPostProcessSettings& S)
 	{
 		S.bOverride_AutoExposureMinBrightness = true;
-		S.AutoExposureMinBrightness = 0.35f;
+		S.AutoExposureMinBrightness = DarkestExposure(0.0);
 		S.bOverride_AutoExposureMaxBrightness = true;
 		S.AutoExposureMaxBrightness = 20.0f;
+		// The engine's own setting is one stop brighter than the meter, which whites out painted tanks.
+		S.bOverride_AutoExposureBias = true;
+		S.AutoExposureBias = 0.4f;
 		S.bOverride_AutoExposureSpeedUp = true;
 		S.AutoExposureSpeedUp = 2.5f;
 		S.bOverride_AutoExposureSpeedDown = true;
@@ -114,12 +132,14 @@ namespace PlanetSim
 		S.bOverride_BloomIntensity = true;
 		S.BloomIntensity = 0.85f;
 		S.bOverride_LensFlareIntensity = true;
-		S.LensFlareIntensity = 0.22f;
+		S.LensFlareIntensity = 0.0f;  // its ghosts are flat discs; the starburst (M_SunGlare) replaces them
 		S.bOverride_LensFlareThreshold = true;
 		S.LensFlareThreshold = 6.0f;
 		S.bOverride_LensFlareBokehSize = true;
-		S.LensFlareBokehSize = 2.5f;
+		S.LensFlareBokehSize = 1.5f;
 
+		S.bOverride_WhiteTemp = true;
+		S.WhiteTemp = WhiteBalance(0.0);
 		S.bOverride_ColorSaturation = true;
 		S.ColorSaturation = FVector4(1.06, 1.06, 1.06, 1.0);
 		S.bOverride_ColorContrast = true;

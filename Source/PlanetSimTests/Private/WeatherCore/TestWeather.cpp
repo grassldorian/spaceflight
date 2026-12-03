@@ -1,5 +1,6 @@
 #include "TestFramework.h"
 
+#include "Weather/Aurora.h"
 #include "Weather/Climate.h"
 #include "Weather/WeatherModel.h"
 
@@ -266,4 +267,32 @@ ASTRO_TEST("Weather/samples stay in range and cumulonimbus needs instability") {
     ASTRO_CHECK(antarctica < 0.02);
     ASTRO_CHECK_NEAR(WeatherModel::TropopauseKm(0.0), 16.5, 0.01);
     ASTRO_CHECK(WeatherModel::TropopauseKm(75.0) < 10.0);
+}
+
+ASTRO_TEST("Weather/the aurora is mostly quiet, with storms now and then, and never jumps") {
+    const double start = Ut2027(1, 0.0);
+    double total = 0.0, largest = 0.0, step = 0.0, last = AuroraActivity(start);
+    int stormy = 0, samples = 0;
+    for (double t = 0.0; t < 365.0 * kDay; t += 600.0) {
+        const double a = AuroraActivity(start + t);
+        ASTRO_CHECK(a >= 0.0 && a <= 1.0);
+        step = std::max(step, std::fabs(a - last));
+        last = a;
+        total += a;
+        largest = std::max(largest, a);
+        stormy += a > 0.6 ? 1 : 0;
+        ++samples;
+    }
+    std::printf("  a year: mean %.2f, largest %.2f, above 0.6 for %.1f%% of the time, largest change in 10 minutes %.3f\n", total / samples, largest,
+                100.0 * stormy / samples, step);
+    ASTRO_CHECK(total / samples > 0.25 && total / samples < 0.5);
+    ASTRO_CHECK(largest > 0.75);
+    ASTRO_CHECK(stormy > 0 && stormy < samples / 8);
+    ASTRO_CHECK(step < 0.12);
+    ASTRO_CHECK_NEAR(AuroraActivity(start + 1234.5), AuroraActivity(start + 1234.5), 0.0);
+    // Over Iceland and northern Norway at night (66-68 degrees geomagnetic), further south in a storm.
+    const double quiet = AuroraColatitudeDeg(0.3, 1.0), storm = AuroraColatitudeDeg(1.0, 1.0);
+    ASTRO_CHECK(quiet > 20.0 && quiet < 23.0);
+    ASTRO_CHECK(storm > quiet + 7.0);
+    ASTRO_CHECK(AuroraColatitudeDeg(0.3, -1.0) < quiet - 5.0);
 }

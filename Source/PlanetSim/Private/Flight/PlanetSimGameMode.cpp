@@ -1,5 +1,6 @@
 #include "Flight/PlanetSimGameMode.h"
 
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/HUD.h"
@@ -12,6 +13,7 @@
 #include "UnrealClient.h"
 
 #include "EngineUtils.h"
+#include "FX/VesselFxComponent.h"
 #include "Flight/QualitySettings.h"
 #include "Hangar/HangarDirector.h"
 #include "Planets/SkyActor.h"
@@ -138,6 +140,11 @@ void APlanetSimGameMode::StartPlay()
 	{
 		return;
 	}
+	// The window may open under the player's mouse: a stray move would turn the camera.
+	if (UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
+	{
+		Viewport->SetIgnoreInput(true);
+	}
 	float Delay = 8.0f;
 	FParse::Value(FCommandLine::Get(), TEXT("PsScreenshotDelay="), Delay);
 	// -PsPauseAt=<s> pauses the game that many seconds in (after the scene is set up), so
@@ -204,7 +211,14 @@ void APlanetSimGameMode::StartPlay()
 			}
 		});
 	}
-	Schedule(Delay, [this, ShotPath, Average]() {
+	const auto GetVessel = [this]() -> const AVessel* {
+		for (TActorIterator<AUniverseDirector> It(GetWorld()); It; ++It)
+		{
+			return It->GetActiveVesselActor();
+		}
+		return nullptr;
+	};
+	TFunction<void()> Capture = [this, ShotPath, Average, GetVessel]() {
 		FScreenshotRequest::RequestScreenshot(ShotPath, /*bShowUI=*/true, /*bAddFilenameSuffix=*/false);
 		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
 		{
@@ -235,7 +249,36 @@ void APlanetSimGameMode::StartPlay()
 		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms; mean of %d frames)"),
 			Average->Frames > 0 ? Average->Seconds * 1000.0 / Frames : FApp::GetDeltaTime() * 1000.0, Average->GameThread / Frames,
 			Average->RenderThread / Frames, Average->Gpu / Frames, Average->Frames);
-	});
+		if (const AVessel* Vessel = GetVessel())
+		{
+			UE_LOG(LogPlanetSim, Display, TEXT("Vessel at Mach %.2f, %.1f kPa, vapour %.2f in %d collars"), Vessel->GetConditions().Mach,
+				Vessel->GetConditions().DynamicPressure * 0.001, Vessel->GetFx() ? Vessel->GetFx()->GetVaporConeIntensity() : 0.0,
+				Vessel->GetFx() ? Vessel->GetFx()->GetCollarCount() : 0);
+		}
+	};
+	// -PsShotMach=<mach>: from the delay on, the shot waits until the vessel is that fast.
+	float ShotMach = 0.0f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("PsShotMach="), ShotMach))
+	{
+		Schedule(Delay, [WeakThis, GetVessel, Capture, ShotMach]() {
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, GetVessel, Capture, ShotMach](float) {
+				if (!WeakThis.IsValid())
+				{
+					return false;
+				}
+				const AVessel* Vessel = GetVessel();
+				if (Vessel && Vessel->GetConditions().Mach < ShotMach)
+				{
+					return true;
+				}
+				Capture();
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) { FPlatformMisc::RequestExit(false); return false; }), 2.0f);
+				return false;
+			}));
+		});
+		return;
+	}
+	Schedule(Delay, Capture);
 	Schedule(Delay + 2.0f, []() { FPlatformMisc::RequestExit(false); });
 }
 

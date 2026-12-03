@@ -1,0 +1,55 @@
+// PlanetSim: planets and moons between a place and the Sun (eclipses, and night behind a moon
+// without air). The director says which bodies could matter (AUniverseDirector::UpdateSunShadows).
+#pragma once
+
+// Share of the Sun's disc seen past one body. The same as astro::SunShare, with the area of the
+// lens between the two discs approximated.
+//   FromCamera: the place, km from the camera; ToSun: unit vector; SunRadius: the disc's, radians
+//   Body: its centre, km from the camera, and its radius, km (0: none)
+float PSSunShare(float3 FromCamera, float3 ToSun, float SunRadius, float4 Body)
+{
+    if (Body.w <= 0.0)
+    {
+        return 1.0;
+    }
+    float3 v = Body.xyz - FromCamera;
+    float distance = max(length(v), 1e-3);
+    v /= distance;
+    float separation = atan2(length(cross(v, ToSun)), dot(v, ToSun));
+    float cover = asin(min(Body.w / distance, 1.0));
+    float inner = abs(cover - SunRadius), outer = cover + SunRadius;
+    float covered = smoothstep(0.0, 1.0, saturate((outer - separation) / max(outer - inner, 1e-6)));
+    float size = min(cover / SunRadius, 1.0);
+    return 1.0 - covered * size * size;
+}
+
+// Both bodies, relative to what the camera's surroundings get (Here: the light itself is dimmed
+// by that much already).
+float PSSunlit(float3 FromCamera, float3 ToSun, float SunRadius, float4 BodyA, float4 BodyB, float Here)
+{
+    [branch] if (BodyA.w + BodyB.w <= 0.0)
+    {
+        return saturate(1.0 / max(Here, 1e-4));
+    }
+    return saturate(PSSunShare(FromCamera, ToSun, SunRadius, BodyA) * PSSunShare(FromCamera, ToSun, SunRadius, BodyB) / max(Here, 1e-4));
+}
+
+// Light on a surface at night: from the body in its sky (the full Earth over the Moon, the full
+// Moon over the Earth), and, in a lunar eclipse, the red light Earth's air bends into its shadow.
+//   Shine: direction to that body and how bright it is; Ember: 1 where this surface can be in Earth's shadow
+float3 PSNightLight(float3 Normal, float3 FromCamera, float3 ToSun, float SunRadius, float4 Shine, float3 ShineColor, float Ember, float4 EarthBody)
+{
+    float3 light = ShineColor * (Shine.w * saturate(dot(Normal, Shine.xyz)));
+    [branch] if (Ember > 0.0 && EarthBody.w > 0.0)
+    {
+        float3 v = EarthBody.xyz - FromCamera;
+        float distance = length(v);
+        // How deep in the umbra: 0 at its edge, 1 in its middle, where the light is darker and redder.
+        float separation = atan2(length(cross(v / distance, ToSun)), dot(v / distance, ToSun));
+        float cover = asin(min(EarthBody.w / distance, 1.0));
+        float depth = saturate((cover - SunRadius - separation) / max(cover - SunRadius, 1e-5));
+        float shadow = 1.0 - PSSunShare(FromCamera, ToSun, SunRadius, EarthBody);
+        light += Ember * shadow * saturate(dot(Normal, ToSun) + 0.1) * lerp(float3(1.0, 0.42, 0.2), float3(0.5, 0.11, 0.035), sqrt(depth));
+    }
+    return light;
+}

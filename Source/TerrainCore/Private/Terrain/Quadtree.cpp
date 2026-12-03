@@ -107,7 +107,9 @@ void SelectChunks(const TerrainModel& terrain, const astro::Vec3d& camera, const
         const ChunkBounds b = ComputeChunkBounds(item.key, radius, lo, hi);
         const double distance = std::max(0.0, astro::Distance(camera, b.centre) - b.radius);
         const bool beyondHorizon = cameraDistance > low && distance > visible;
-        if (item.key.level < lod.maxLevel && guessed < kMaxGuessedLevels && !beyondHorizon && distance < lod.splitFactor * b.edgeLength) {
+        const bool tooFlat = item.key.level < lod.minLevel && cameraDistance < lod.minLevelReach;
+        if (item.key.level < lod.maxLevel && guessed < kMaxGuessedLevels && !beyondHorizon &&
+            (tooFlat || distance < lod.splitFactor * b.edgeLength)) {
             // Children inherit this range, widened a little for finer detail.
             const double margin = 0.02 * b.edgeLength;
             for (int child = 3; child >= 0; --child) {
@@ -135,13 +137,15 @@ void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh&
 
     std::vector<astro::Vec3d> points(static_cast<size_t>(G) * G);
     std::vector<double> rawHeights(static_cast<size_t>(G) * G);
+    std::vector<double> shores(static_cast<size_t>(G) * G, 0.0);
     double lo = 1e30, hi = -1e30;
     for (int j = 0; j < G; ++j) {
         for (int i = 0; i < G; ++i) {
             const double u = u0 + (i - 1) * size / N;
             const double v = v0 + (j - 1) * size / N;
             const astro::Vec3d d = FaceToDirection(key.face, u, v);
-            const double h = terrain.Height(d, feature);
+            const double h = terrain.HasOcean() ? terrain.HeightAndShore(d, feature, shores[static_cast<size_t>(j) * G + i])
+                                                : terrain.Height(d, feature);
             rawHeights[static_cast<size_t>(j) * G + i] = h;
             const double surface = terrain.HasOcean() ? std::max(h, 0.0) : h;
             if (i > 0 && j > 0 && i < G - 1 && j < G - 1) {
@@ -189,14 +193,20 @@ void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh&
     shade.seed = 29;
     // Ground-level texture only: on coarse chunks the noise would show as blotches from orbit.
     const double shadeStrength = 0.35 * std::clamp((300.0 - feature) / 250.0, 0.0, 1.0);
-    auto setColor = [&](int index, const astro::Vec3d& p, double h) {
-        // Anything below sea level is water, shallow banks included; sea level itself is land.
-        const double water = terrain.HasOcean() && h < 0.0 ? 1.0 : 0.0;
+    // Fine chunks draw the waterline themselves (R crosses one half at the shore, over a width
+    // of six vertices or 120 m); coarser ones leave it to the colour map. A says which.
+    const double shoreWidth = std::max(6.0 * feature, 120.0);
+    out.shoreWidth = shoreWidth;
+    const double coastWeight = std::clamp((700.0 - feature) / 400.0, 0.0, 1.0);
+    auto setColor = [&](int index, const astro::Vec3d& p, double h, double shore) {
+        const double water = terrain.HasOcean() ? std::clamp(0.5 - shore / shoreWidth, 0.0, 1.0) : 0.0;
+        // High ground keeps the colour map's lakes: the model's only water is the sea.
+        const double ownShore = coastWeight * std::clamp((50.0 - h) / 15.0, 0.0, 1.0);
         const double variation = shadeStrength > 0.0 ? std::clamp(0.5 + shadeStrength * FractalNoise(p, shade, 0.0), 0.0, 1.0) : 0.5;
         out.colors[index * 4 + 0] = static_cast<uint8_t>(std::lround(water * 255.0));
         out.colors[index * 4 + 1] = near8;
         out.colors[index * 4 + 2] = static_cast<uint8_t>(std::lround(variation * 255.0));
-        out.colors[index * 4 + 3] = 255;
+        out.colors[index * 4 + 3] = static_cast<uint8_t>(std::lround(ownShore * 255.0));
     };
     std::vector<astro::Vec3d> normals(static_cast<size_t>(surfaceCount));
     for (int j = 0; j <= N; ++j) {
@@ -211,7 +221,7 @@ void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh&
             const int index = j * (N + 1) + i;
             normals[static_cast<size_t>(index)] = n;
             setVertex(index, points[g], n, u0 + i * size / N, v0 + j * size / N, rawHeights[g]);
-            setColor(index, points[g], rawHeights[g]);
+            setColor(index, points[g], rawHeights[g], shores[g]);
         }
     }
     for (int j = 0; j < N; ++j) {

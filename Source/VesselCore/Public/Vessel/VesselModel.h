@@ -55,6 +55,10 @@ public:
     VESSELCORE_API VesselModel(const PartCatalog& catalog, Craft craft);
 
     const Craft& GetCraft() const { return craft_; }
+
+    // Landing legs: where they go to, and dt seconds of going there.
+    VESSELCORE_API void SetLegs(bool down);
+    VESSELCORE_API void MoveLegs(double dt);
     Craft& MutableCraft() { return craft_; }
     const PartCatalog& Catalog() const { return *catalog_; }
     int PartCount() const { return static_cast<int>(craft_.parts.size()); }
@@ -89,8 +93,8 @@ public:
     // 0..1 (scales the gimbal deflection). Draws propellant through crossfeed.
     VESSELCORE_API EngineOutput UpdateEngines(double dt, double throttle, double ambientPressure,
                                               const astro::Vec3d& gimbalCommand);
-    // Thrust (N) all active engines would give right now at full throttle.
-    VESSELCORE_API double AvailableThrust(double ambientPressure) const;
+    // Thrust (N) all active engines would give right now at this throttle.
+    VESSELCORE_API double AvailableThrust(double ambientPressure, double throttle = 1.0) const;
     // Sum of reaction-wheel torque on board, N m per axis.
     VESSELCORE_API double ReactionTorque() const;
 

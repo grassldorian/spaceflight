@@ -305,6 +305,11 @@ float APlanetSimFlightHUD::DrawInfoPanel(AUniverseDirector& D, AVessel& Vessel, 
 		break;
 	}
 
+	if (Vessel.HasLegs())
+	{
+		Lines.Add({FString::Printf(TEXT("Legs: %s (G)"), Vessel.AreLegsDown() ? TEXT("out") : TEXT("in")), TextColor});
+	}
+
 	astro::StateVector TargetState;
 	if (D.GetTarget().bValid && D.GetTargetState(Body, TargetState))
 	{

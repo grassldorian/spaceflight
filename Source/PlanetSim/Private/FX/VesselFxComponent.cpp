@@ -1,5 +1,6 @@
 ﻿#include "FX/VesselFxComponent.h"
 
+#include "Algo/Reverse.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -22,6 +23,8 @@ namespace VesselFxPrivate
 	const TCHAR* PlumeMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plume.M_Plume");
 	const TCHAR* PlasmaMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plasma.M_Plasma");
 	const TCHAR* VaporMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Vapor.M_Vapor");
+	const TCHAR* HazeMaterialPath = TEXT("/Game/PlanetSim/Materials/M_HeatHaze.M_HeatHaze");
+	const TCHAR* ShockMaterialPath = TEXT("/Game/PlanetSim/Materials/M_ShockWave.M_ShockWave");
 
 	float Random(float Lo, float Hi) { return FMath::FRandRange(Lo, Hi); }
 
@@ -64,38 +67,10 @@ namespace VesselFxPrivate
 		}
 	}
 
-	// Unit condensation collar along +X (x 0..100 cm): a bell from radius 55 at the
-	// sharp leading edge to 100 at the back, opaque at the front and fading out behind.
+	// Unit cylinder along +X (x 0..100 cm, radius 100) that holds a condensation collar's cloud (M_Vapor).
 	void BuildCollarMesh(UProceduralMeshComponent* Mesh)
 	{
-		constexpr int32 Rings = 10, Segments = 32;
-		TArray<FVector> Vertices;
-		TArray<FVector> Normals;
-		TArray<FLinearColor> Colors;
-		TArray<int32> Triangles;
-		for (int32 Ring = 0; Ring <= Rings; ++Ring)
-		{
-			const float S = static_cast<float>(Ring) / Rings;
-			const float Radius = 0.55f + 0.45f * FMath::Sqrt(S);
-			const float Alpha = FMath::SmoothStep(0.0f, 0.08f, S) * FMath::Pow(1.0f - S, 1.5f);
-			for (int32 Segment = 0; Segment <= Segments; ++Segment)
-			{
-				const float Angle = 2.0f * UE_PI * Segment / Segments;
-				Vertices.Add(FVector(S, Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle)) * 100.0f);
-				Normals.Add(FVector(-0.4f, FMath::Cos(Angle), FMath::Sin(Angle)).GetSafeNormal());
-				Colors.Add(FLinearColor(1.0f, 1.0f, 1.0f, Alpha));
-			}
-		}
-		for (int32 Ring = 0; Ring < Rings; ++Ring)
-		{
-			for (int32 Segment = 0; Segment < Segments; ++Segment)
-			{
-				const int32 A = Ring * (Segments + 1) + Segment;
-				const int32 B = A + Segments + 1;
-				Triangles.Append({A, B, A + 1, A + 1, B, B + 1});
-			}
-		}
-		Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, TArray<FVector2D>(), Colors, TArray<FProcMeshTangent>(), false);
+		UpdateVolumeMesh(Mesh, 102.0, 102.0, 100.0);
 	}
 }
 
@@ -146,7 +121,7 @@ void UVesselFxComponent::HideAll()
 			Light->SetVisibility(false);
 		}
 	}
-	PlumeEndRadius = PlumeLength = PlasmaLevel = VaporLevel = 0.0;
+	PlumeEndRadius = PlumeLength = PlasmaLevel = VaporLevel = ShockLevel = 0.0;
 	BurningEngines = 0;
 	Shake = 0.0f;
 	EngineSoundLevel = WindSoundLevel = 0.0f;
@@ -197,7 +172,7 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 		const double Fraction = Engine.minThrottle + (1.0 - Engine.minThrottle) * Throttle;
 		const EPropellantKind Kind = PropellantKind(Engine);
-		const FPlumeShape Shape = PlumeShape(Definition.profile.front().radius, Air.Pressure, Fraction, Kind,
+		const FPlumeShape Shape = PlumeShape(Engine.ClusterRadius(Definition.profile.front().radius), Air.Pressure, Fraction, Kind,
 			ExitPressure(Engine.ispSeaLevel, Engine.ispVacuum));
 		const FVector Nozzle = Hull.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate(Engine.thrustPoint)));
 		const FVector Exhaust = HullRotation.RotateVector(PlanetSim::DirectionToUnreal(Part.rotation.Rotate(-Engine.thrustDirection))).GetSafeNormal();
@@ -210,7 +185,11 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 			Plume.Material = Material;
 			Plume.Seed = Random(0.0f, 100.0f);
 		}
-		UpdatePlume(Plume, Nozzle, Exhaust, Shape, Kind);
+		const FVector Side = HullRotation.RotateVector(PlanetSim::DirectionToUnreal(Part.rotation.Rotate({1.0, 0.0, 0.0})));
+		UpdatePlume(Plume, Nozzle, Exhaust, Side, Shape, Kind, Engine);
+		// The hot gas goes on past the flame, spreading as it mixes with the air: no haze without air.
+		UpdateHaze(Vessel, Plume.Haze, Nozzle, Exhaust, 2.0 * Shape.ExitRadius, 2.0 * Shape.ExitRadius + 0.28 * Shape.Length, 2.0 * Shape.Length,
+			0.35 * Shape.ExitRadius + 0.1, 60.0, 0.0035 * FMath::Min(DensityRatio * 1.5, 1.0) * FMath::Sqrt(Fraction));
 		Seen.Add(Part.id);
 		++BurningEngines;
 		PlumeEndRadius = FMath::Max(PlumeEndRadius, Shape.EndRadius);
@@ -250,6 +229,10 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		if (!Seen.Contains(Entry.Key) && Entry.Value.Mesh)
 		{
 			Entry.Value.Mesh->SetVisibility(false);
+			if (Entry.Value.Haze.Mesh)
+			{
+				Entry.Value.Haze.Mesh->SetVisibility(false);
+			}
 		}
 	}
 
@@ -298,6 +281,7 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 
 	UpdatePlasma(Vessel, Air, Dt);
 	UpdateVaporCone(Vessel, Air);
+	UpdateShockWave(Vessel, Air);
 	UpdateAudio(Vessel, Air, ThrustShare, ThrustShare > 0.0 ? SolidShare / ThrustShare : 0.0);
 
 	// Camera shake: buffeting at high dynamic pressure, engines near the ground, reentry.
@@ -311,19 +295,22 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	}
 }
 
-void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const PlanetSimFx::FPlumeShape& Shape,
-	PlanetSimFx::EPropellantKind Kind)
+void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const FVector& Side, const PlanetSimFx::FPlumeShape& Shape,
+	PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine)
 {
 	using namespace VesselFxPrivate;
 	using namespace PlanetSimFx;
 	// The bounding cone encloses the plume and its glowing mixing layer (1.6 times
 	// the jet radius). The profile bulges out near the nozzle in vacuum; the
 	// material clips the field to the cone.
-	const double Bound0 = 1.6 * (1.08 * Shape.ExitRadius + 0.4 * (Shape.EndRadius - Shape.ExitRadius));
-	const double Bound1 = 1.6 * 1.05 * Shape.EndRadius;
+	// In vacuum it fans out wide, and is thin.
+	const double Vacuum = FMath::SmoothStep(0.75, 1.0, Shape.Expansion);
+	const double EndRadius = Shape.EndRadius * (1.0 + 0.9 * Vacuum);
+	const double Bound0 = 1.6 * (1.08 * Shape.ExitRadius + 0.3 * (EndRadius - Shape.ExitRadius));
+	const double Bound1 = 1.6 * 1.05 * EndRadius;
 	const double Cm = PlanetSim::UnrealUnitsPerMeter;
 	UpdateVolumeMesh(Plume.Mesh, Bound0 * Cm, Bound1 * Cm, Shape.Length * Cm);
-	Plume.Mesh->SetWorldLocationAndRotation(Nozzle, FRotationMatrix::MakeFromX(Exhaust).ToQuat());
+	Plume.Mesh->SetWorldLocationAndRotation(Nozzle, FRotationMatrix::MakeFromXY(Exhaust, Side).ToQuat());
 	Plume.Mesh->SetVisibility(true);
 	UMaterialInstanceDynamic* M = Plume.Material;
 	if (!M)
@@ -333,9 +320,9 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 	const FPlumeLook Look = PlumeLook(Kind);
 	auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
 	Set(TEXT("R0"), Shape.ExitRadius);
-	Set(TEXT("R1"), Shape.EndRadius);
+	Set(TEXT("R1"), EndRadius);
 	Set(TEXT("Len"), Shape.Length);
-	Set(TEXT("Expo"), FMath::Lerp(1.0, 0.45, Shape.Expansion));
+	Set(TEXT("Expo"), FMath::Lerp(FMath::Lerp(1.0, 0.45, Shape.Expansion), 0.65, Vacuum));
 	Set(TEXT("Rb0"), Bound0);
 	Set(TEXT("Rb1"), Bound1);
 	Set(TEXT("Lambda"), FMath::Max(Shape.CellSpacing, 0.1));
@@ -343,7 +330,8 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 	Set(TEXT("CellVis"), Shape.CellVisibility);
 	Set(TEXT("MachDisk"), Shape.MachDisk);
 	Set(TEXT("Rj"), Shape.JetRadius);
-	Set(TEXT("Bright"), PlumeGlow * Shape.Brightness);
+	Set(TEXT("Vacuum"), Vacuum);
+	Set(TEXT("Bright"), PlumeGlow * Shape.Brightness * (1.0 + 1.5 * Vacuum));  // the material thins it out from the nozzle on
 	Set(TEXT("FlameK"), Look.FlameStrength);
 	Set(TEXT("ShockK"), Look.ShockStrength);
 	Set(TEXT("Turb"), Look.Turbulence);
@@ -351,6 +339,11 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 	Set(TEXT("Steps"), PlanetSimQuality::VolumeSteps());
 	Set(TEXT("Seed"), Plume.Seed);
 	Set(TEXT("FlowSpeed"), 12.0);
+	// A cluster's jets run side by side before they join into one, sooner where they can spread.
+	Set(TEXT("RingCount"), Engine.nozzleRing);
+	Set(TEXT("RingRadius"), Engine.nozzleRingRadius);
+	Set(TEXT("NozzleRadius"), Engine.NozzleRadius(Shape.ExitRadius));
+	Set(TEXT("JoinLength"), FMath::Lerp(14.0, 3.0, Shape.Expansion) * Engine.NozzleRadius(Shape.ExitRadius));
 	M->SetVectorParameterValue(TEXT("FlameColor"), Look.Flame);
 	M->SetVectorParameterValue(TEXT("CoreColor"), Look.Core);
 	M->SetVectorParameterValue(TEXT("ShockColor"), Look.Shock);
@@ -371,6 +364,10 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 		if (PlasmaLight)
 		{
 			PlasmaLight->SetVisibility(false);
+		}
+		if (WakeHaze.Mesh)
+		{
+			WakeHaze.Mesh->SetVisibility(false);
 		}
 		return;
 	}
@@ -412,6 +409,8 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 	const FVector Front = Vessel.GetCenterOfMassWorld() + Motion * ((Extent + Standoff) * PlanetSim::UnrealUnitsPerMeter);
 	Plasma->SetWorldLocationAndRotation(Front, FRotationMatrix::MakeFromX(-Motion).ToQuat());
 	Plasma->SetVisibility(true);
+	UpdateHaze(Vessel, WakeHaze, Vessel.GetCenterOfMassWorld(), -Motion, 1.3 * HalfWidth, 2.5 * HalfWidth, 1.5 * Wake, 0.3 * HalfWidth + 0.1, 45.0,
+		0.003 * FMath::Min(1.0, 2.0 * Level));
 	if (UMaterialInstanceDynamic* M = PlasmaMaterial)
 	{
 		auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
@@ -474,42 +473,230 @@ void UVesselFxComponent::UpdateVaporCone(AVessel& Vessel, const FAtmosphereState
 	const AVessel::FFlightConditions& Conditions = Vessel.GetConditions();
 	VaporLevel = PlanetSimFx::VaporConeIntensity(Conditions.Mach, Air.Density);
 	const double AirSpeed = Air.AirVelocityWorld.Size();
-	if (VaporLevel <= 0.02 || AirSpeed < 1.0)
+	ShownCollars = 0;
+	if (VaporLevel > 0.02 && AirSpeed >= 1.0)
 	{
-		if (VaporCone)
+		UpdateOutline(Vessel);
+		const FVector Motion = Air.AirVelocityWorld / AirSpeed;
+		const FVector Nose = Vessel.GetNoseDirection();
+		const double Along = FVector::DotProduct(Nose, Motion);
+		const bool bEndOn = FMath::Abs(Along) > 0.85;
+		constexpr int32 MaxCollars = 4;
+		TArray<double> Flow = Outline;  // front to back
+		if (Along < 0.0)
 		{
-			VaporCone->SetVisibility(false);
+			Algo::Reverse(Flow);
+		}
+		TArray<PlanetSimFx::FCollar> Stations;
+		if (bEndOn)
+		{
+			Stations = PlanetSimFx::CollarStations(Flow, OutlineStep, MaxCollars);
+		}
+		if (Stations.IsEmpty())
+		{
+			// Broadside, or a body without shoulders: one, round the front quarter.
+			Stations.Add({0.25 * OutlineStep * Flow.Num(), FMath::Max(1.0, FMath::Max(Flow)), 1.0});
+		}
+		const double FrontZ = Along >= 0.0 ? OutlineTop : OutlineTop - OutlineStep * (Outline.Num() - 1);
+		const FVector Front = Vessel.GetHull()->GetComponentTransform().TransformPosition(FVector(0.0, 0.0, FrontZ * PlanetSim::UnrealUnitsPerMeter));
+		const FQuat Axis = FRotationMatrix::MakeFromX(bEndOn ? (Along >= 0.0 ? -Nose : Nose) : -Motion).ToQuat();
+		for (const PlanetSimFx::FCollar& Station : Stations)
+		{
+			if (ShownCollars == Collars.Num())
+			{
+				FCollarMesh& New = Collars.AddDefaulted_GetRef();
+				UMaterialInstanceDynamic* Material = nullptr;
+				New.Mesh = NewFxMesh(Vessel, Material, VesselFxPrivate::VaporMaterialPath);
+				New.Mesh->SetUsingAbsoluteScale(true);
+				New.Material = Material;
+				VesselFxPrivate::BuildCollarMesh(New.Mesh);
+				if (Material)
+				{
+					Material->SetScalarParameterValue(TEXT("Seed"), VesselFxPrivate::Random(0.0f, 100.0f));
+				}
+			}
+			FCollarMesh& Collar = Collars[ShownCollars];
+			const bool bMain = ShownCollars == 0;
+			++ShownCollars;
+			// The strongest is the wide bell; the others are short rings close to the skin.
+			const double Width = (bMain ? 2.4 : 1.65 + 0.35 * Station.Strength) * Station.Radius;
+			const double Length = (bMain ? 5.0 : 1.2 + 1.2 * Station.Strength) * Station.Radius;
+			Collar.Mesh->SetWorldLocationAndRotation(Front + Axis.GetForwardVector() * (Station.X * PlanetSim::UnrealUnitsPerMeter), Axis);
+			Collar.Mesh->SetWorldScale3D(FVector(Length, Width, Width));
+			Collar.Mesh->SetVisibility(true);
+			if (Collar.Material)
+			{
+				// The weaker ones come and go within a narrower band round Mach 1.
+				const double Level = bMain ? 1.1 * VaporLevel : FMath::Max(0.0, 1.5 * VaporLevel - 0.6) * Station.Strength;
+				Collar.Material->SetScalarParameterValue(TEXT("Intensity"), static_cast<float>(FMath::Min(1.0, Level)));
+				Collar.Material->SetScalarParameterValue(TEXT("Body"), static_cast<float>(Station.Radius / Width));
+				Collar.Material->SetScalarParameterValue(TEXT("Aspect"), static_cast<float>(Length / Width));
+			}
+		}
+	}
+	for (int32 Index = ShownCollars; Index < Collars.Num(); ++Index)
+	{
+		Collars[Index].Mesh->SetVisibility(false);
+	}
+}
+
+void UVesselFxComponent::UpdateOutline(const AVessel& Vessel)
+{
+	const vessel::VesselModel& Model = Vessel.GetModel();
+	uint32 Key = 1;
+	for (const vessel::CraftPart& Part : Model.GetCraft().parts)
+	{
+		Key = HashCombine(Key, GetTypeHash(Part.id));
+	}
+	if (Key == OutlineKey && !Outline.IsEmpty())
+	{
+		return;
+	}
+	OutlineKey = Key;
+	OutlineTop = Model.MaxZ();
+	const double Length = FMath::Max(Model.MaxZ() - Model.MinZ(), 0.5);
+	const int32 Count = FMath::Clamp(FMath::CeilToInt32(Length / 0.2), 8, 600);
+	OutlineStep = Length / (Count - 1);
+	Outline.Init(0.0, Count);
+	for (int32 Index = 0; Index < Model.PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model.GetCraft().parts[Index];
+		const std::vector<vessel::ProfilePoint>& Profile = Model.Definition(Index).profile;
+		// The stack only: what stands beside it has its own flow.
+		if (Profile.size() < 2 || FMath::Square(Part.position.x) + FMath::Square(Part.position.y) > 0.01)
+		{
+			continue;
+		}
+		for (int32 Point = 0; Point < Count; ++Point)
+		{
+			const double Z = OutlineTop - Point * OutlineStep - Part.position.z;
+			for (size_t P = 1; P < Profile.size(); ++P)
+			{
+				const vessel::ProfilePoint& A = Profile[P - 1];
+				const vessel::ProfilePoint& B = Profile[P];
+				if (Z >= A.z - 1e-6 && Z <= B.z + 1e-6)
+				{
+					const double T = B.z > A.z ? FMath::Clamp((Z - A.z) / (B.z - A.z), 0.0, 1.0) : 1.0;
+					Outline[Point] = FMath::Max(Outline[Point], FMath::Lerp(A.radius, B.radius, T));
+				}
+			}
+		}
+	}
+	// Air passes over what is hidden between two wider places (an engine inside an interstage).
+	TArray<double> Behind = Outline;
+	for (int32 Index = Count - 2; Index >= 0; --Index)
+	{
+		Behind[Index] = FMath::Max(Behind[Index], Behind[Index + 1]);
+	}
+	double Before = 0.0;
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		Before = FMath::Max(Before, Outline[Index]);
+		Outline[Index] = FMath::Min(Before, Behind[Index]);
+	}
+}
+
+void UVesselFxComponent::UpdateShockWave(AVessel& Vessel, const FAtmosphereState& Air)
+{
+	const AVessel::FFlightConditions& Conditions = Vessel.GetConditions();
+	const double AirSpeed = Air.AirVelocityWorld.Size();
+	ShockLevel = AirSpeed > 1.0 ? PlanetSimFx::ShockWaveIntensity(Conditions.Mach, Air.Density) : 0.0;
+	if (ShockLevel <= 0.02 || !PlanetSimQuality::HeatHaze())
+	{
+		if (ShockWave)
+		{
+			ShockWave->SetVisibility(false);
 		}
 		return;
 	}
-	if (!VaporCone)
+	if (!ShockWave)
 	{
 		UMaterialInstanceDynamic* Material = nullptr;
-		VaporCone = NewFxMesh(Vessel, Material, VesselFxPrivate::VaporMaterialPath);
-		VaporCone->SetUsingAbsoluteScale(true);
-		VaporMaterial = Material;
-		VesselFxPrivate::BuildCollarMesh(VaporCone);
-		if (VaporMaterial)
-		{
-			VaporMaterial->SetScalarParameterValue(TEXT("Seed"), VesselFxPrivate::Random(0.0f, 100.0f));
-		}
+		ShockWave = NewFxMesh(Vessel, Material, VesselFxPrivate::ShockMaterialPath);
+		ShockMaterial = Material;
 	}
 	const vessel::VesselModel& Model = Vessel.GetModel();
-	double MaxRadius = 1.0;
+	double BodyRadius = 0.5;
 	for (int32 Index = 0; Index < Model.PartCount(); ++Index)
 	{
-		MaxRadius = FMath::Max(MaxRadius, Model.Definition(Index).MaxRadius());
+		BodyRadius = FMath::Max(BodyRadius, Model.Definition(Index).MaxRadius());
 	}
+	constexpr double Cm = PlanetSim::UnrealUnitsPerMeter;
 	const FVector Motion = Air.AirVelocityWorld / AirSpeed;
-	const double Length = Model.MaxZ() - Model.MinZ();
-	const FVector Apex = Vessel.GetCenterOfMassWorld() + Motion * (Length * 0.25 * PlanetSim::UnrealUnitsPerMeter);
-	VaporCone->SetWorldLocationAndRotation(Apex, FRotationMatrix::MakeFromX(-Motion).ToQuat());
-	VaporCone->SetWorldScale3D(FVector(MaxRadius * 5.0, MaxRadius * 2.4, MaxRadius * 2.4));
-	VaporCone->SetVisibility(true);
-	if (VaporMaterial)
+	const double BodyLength = Model.MaxZ() - Model.MinZ();
+	const double Along = FMath::Abs(FVector::DotProduct(Vessel.GetNoseDirection(), Motion));
+	const double HalfLength = 0.5 * BodyLength * Along + BodyRadius * FMath::Sqrt(FMath::Max(0.0, 1.0 - Along * Along));
+	const FVector Middle = Vessel.GetHull()->GetComponentTransform().TransformPosition(FVector(0.0, 0.0, 0.5 * (Model.MaxZ() + Model.MinZ()) * Cm));
+	// The waves go on for kilometres; these fade out a few body lengths back.
+	const double Slope = PlanetSimFx::MachConeSlope(Conditions.Mach);
+	const double Length = 7.0 * HalfLength + 4.0 * BodyRadius;
+	const double Standoff = 0.3 * BodyRadius;
+	const double Bound0 = 0.2 * BodyRadius;
+	const double Bound1 = Bound0 + 1.02 * Slope * Length;
+	VesselFxPrivate::UpdateVolumeMesh(ShockWave, Bound0 * Cm, Bound1 * Cm, Length * Cm);
+	ShockWave->SetWorldLocationAndRotation(Middle + Motion * ((HalfLength + Standoff) * Cm), FRotationMatrix::MakeFromX(-Motion).ToQuat());
+	ShockWave->SetVisibility(true);
+	if (UMaterialInstanceDynamic* M = ShockMaterial)
 	{
-		VaporMaterial->SetScalarParameterValue(TEXT("Intensity"), static_cast<float>(FMath::Min(1.0, 1.1 * VaporLevel)));
+		auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
+		Set(TEXT("Len"), Length);
+		Set(TEXT("Rb0"), Bound0);
+		Set(TEXT("Rb1"), Bound1);
+		Set(TEXT("Slope"), Slope);
+		Set(TEXT("Body"), 2.0 * HalfLength + Standoff);
+		Set(TEXT("Radius"), BodyRadius);
+		Set(TEXT("Strength"), 0.0005 * ShockLevel);
+		Set(TEXT("Dark"), 0.16 * ShockLevel);
 	}
+}
+
+void UVesselFxComponent::UpdateHaze(AVessel& Vessel, FHaze& Haze, const FVector& Start, const FVector& Direction, double Radius0, double Radius1,
+	double Length, double Size, double FlowSpeed, double Strength)
+{
+	if (Strength < 1e-4 || !PlanetSimQuality::HeatHaze())
+	{
+		if (Haze.Mesh)
+		{
+			Haze.Mesh->SetVisibility(false);
+		}
+		return;
+	}
+	if (!Haze.Mesh)
+	{
+		UMaterialInstanceDynamic* Material = nullptr;
+		Haze.Mesh = NewFxMesh(Vessel, Material, VesselFxPrivate::HazeMaterialPath);
+		Haze.Material = Material;
+		if (Material)
+		{
+			Material->SetScalarParameterValue(TEXT("Seed"), VesselFxPrivate::Random(0.0f, 100.0f));
+		}
+	}
+	constexpr double Cm = PlanetSim::UnrealUnitsPerMeter;
+	VesselFxPrivate::UpdateVolumeMesh(Haze.Mesh, Radius0 * Cm, Radius1 * Cm, Length * Cm);
+	Haze.Mesh->SetWorldLocationAndRotation(Start, FRotationMatrix::MakeFromX(Direction).ToQuat());
+	Haze.Mesh->SetVisibility(true);
+	if (UMaterialInstanceDynamic* M = Haze.Material)
+	{
+		auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
+		Set(TEXT("Len"), Length);
+		Set(TEXT("Rb0"), Radius0);
+		Set(TEXT("Rb1"), Radius1);
+		Set(TEXT("Size"), Size);
+		Set(TEXT("FlowSpeed"), FlowSpeed);
+		Set(TEXT("Strength"), Strength);
+	}
+}
+
+bool UVesselFxComponent::IsHazeShown() const
+{
+	for (const TPair<int32, FPlume>& Entry : Plumes)
+	{
+		if (Entry.Value.Haze.Mesh && Entry.Value.Haze.Mesh->IsVisible())
+		{
+			return true;
+		}
+	}
+	return WakeHaze.Mesh && WakeHaze.Mesh->IsVisible();
 }
 
 void UVesselFxComponent::OnPartDestroyed(const FVector& Location, const FVector& Velocity, double PropellantKg, bool bBurnedUp)

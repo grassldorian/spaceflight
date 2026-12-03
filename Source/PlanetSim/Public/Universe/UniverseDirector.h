@@ -16,8 +16,10 @@
 
 class ACelestialBodyActor;
 class AFxManager;
+class AAuroraActor;
 class ASkyActor;
 class ALaunchPadActor;
+class UPostProcessComponent;
 class AMapView;
 class AVessel;
 enum class ESasMode : uint8;
@@ -162,11 +164,22 @@ public:
 	// How much the volumetric clouds are drawn (0..1; they hand over to the far cloud shell high up).
 	float GetVolumetricCloudFade() const { return VolumetricCloudFade; }
 	ASkyActor* GetSky() const { return Sky; }
+	AAuroraActor* GetAurora() const { return Aurora; }
 	// Bodies farther than this are drawn in scaled space (m); a test hook.
 	double GetRenderDistance() const { return RenderDistance; }
 	void SetRenderDistance(double Meters) { RenderDistance = Meters; UpdateScene(); }
 	// Where the player's camera is (world), or the active vessel if there is no camera yet.
 	FVector GetCameraLocation() const;
+	FVector GetSunDirection() const;  // towards the Sun, world axes
+	double GetEclipseHere() const { return EclipseHere; }
+	double GetEclipseShare() const { return EclipseShare; }
+	bool IsSunShadowed() const;  // whether some body's shadow is being drawn
+	double GetSpaceSunlight() const { return SpaceSunlight; }  // 1: the camera is in sunlight above the air; 0: in air or shadow
+	double GetAirSunlight() const { return AirSunlight; }      // 1: the camera is low in Earth's air by day
+	// Sets a scalar of MPC_PlanetSim (look constants shared by the materials, e.g. CityLights).
+	void SetWorldParameter(FName Name, float Value);
+	// Metres from a world position down to the ground (or sea) of the current body.
+	double GetHeightAboveGround(const FVector& WorldLocation) const;
 	// Any vessel: the body it orbits and its state relative to that body.
 	astro::BodyId GetVesselBody(const AVessel* Vessel) const;
 	astro::StateVector GetVesselState(const AVessel* Vessel) const;
@@ -214,7 +227,8 @@ public:
 	// to say why it can't.
 	bool PlanCircularizeAtApsis(bool bApoapsis);
 	bool PlanTransferToBody(astro::BodyId Target, double PeriapsisAltitude);
-	// Re-aims the current encounter (a burn DelaySeconds from now).
+	// Re-aims the current encounter (a burn DelaySeconds from now). True without a node when
+	// it is already on course.
 	bool PlanCourseCorrection(double PeriapsisAltitude, double DelaySeconds = 120.0);
 	// Circularizes at the periapsis inside the encounter's SOI (or the current orbit's).
 	bool PlanCapture();
@@ -323,6 +337,15 @@ private:
 	TObjectPtr<UDirectionalLightComponent> SunLight;
 
 	UPROPERTY(VisibleAnywhere, Category = "Universe")
+	TObjectPtr<UDirectionalLightComponent> ShineLight;
+
+	UPROPERTY(VisibleAnywhere, Category = "Universe")
+	TObjectPtr<UPostProcessComponent> EclipseAir;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> EclipseAirMaterial;
+
+	UPROPERTY(VisibleAnywhere, Category = "Universe")
 	TObjectPtr<USkyAtmosphereComponent> Atmosphere;
 
 	UPROPERTY(VisibleAnywhere, Category = "Universe")
@@ -345,6 +368,19 @@ private:
 	FVector CloudDriftKm = FVector::ZeroVector;
 	FVector CloudWindDirection = FVector(1.0, 0.0, 0.0);
 	double CloudDriftUt = -1.0;
+	bool bCityLightsSet = false;
+	// How much of the Sun the camera sees, smoothed (bodies, the vessel, air and cloud in the way).
+	double SunInView = 1.0;
+	double SpaceSunlight = 0.0;
+	double AirSunlight = 0.0;
+	void UpdateSunView();
+	// Eclipses, night behind a moon without air, moonlight and earthshine (Shaders/Public/SunShadow.ush).
+	void UpdateSunShadows(double Ut, bool bAtmosphereVisible);
+	double EclipseHere = 1.0;   // how much of daylight the air around the camera has left
+	double EclipseShare = 1.0;  // how much of the Sun the Moon leaves there
+	float FullSunlight = 0.0f;
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> SunShadowMaterial;
 	bool bCloudErrorLogged = false;
 	bool bCloudMaterialAttached = false;
 	FString CloudReadiness;
@@ -365,8 +401,14 @@ private:
 	UPROPERTY()
 	TObjectPtr<ASkyActor> Sky;
 
+	UPROPERTY()
+	TObjectPtr<AAuroraActor> Aurora;
+
 	double RenderDistance = 1.0e9;  // m, see UniverseDirectorPrivate::MaxRenderDistance
 	astro::BodyId AtmosphereBody = astro::BodyId::Earth;
+	float AtmosphereHaze = 8.0f;  // what the sky has
+	float HazeHere = 8.0f;        // what the weather at the camera asks for
+	double UnderDeck = 0.0;       // 1: the camera is under a deck of low clouds
 
 	UPROPERTY()
 	TArray<TObjectPtr<AVessel>> Vessels;

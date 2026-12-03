@@ -48,6 +48,9 @@ public:
 	// towers are lit from behind the viewer, and the bearing from there to the storm
 	// (degrees clockwise from north).
 	bool FindStormVantage(double& OutLatitudeDeg, double& OutLongitudeDeg, double& OutBearingDeg) const;
+	// The clearest dark place a few hundred km from the auroral oval, on its equator side, and
+	// the bearing from there to the curtains. Activity: the aurora's, 0..1.
+	bool FindAuroraVantage(double Activity, double& OutLatitudeDeg, double& OutLongitudeDeg, double& OutBearingDeg) const;
 
 	static constexpr int32 Width = 1024;
 	static constexpr int32 Height = 512;

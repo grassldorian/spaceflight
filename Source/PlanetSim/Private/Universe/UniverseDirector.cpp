@@ -4,6 +4,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "MaterialShared.h"
@@ -20,6 +21,7 @@
 #include "ProceduralMeshComponent.h"
 
 #include "Astro/Atmosphere.h"
+#include "Astro/Eclipse.h"
 #include "Astro/Maneuvers.h"
 #include "Astro/Planner.h"
 #include "Astro/Soi.h"
@@ -31,6 +33,7 @@
 #include "Planets/CelestialBodyActor.h"
 #include "Planets/LaunchPadActor.h"
 #include "Planets/PlanetWeather.h"
+#include "Planets/AuroraActor.h"
 #include "Planets/SkyActor.h"
 #include "Planets/TerrainSubsystem.h"
 #include "PlanetSim.h"
@@ -64,6 +67,19 @@ namespace UniverseDirectorPrivate
 	// Bodies farther than this are drawn in scaled space: shrunk and moved in to
 	// half the render distance so they keep their apparent size, which keeps every actor
 	// well inside Unreal's large-world bounds.
+	TAutoConsoleVariable<float> CVarHaze(TEXT("ps.Haze"), 1.0f,
+		TEXT("How hazy the Earth's air is: 1 follows the weather where the camera is."), ECVF_Default);
+	// Haze particles over the engine's default, whose optical depth is 0.005: real air has 0.05
+	// (a clear day, seeing 100 km) to 0.15. The sky has one value for the whole Earth.
+	constexpr double CleanHaze = 8.0;
+	double WeatherHaze(const weather::WeatherSample& Air)
+	{
+		return FMath::Min(CleanHaze + 5.0 * Air.low * Air.low + 12.0 * Air.precipitation, 20.0);
+	}
+	TAutoConsoleVariable<float> CVarEclipseSky(TEXT("ps.EclipseSky"), 0.035f,
+		TEXT("How bright the air is in the middle of a total eclipse, as a share of daylight."), ECVF_Default);
+	TAutoConsoleVariable<float> CVarNightLight(TEXT("ps.NightLight"), 0.3f,
+		TEXT("Brightness of moonlight on the Earth (the full Moon's) and of earthshine on the Moon (0: off)."), ECVF_Default);
 	constexpr double MaxRenderDistance = 1.0e9;       // m (the default; AUniverseDirector::RenderDistance)
 	constexpr double ScaledSpaceFraction = 0.5;       // of the render distance
 
@@ -75,6 +91,13 @@ namespace UniverseDirectorPrivate
 	constexpr double TrajectoryRefresh = 0.25;  // real seconds between trajectory predictions
 	// Below this a vessel has sunk or fallen through the surface; impacts and
 	// splashdowns are handled by the vessels' own contact model.
+	// The sky's sphere lies below the lowest land (the Dead Sea's shore, Hellas): the engine puts whatever
+	// is under it in shadow, and whatever is on it in rounding errors.
+	double AtmosphereFloorKm(astro::BodyId Body)
+	{
+		return Body == astro::BodyId::Mars ? 8.5 : 0.45;
+	}
+
 	constexpr double LostAltitude = -200.0;     // m
 	constexpr double WarpLeadSeconds = 60.0;    // warp-to-node stops this long before the burn starts
 
@@ -137,6 +160,11 @@ AUniverseDirector::AUniverseDirector()
 	SunLight->SetupAttachment(Root);
 	SunLight->SetMobility(EComponentMobility::Movable);
 	SunLight->bAtmosphereSunLight = true;
+	// Otherwise the engine dims and reddens all sunlight by what the air does to it on the ground
+	// where world Z is up - which here is anywhere: from orbit the ship, the sea and the land were
+	// lit as at sunset under air lit by the noon Sun. Per pixel, each place has its own sunlight
+	// (and none in the planet's shadow).
+	SunLight->bPerPixelAtmosphereTransmittance = true;
 	// The Sun's real angular size softens shadows; contact shadows ground small detail;
 	// cascades cover a rocket close up; bright sun shafts bloom when it is in view.
 	SunLight->LightSourceAngle = 0.5357f;
@@ -150,23 +178,46 @@ AUniverseDirector::AUniverseDirector()
 	// the cloud material's shaders are ready, see UpdateClouds).
 	SunLight->bCastCloudShadows = false;
 	SunLight->CloudShadowStrength = 1.0f;
-	SunLight->CloudShadowOnSurfaceStrength = 1.0f;
+	SunLight->CloudShadowOnSurfaceStrength = 0.82f;  // the rest is light that comes through and round the clouds
 	SunLight->CloudShadowOnAtmosphereStrength = 1.0f;
 	SunLight->CloudShadowExtent = 40.0f;   // km around the camera
+	SunLight->CloudShadowMapResolutionScale = 4.0f;  // x 512, limited by the preset (QualitySettings)
 	SunLight->bCastShadowsOnClouds = true;
 	SunLight->bCastShadowsOnAtmosphere = true;
+
+	SunLight->ForwardShadingPriority = 1;
+
+	// Moonlight, earthshine and the red light in a lunar eclipse, on vessels: the terrain and the
+	// clouds work out their own (PSNightLight), so it lights only what is in its channel.
+	ShineLight = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("ShineLight"));
+	ShineLight->SetupAttachment(Root);
+	ShineLight->SetMobility(EComponentMobility::Movable);
+	ShineLight->bAtmosphereSunLight = false;
+	ShineLight->CastShadows = false;
+	ShineLight->LightingChannels.bChannel0 = false;
+	ShineLight->LightingChannels.bChannel1 = true;
+	ShineLight->SetVisibility(false);
 
 	Atmosphere = CreateDefaultSubobject<USkyAtmosphereComponent>(TEXT("Atmosphere"));
 	Atmosphere->SetupAttachment(Root);
 	Atmosphere->TransformMode = ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform;
-	Atmosphere->BottomRadius = static_cast<float>(astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0);  // km
+	Atmosphere->BottomRadius = static_cast<float>(astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0 - UniverseDirectorPrivate::AtmosphereFloorKm(astro::BodyId::Earth));
 	Atmosphere->AtmosphereHeight = 100.0f;                                                                      // km
+
+	// Darkens the air in the Moon's shadow as seen from above (M_EclipseAir).
+	EclipseAir = CreateDefaultSubobject<UPostProcessComponent>(TEXT("EclipseAir"));
+	EclipseAir->SetupAttachment(Root);
+	EclipseAir->bUnbound = true;
+	EclipseAir->bEnabled = false;
 
 	SkyLight = CreateDefaultSubobject<USkyLightComponent>(TEXT("SkyLight"));
 	SkyLight->SetupAttachment(Root);
 	SkyLight->SetMobility(EComponentMobility::Movable);
 	SkyLight->bRealTimeCapture = true;
 	SkyLight->SourceType = ESkyLightSourceType::SLS_CapturedScene;
+	// The engine blacks out the sky below world Z, which is not "down" here: the world's axes are
+	// the planet's (or the ecliptic's). It took the southern or northern half of the real sky away.
+	SkyLight->bLowerHemisphereIsBlack = false;
 
 	// Earth's volumetric cloud layer is created once its material's shaders exist
 	// (UpdateClouds): a cloud component with an uncompiled material trips the
@@ -190,6 +241,7 @@ void AUniverseDirector::InitializeAtLaunchSite(double LatitudeDeg, double Longit
 	const double Latitude = FMath::DegreesToRadians(LatitudeDeg);
 	const double Longitude = FMath::DegreesToRadians(LongitudeDeg);
 	const astro::BodyInfo& Earth = astro::GetBody(astro::BodyId::Earth);
+	ConfigureAtmosphere(astro::BodyId::Earth);
 	LaunchSiteBodyFixed = astro::LatLonAltToBodyFixed(Latitude, Longitude, 0.0, Earth.meanRadius);
 	LaunchSiteAxes = astro::EastNorthUp(Latitude, Longitude);
 	Frame = astro::ReferenceFrame::MakeRotating(astro::BodyId::Earth, LaunchSiteBodyFixed, LaunchSiteAxes, GetUniversalTime());
@@ -227,6 +279,9 @@ void AUniverseDirector::InitializeAtLaunchSite(double LatitudeDeg, double Longit
 	Sky = GetWorld()->SpawnActor<ASkyActor>(Params);
 	Sky->Setup();
 
+	Aurora = GetWorld()->SpawnActor<AAuroraActor>(Params);
+	Aurora->Setup();
+
 	LaunchPad = GetWorld()->SpawnActor<ALaunchPadActor>(Params);
 	LaunchPad->Setup(astro::BodyId::Earth, Latitude, Longitude);
 
@@ -262,13 +317,324 @@ void AUniverseDirector::SetupWeather()
 			CloudBase->CacheShaders(EMaterialShaderPrecompileMode::Synchronous);
 		}
 #endif
+		// Light deep inside towers: with less, their shaded sides are black from orbit and look like
+		// holes in the sky from afar. (Set here, as a change in the material means 25 minutes of compiling.)
+		CloudMaterial->SetScalarParameterValue(TEXT("MultiScattering"), 0.75f);
+		CloudMaterial->SetScalarParameterValue(TEXT("MultiScatteringOcclusion"), 0.22f);
+		CloudMaterial->SetScalarParameterValue(TEXT("Albedo"), 1.0f);
 		CloudMaterial->SetTextureParameterValue(TEXT("WeatherA"), Weather->GetMapA());
 		CloudMaterial->SetTextureParameterValue(TEXT("WeatherB"), Weather->GetMapB());
 		// Not given to the cloud component until its shaders exist (UpdateClouds).
 	}
 	if (ACelestialBodyActor* EarthActor = GetBodyActor(astro::BodyId::Earth))
 	{
-		EarthActor->SetWeatherMap(Weather->GetMapA());
+		EarthActor->SetWeatherMap(Weather->GetMapA(), Weather->GetMapB());
+	}
+}
+
+double AUniverseDirector::GetHeightAboveGround(const FVector& WorldLocation) const
+{
+	const ACelestialBodyActor* Actor = GetBodyActor(Frame.Body());
+	if (!Actor)
+	{
+		return 1.0e9;
+	}
+	const FTransform& Body = Actor->GetRootComponent()->GetComponentTransform();
+	const astro::Vec3d Local = PlanetSim::ToAstro(Body.InverseTransformVectorNoScale(WorldLocation - Body.GetLocation()));
+	const double Altitude = Local.Length() - astro::GetBody(Frame.Body()).meanRadius;
+	const terrain::TerrainModel* Surface = GetTerrain(Frame.Body());
+	if (!Surface || Altitude > Surface->MaxSurfaceHeight() + 1000.0)
+	{
+		return Altitude;
+	}
+	const double Ground = Surface->SurfaceHeight(Local.Normalized(), Surface->Settings().finestFeature);
+	return Altitude - (Surface->HasOcean() ? FMath::Max(Ground, 0.0) : Ground);
+}
+
+bool AUniverseDirector::IsSunShadowed() const
+{
+	return SunLight->LightFunctionMaterial != nullptr;
+}
+
+void AUniverseDirector::UpdateSunShadows(double Ut, bool bAtmosphereVisible)
+{
+	using namespace UniverseDirectorPrivate;
+	const FVector Camera = GetCameraLocation();
+	const FVector ToSun = GetSunDirection();
+	const double SunDistance = (astro::BodyStateRelativeTo(Frame.Body(), astro::BodyId::Sun, Ut).position + Frame.Origin(Ut).position).Length();
+	const double SunRadius = FMath::Asin(FMath::Min(astro::GetBody(astro::BodyId::Sun).meanRadius / FMath::Max(SunDistance, 1.0), 1.0));
+
+	struct FOccluder
+	{
+		FVector CentreKm;
+		double RadiusKm = 0.0;
+		double ShareHere = 1.0;
+		bool bNear = false;
+	};
+	TArray<FOccluder> Occluders;
+	FLinearColor EarthBody(0.0f, 0.0f, 0.0f, 0.0f);
+	for (const ACelestialBodyActor* Actor : Bodies)
+	{
+		// Bodies in scaled space are drawn where they aren't.
+		if (!Actor || Actor->GetActorScale3D().X < 0.999)
+		{
+			continue;
+		}
+		FOccluder Body;
+		Body.CentreKm = (Actor->GetActorLocation() - Camera) * 1e-5;
+		Body.RadiusKm = astro::GetBody(Actor->GetBody()).meanRadius * 1e-3;
+		const double Distance = FMath::Max(Body.CentreKm.Size(), 1e-3);
+		const double Cover = FMath::Asin(FMath::Min(Body.RadiusKm / Distance, 1.0));
+		const double Separation = FMath::Atan2(FVector::CrossProduct(Body.CentreKm, ToSun).Size(), FVector::DotProduct(Body.CentreKm, ToSun));
+		Body.ShareHere = astro::VisibleShare(SunRadius, Cover, Separation);
+		if (Actor->GetBody() == astro::BodyId::Earth)
+		{
+			EarthBody = FLinearColor(static_cast<float>(Body.CentreKm.X), static_cast<float>(Body.CentreKm.Y), static_cast<float>(Body.CentreKm.Z), static_cast<float>(Body.RadiusKm));
+		}
+		if (bAtmosphereVisible && Actor->GetBody() == AtmosphereBody)
+		{
+			continue;  // the sky atmosphere draws its planet's own shadow, as far as the Moon
+		}
+		// In its shadow or beside it: the vessel is never far from the camera.
+		Body.bNear = Separation < Cover + 0.03;
+		bool bOnOther = false;
+		for (const ACelestialBodyActor* Other : Bodies)
+		{
+			if (Other && Other != Actor && Other->GetActorScale3D().X > 0.999)
+			{
+				const FVector From = (Other->GetActorLocation() - Actor->GetActorLocation()) * 1e-5;
+				const double Along = -FVector::DotProduct(From, ToSun);
+				const double Miss = (From + ToSun * Along).Size();
+				bOnOther |= Along > 0.0 && Miss < Body.RadiusKm + Along * SunRadius + astro::GetBody(Other->GetBody()).meanRadius * 1e-3;
+			}
+		}
+		if (Body.bNear || bOnOther)
+		{
+			Occluders.Add(Body);
+		}
+	}
+	Occluders.Sort([](const FOccluder& A, const FOccluder& B) { return A.ShareHere < B.ShareHere; });
+
+	// In the air, what the Moon takes from here it takes from the whole sky around: the light itself dims.
+	double Here = 1.0;
+	double AirHeightKm = 0.0;
+	double Totality = 0.0;
+	EclipseShare = 1.0;
+	if (const ACelestialBodyActor* Air = bAtmosphereVisible ? GetBodyActor(AtmosphereBody) : nullptr)
+	{
+		const double HeightKm = (Camera - Air->GetActorLocation()).Size() * 1e-5 - astro::GetBody(AtmosphereBody).meanRadius * 1e-3;
+		double Share = 1.0;
+		for (const FOccluder& Body : Occluders)
+		{
+			Share *= Body.ShareHere;
+		}
+		// (In the middle of it the sky is lit from outside the shadow: deep blue, as long after sunset.)
+		const double InAir = 1.0 - FMath::SmoothStep(30.0, 150.0, HeightKm);
+		Here = FMath::Lerp(1.0, FMath::Max(Share, static_cast<double>(CVarEclipseSky.GetValueOnGameThread())), InAir);
+		Totality = InAir * FMath::Square(1.0 - FMath::SmoothStep(0.0, 0.03, Share));
+		AirHeightKm = HeightKm;
+		EclipseShare = FMath::Lerp(1.0, Share, InAir);
+	}
+	EclipseHere = Here;
+	if (Sky)
+	{
+		Sky->HorizonGlow = static_cast<float>(Totality);
+		Sky->HorizonUp = GetLocalUp(Camera);
+	}
+	if (FullSunlight <= 0.0f)
+	{
+		FullSunlight = SunLight->Intensity;
+	}
+	const float Intensity = FullSunlight * static_cast<float>(Here);
+	if (FMath::Abs(SunLight->Intensity - Intensity) > 1e-3f * Intensity)
+	{
+		SunLight->SetIntensity(Intensity);
+	}
+	if (!SunShadowMaterial)
+	{
+		SunShadowMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_SunShadow.M_SunShadow"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
+	UMaterialInterface* Wanted = Occluders.IsEmpty() ? nullptr : SunShadowMaterial.Get();
+	if (SunLight->LightFunctionMaterial != Wanted)
+	{
+		SunLight->SetLightFunctionFadeDistance(1.0e14f);  // it would end a kilometre away
+		SunLight->SetLightFunctionMaterial(Wanted);
+	}
+
+	if (!EclipseAirMaterial)
+	{
+		EclipseAirMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_EclipseAir.M_EclipseAir"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (EclipseAirMaterial)
+		{
+			EclipseAir->Settings.AddBlendable(EclipseAirMaterial.Get(), 1.0f);
+		}
+	}
+	EclipseAir->bEnabled = EclipseAirMaterial && AtmosphereBody == astro::BodyId::Earth && !Occluders.IsEmpty() && AirHeightKm > 25.0 && !bMapActive;
+
+	UMaterialParameterCollectionInstance* Parameters = PlanetParameters && GetWorld() ? GetWorld()->GetParameterCollectionInstance(PlanetParameters) : nullptr;
+	if (!Parameters)
+	{
+		return;
+	}
+	auto ToColor = [](const FVector& V, double W) {
+		return FLinearColor(static_cast<float>(V.X), static_cast<float>(V.Y), static_cast<float>(V.Z), static_cast<float>(W));
+	};
+	const FOccluder None{};
+	const FOccluder& A = Occluders.Num() > 0 ? Occluders[0] : None;
+	const FOccluder& B = Occluders.Num() > 1 ? Occluders[1] : None;
+	// (A little smaller than it is: low ground by the terminator isn't under the surface.)
+	Parameters->SetVectorParameterValue(TEXT("OccluderA"), ToColor(A.CentreKm, 0.9995 * A.RadiusKm));
+	Parameters->SetVectorParameterValue(TEXT("OccluderB"), ToColor(B.CentreKm, 0.9995 * B.RadiusKm));
+	Parameters->SetVectorParameterValue(TEXT("EarthBody"), EarthBody);
+	Parameters->SetScalarParameterValue(TEXT("SunRadius"), static_cast<float>(SunRadius));
+	Parameters->SetScalarParameterValue(TEXT("EclipseHere"), static_cast<float>(Here));
+
+	// The Moon over the Earth and the Earth over the Moon, by their phase. Thousands of times
+	// weaker than sunlight: only there for a camera that is in the dark itself.
+	const double Dark = (1.0 - SpaceSunlight) * (Sky ? Sky->StarVisibility : 0.0);
+	const FVector EarthToMoon = PlanetSim::DirectionToUnreal(Frame.Axes(Ut).Transposed() * astro::BodyStateRelativeTo(astro::BodyId::Moon, astro::BodyId::Earth, Ut).position).GetSafeNormal();
+	const double PhaseAngle = FMath::Acos(FMath::Clamp(FVector::DotProduct(EarthToMoon, -ToSun), -1.0, 1.0));  // 0: full Moon
+	const double MoonPhase = FMath::Pow(10.0, -0.4 * (0.026 * FMath::RadiansToDegrees(PhaseAngle) + 4.0e-9 * FMath::Pow(FMath::RadiansToDegrees(PhaseAngle), 4.0)));
+	const double EarthAngle = UE_DOUBLE_PI - PhaseAngle;  // the Earth's, from the Moon: full at new Moon
+	const double EarthPhase = (FMath::Sin(EarthAngle) + (UE_DOUBLE_PI - EarthAngle) * FMath::Cos(EarthAngle)) / UE_DOUBLE_PI;
+	const double Bright = CVarNightLight.GetValueOnGameThread();
+	Parameters->SetVectorParameterValue(TEXT("MoonShine"), ToColor(EarthToMoon, Bright * Dark * MoonPhase));
+	Parameters->SetVectorParameterValue(TEXT("EarthShine"), ToColor(-EarthToMoon, 4.0 * Bright * Dark * EarthPhase));
+
+	// The same light on vessels, from the direction it comes from here.
+	FVector From = FVector::UpVector;
+	FLinearColor Light = FLinearColor::Black;
+	const ACelestialBodyActor* Earth = GetBodyActor(astro::BodyId::Earth);
+	const ACelestialBodyActor* Moon = GetBodyActor(astro::BodyId::Moon);
+	if (Dark > 0.0 && Earth && Moon && Frame.Body() == astro::BodyId::Earth)
+	{
+		const FVector ToEarth = Earth->GetActorLocation() - Camera;
+		const double Limb = FMath::Asin(FMath::Min(astro::GetBody(astro::BodyId::Earth).meanRadius * PlanetSim::UnrealUnitsPerMeter / FMath::Max(ToEarth.Size(), 1.0), 1.0));
+		const double Angle = FMath::Acos(FMath::Clamp(FVector::DotProduct(ToEarth.GetSafeNormal(), EarthToMoon), -1.0, 1.0));
+		From = EarthToMoon;
+		Light = FLinearColor(0.8f, 0.95f, 1.15f) * static_cast<float>(Bright * Dark * MoonPhase * FMath::SmoothStep(Limb - 0.01, Limb + 0.05, Angle));
+	}
+	else if (Earth && Moon && Frame.Body() == astro::BodyId::Moon)
+	{
+		const FVector ToEarth = (Earth->GetActorLocation() - Camera).GetSafeNormal();
+		const FVector ToMoon = Moon->GetActorLocation() - Camera;
+		const double Limb = FMath::Asin(FMath::Min(astro::GetBody(astro::BodyId::Moon).meanRadius * PlanetSim::UnrealUnitsPerMeter / FMath::Max(ToMoon.Size(), 1.0), 1.0));
+		const double Angle = FMath::Acos(FMath::Clamp(FVector::DotProduct(ToMoon.GetSafeNormal(), ToEarth), -1.0, 1.0));
+		const double Up = FMath::SmoothStep(Limb - 0.01, Limb + 0.03, Angle);
+		From = ToEarth;
+		Light = FLinearColor(0.72f, 0.87f, 1.15f) * static_cast<float>(4.0 * Bright * Dark * EarthPhase * Up);
+		// In the Earth's shadow: what its air bends into it (as in PSNightLight).
+		const double Cover = FMath::Asin(FMath::Min(astro::GetBody(astro::BodyId::Earth).meanRadius * PlanetSim::UnrealUnitsPerMeter / FMath::Max((Earth->GetActorLocation() - Camera).Size(), 1.0), 1.0));
+		const double Separation = FMath::Acos(FMath::Clamp(FVector::DotProduct(ToEarth, ToSun), -1.0, 1.0));
+		const double Shadow = (1.0 - astro::VisibleShare(SunRadius, Cover, Separation)) * Up;
+		if (Shadow > 0.0)
+		{
+			const double Depth = FMath::Clamp((Cover - SunRadius - Separation) / FMath::Max(Cover - SunRadius, 1e-5), 0.0, 1.0);
+			Light += FMath::Lerp(FLinearColor(1.0f, 0.42f, 0.2f), FLinearColor(0.5f, 0.11f, 0.035f), static_cast<float>(FMath::Sqrt(Depth))) *
+				static_cast<float>(Shadow * ACelestialBodyActor::EclipseEmber);
+		}
+	}
+	const float Strength = Light.GetMax();
+	ShineLight->SetVisibility(Strength > 1e-3f);
+	if (Strength > 1e-3f)
+	{
+		ShineLight->SetWorldRotation(FRotationMatrix::MakeFromX(-From).Rotator());
+		ShineLight->SetLightColor(Light / Strength, false);
+		ShineLight->SetIntensity(Strength);
+		for (const TObjectPtr<AVessel>& Vessel : Vessels)
+		{
+			TInlineComponentArray<UPrimitiveComponent*> Primitives(Vessel);
+			for (UPrimitiveComponent* Primitive : Primitives)
+			{
+				if (!Primitive->LightingChannels.bChannel1)
+				{
+					Primitive->SetLightingChannels(true, true, false);
+				}
+			}
+		}
+	}
+}
+
+void AUniverseDirector::UpdateSunView()
+{
+	const FVector Camera = GetCameraLocation();
+	const FVector ToSun = -SunLight->GetComponentTransform().GetUnitAxis(EAxis::X);
+	// Planets and moons in front of the disc (0.27 degrees in radius from Earth).
+	double InView = 1.0;
+	for (const ACelestialBodyActor* Actor : Bodies)
+	{
+		if (!Actor)
+		{
+			continue;
+		}
+		const FVector ToBody = Actor->GetActorLocation() - Camera;
+		const double Distance = ToBody.Size();
+		const double Radius = astro::GetBody(Actor->GetBody()).meanRadius * PlanetSim::UnrealUnitsPerMeter * Actor->GetActorScale3D().X;
+		if (Distance <= Radius)
+		{
+			continue;
+		}
+		const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(ToBody / Distance, ToSun), -1.0, 1.0)));
+		const double Limb = FMath::RadiansToDegrees(FMath::Asin(Radius / Distance));
+		InView *= FMath::SmoothStep(Limb - 0.27, Limb + 0.27, Angle);
+	}
+	double Space = InView;
+	const double BodiesLeave = InView;
+	// The vessel itself.
+	if (UPrimitiveComponent* Hull = GetActiveVessel())
+	{
+		FHitResult Hit;
+		if (Hull->LineTraceComponent(Hit, Camera, Camera + ToSun * 2.0e5, FCollisionQueryParams(SCENE_QUERY_STAT(SunView), false)))
+		{
+			InView = 0.0;
+		}
+	}
+	// Air: redder and dimmer near the horizon, veiled by cloud from below.
+	const bool bAir = Atmosphere->IsVisible();
+	FLinearColor Color = FLinearColor::White;
+	double Daylight = 0.0;
+	AirSunlight = 0.0;
+	if (const ACelestialBodyActor* Actor = bAir ? GetBodyActor(AtmosphereBody) : nullptr)
+	{
+		const double RadiusKm = astro::GetBody(AtmosphereBody).meanRadius / 1000.0;
+		const FVector FromCentre = Camera - Actor->GetActorLocation();
+		const double HeightKm = FMath::Max(FromCentre.Size() / 1e5 - RadiusKm, 0.0);
+		const double Elevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(FromCentre.GetSafeNormal(), ToSun), -1.0, 1.0)));
+		const double AirAbove = FMath::Exp(-HeightKm / 10.0);
+		AirSunlight = AtmosphereBody == astro::BodyId::Earth ? FMath::SmoothStep(4.0, 20.0, Elevation) * AirAbove : 0.0;
+		Space *= FMath::SmoothStep(45.0, 100.0, HeightKm);
+		// A camera set for a sunlit Earth shows no stars until the sky above is nearly black.
+		Daylight = FMath::SmoothStep(-9.0, -1.0, Elevation) * FMath::Exp(-FMath::Square(HeightKm / 45.0));
+		const double Low = FMath::Exp(-FMath::Max(Elevation, 0.0) / 5.0) * AirAbove;  // 1 with the Sun on the horizon
+		Color = FMath::Lerp(FLinearColor::White, FLinearColor(1.0f, 0.5f, 0.18f), static_cast<float>(Low));
+		InView *= FMath::Lerp(1.0, 0.45, AirAbove);
+		if (AtmosphereBody == astro::BodyId::Earth && Weather && HeightKm < 12.0)
+		{
+			const FTransform& Earth = Actor->GetRootComponent()->GetComponentTransform();
+			const astro::LatLonAlt Here = astro::BodyFixedToLatLonAlt(PlanetSim::ToAstro(Earth.InverseTransformVectorNoScale(FromCentre)), RadiusKm * 1000.0);
+			const weather::WeatherSample Above = Weather->Sample(FMath::RadiansToDegrees(Here.latitude), FMath::RadiansToDegrees(Here.longitude));
+			InView *= 1.0 - 0.85 * (HeightKm < 4.0 ? Above.TotalCover() : Above.high);
+		}
+	}
+	SunInView = FMath::Lerp(SunInView, InView, FMath::Clamp((GetWorld() ? GetWorld()->GetDeltaSeconds() : 1.0f) * 10.0f, 0.0f, 1.0f));
+	SpaceSunlight = Space;
+	Sky->bAtmosphereDrawsSun = bAir;
+	Daylight *= FMath::SmoothStep(0.0, 0.02, EclipseShare);  // stars come out in a total eclipse
+	// The corona is a millionth as bright as the Sun: seen when a body hides all of the disc.
+	Sky->Corona = static_cast<float>(FMath::Pow(1.0 - BodiesLeave, 8.0) * (1.0 - Daylight));
+	Sky->StarVisibility = static_cast<float>(1.0 - Daylight);
+	Sky->SunGlare = static_cast<float>(SunInView);
+	Sky->SunGlareColor = Color;
+}
+
+void AUniverseDirector::SetWorldParameter(FName Name, float Value)
+{
+	if (PlanetParameters && GetWorld())
+	{
+		if (UMaterialParameterCollectionInstance* Parameters = GetWorld()->GetParameterCollectionInstance(PlanetParameters))
+		{
+			Parameters->SetScalarParameterValue(Name, Value);
+		}
 	}
 }
 
@@ -298,17 +664,34 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 			}
 			const double ElevationDeg = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(GetLocalUp(Camera), ToSun), -1.0, 1.0))) + DipDeg;
 			Parameters->SetScalarParameterValue(TEXT("CameraTwilight"), static_cast<float>(ElevationDeg >= 0.0 ? 1.0 : FMath::Exp(ElevationDeg / 1.5)));
+			// Light shafts streak from every bright pixel towards the Sun's place on screen: with
+			// the Sun behind the Earth they drew grey beams from the city lights.
+			const bool bSunHidden = EarthActor && AtmosphereBody == astro::BodyId::Earth && ElevationDeg < -0.5;
+			// And they need air: in space they smeared the Sun into a boxy white blob.
+			const ACelestialBodyActor* AirActor = bAtmosphereVisible ? GetBodyActor(AtmosphereBody) : nullptr;
+			const double AirHeightKm = AirActor ? (Camera - AirActor->GetActorLocation()).Size() / 1e5 - astro::GetBody(AtmosphereBody).meanRadius / 1000.0 : 1e9;
+			const bool bShafts = !bSunHidden && AirHeightKm < 50.0;
+			if (SunLight->bEnableLightShaftBloom != bShafts)
+			{
+				SunLight->SetEnableLightShaftBloom(bShafts);
+			}
+			// Keeps the colour in bright city centres (1 burns them out); PsWorldParam overrides it.
+			if (!bCityLightsSet)
+			{
+				bCityLightsSet = true;
+				Parameters->SetScalarParameterValue(TEXT("CityLights"), 0.6f);
+			}
 		}
 	}
 	const bool bEarthAir = bAtmosphereVisible && AtmosphereBody == astro::BodyId::Earth && EarthActor && CloudMaterial;
 	VolumetricCloudFade = 0.0f;
 	if (bEarthAir)
 	{
-		// The volumetric layer up to about 1500 km, handing over to the far cloud shell by 2500 km.
+		// The volumetric layer, handing over to the far cloud shell when the Earth is small.
 		const FTransform& Earth = EarthActor->GetRootComponent()->GetComponentTransform();
 		const double RadiusKm = astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0;
 		const double CameraAltitudeKm = (GetCameraLocation() - Earth.GetLocation()).Size() / 1e5 - RadiusKm;
-		VolumetricCloudFade = 1.0f - static_cast<float>(FMath::SmoothStep(1500.0, 2500.0, CameraAltitudeKm));
+		VolumetricCloudFade = 1.0f - static_cast<float>(ACelestialBodyActor::CloudShellShare(CameraAltitudeKm));
 		if (PlanetParameters)
 		{
 			if (UMaterialParameterCollectionInstance* Parameters = GetWorld()->GetParameterCollectionInstance(PlanetParameters))
@@ -330,13 +713,16 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 				const double SinLon = FMath::Sin(Here.longitude), CosLon = FMath::Cos(Here.longitude);
 				const FVector East(-SinLon, CosLon, 0.0), North(-SinLat * CosLon, -SinLat * SinLon, CosLat);  // body-fixed
 				const FVector Wind = East * Air.windEast + North * Air.windNorth;  // m/s
+				HazeHere = static_cast<float>(FMath::Lerp(UniverseDirectorPrivate::WeatherHaze(Air), UniverseDirectorPrivate::CleanHaze, FMath::SmoothStep(3.0, 20.0, CameraAltitudeKm)));
+				// Under a deck of low clouds (0..1), and not up through it.
+				UnderDeck = FMath::SmoothStep(0.45, 0.65, Air.low) * (1.0 - FMath::SmoothStep(Air.cloudBase - 0.1, Air.cloudBase + 0.5, CameraAltitudeKm));
 				if (Wind.Size() > 0.5)
 				{
 					CloudWindDirection = Wind.GetSafeNormal();
 				}
 				if (CloudDriftUt >= 0.0)
 				{
-					constexpr double WrapKm = 1080.0;  // a multiple of every noise tile (2.4, 18, 45, 54, 72, 90 km)
+					constexpr double WrapKm = 5400.0;  // where every noise of the clouds repeats (see Clouds.ush)
 					CloudDriftKm += Wind * ((Ut - CloudDriftUt) * 0.001);
 					CloudDriftKm = FVector(FMath::Fmod(CloudDriftKm.X, WrapKm), FMath::Fmod(CloudDriftKm.Y, WrapKm), FMath::Fmod(CloudDriftKm.Z, WrapKm));
 				}
@@ -365,13 +751,24 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 			}
 		}
 		CloudMaterial->SetScalarParameterValue(TEXT("Fade"), VolumetricCloudFade);
-		PlanetSimQuality::UpdateCloudView(CameraAltitudeKm > 30.0);
+		// The noise is blurred to what a pixel of the clouds covers: they are reconstructed at
+		// half resolution.
+		if (const APlayerController* Player = GetWorld()->GetFirstPlayerController(); Player && Player->PlayerCameraManager)
+		{
+			int32 Width = 0, Height = 0;
+			Player->GetViewportSize(Width, Height);
+			const double HalfAngle = FMath::DegreesToRadians(0.5 * Player->PlayerCameraManager->GetFOVAngle());
+			CloudMaterial->SetScalarParameterValue(TEXT("PixelAngle"), static_cast<float>(4.0 * FMath::Tan(HalfAngle) / FMath::Max(Width, 640)));
+		}
+		PlanetSimQuality::UpdateCloudView(CameraAltitudeKm);
 		if (Clouds)
 		{
-			Clouds->SetTracingMaxDistance(PlanetSimQuality::CloudTraceDistanceKm());  // follows the preset
-			// From orbit rays cross the layer steeply (a shorter path): fewer samples per ray.
-			Clouds->SetViewSampleCountScale(PlanetSimQuality::CloudSampleScale() *
-				static_cast<float>(FMath::Lerp(1.0, 0.25, FMath::SmoothStep(20.0, 500.0, CameraAltitudeKm))));
+			Clouds->SetTracingMaxDistance(PlanetSimQuality::CloudTraceDistanceKm(UnderDeck));  // follows the preset
+			// Above the layer, and more so from orbit, rays cross it steeply (a shorter path): fewer
+			// samples per ray. At 25 km over a storm field 64 look like 128 and save 7 ms (GTX 1060).
+			Clouds->SetViewSampleCountScale(PlanetSimQuality::CloudSampleScale(UnderDeck) *
+				static_cast<float>(FMath::Lerp(1.0, 0.5, FMath::SmoothStep(12.0, 22.0, CameraAltitudeKm)) *
+					FMath::Lerp(1.0, 0.55, FMath::SmoothStep(20.0, 250.0, CameraAltitudeKm))));
 			Clouds->SetShadowViewSampleCountScale(PlanetSimQuality::CloudShadowSampleScale() *
 				static_cast<float>(FMath::Lerp(1.0, 0.67, FMath::SmoothStep(20.0, 300.0, CameraAltitudeKm))));
 			Clouds->SetShadowTracingDistance(PlanetSimQuality::CloudShadowTraceKm());
@@ -396,9 +793,9 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 			// engine puts it on the sky atmosphere's planet, so it moves with the atmosphere.
 			Clouds = NewObject<UVolumetricCloudComponent>(this, TEXT("Clouds"));
 			Clouds->SetupAttachment(Root);
-			Clouds->LayerBottomAltitude = 0.05f;        // km above the surface
+			Clouds->LayerBottomAltitude = static_cast<float>(0.05 + UniverseDirectorPrivate::AtmosphereFloorKm(astro::BodyId::Earth));  // km above the sky's sphere
 			Clouds->LayerHeight = 16.8f;                // up to the tropical tropopause
-			Clouds->TracingStartMaxDistance = 3000.0f;  // km: start tracing from orbit
+			Clouds->TracingStartMaxDistance = 1.0e6f;   // km: from however far they are drawn
 			Clouds->TracingMaxDistance = PlanetSimQuality::CloudTraceDistanceKm();  // km traced inside the layer
 			Clouds->ShadowTracingDistance = 12.0f;      // km
 			Clouds->bUsePerSampleAtmosphericLightTransmittance = true;  // sunset light inside the clouds
@@ -440,6 +837,11 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 			Clouds && Clouds->IsVisible() ? 1 : 0, bShadersReady ? 1 : 0, VolumetricCloudFade, Weather->GetBuildCount(), FMath::RadiansToDegrees(Here.latitude),
 			FMath::RadiansToDegrees(Here.longitude), Overhead.low, Overhead.convective, Overhead.mid, Overhead.high, Overhead.cloudBase);
 	}
+}
+
+FVector AUniverseDirector::GetSunDirection() const
+{
+	return -SunLight->GetComponentTransform().GetUnitAxis(EAxis::X);
 }
 
 void AUniverseDirector::BeginPlay()
@@ -484,6 +886,7 @@ AVessel* AUniverseDirector::SpawnVesselOnPad(const FString& CraftName)
 		return nullptr;
 	}
 	LaunchCraftName = CraftName;
+	vessel::StowLegs(Craft, Parts->GetCatalog());
 	const vessel::VesselModel Model(Parts->GetCatalog(), Craft);
 	// Stand the craft on the pad: its lowest point just above the pad's top.
 	const double Height = ALaunchPadActor::TopHeight - Model.MinZ() + 0.05;
@@ -1664,7 +2067,20 @@ void AUniverseDirector::UpdateScene()
 	if (Sky)
 	{
 		const astro::Vec3d Observer = astro::BodyStateRelativeTo(Frame.Body(), astro::BodyId::Sun, Ut).position + Origin;
+		UpdateSunView();
 		Sky->UpdateSky(Camera, PlanetSim::RotationToUnreal(AxesT), Ut, Observer, Drawn);
+	}
+	if (Aurora)
+	{
+		const ACelestialBodyActor* EarthActor = GetBodyActor(astro::BodyId::Earth);
+		if (EarthActor && EarthActor->GetActorScale3D().X > 0.999)
+		{
+			Aurora->UpdateAurora(Camera, EarthActor->GetRootComponent()->GetComponentTransform(), -SunLight->GetComponentTransform().GetUnitAxis(EAxis::X), Ut);
+		}
+		else
+		{
+			Aurora->Hide();
+		}
 	}
 
 	if (LaunchPad)
@@ -1702,8 +2118,10 @@ void AUniverseDirector::UpdateScene()
 			Nearest = Body;
 		}
 	}
-	if (Nearest != AtmosphereBody)
+	const float Haze = HazeHere * UniverseDirectorPrivate::CVarHaze.GetValueOnGameThread();
+	if (Nearest != AtmosphereBody || FMath::Abs(AtmosphereHaze - Haze) > 0.04f * Haze)  // (each change remakes the sky's tables)
 	{
+		AtmosphereHaze = Haze;
 		ConfigureAtmosphere(Nearest);
 	}
 	const astro::Vec3d AtmosphereLocal = ToLocal(astro::BodyStateRelativeTo(Nearest, Frame.Body(), Ut).position);
@@ -1718,38 +2136,42 @@ void AUniverseDirector::UpdateScene()
 	{
 		Atmosphere->SetWorldLocation(PlanetSim::ToUnreal(AtmosphereLocal));
 	}
+	UpdateSunShadows(Ut, bAtmosphereVisible);
 	UpdateClouds(Ut, bAtmosphereVisible);
 }
 
 void AUniverseDirector::ConfigureAtmosphere(astro::BodyId Body)
 {
 	AtmosphereBody = Body;
-	Atmosphere->SetBottomRadius(static_cast<float>(astro::GetBody(Body).meanRadius / 1000.0));
+	const double FloorKm = UniverseDirectorPrivate::AtmosphereFloorKm(Body);
+	Atmosphere->SetBottomRadius(static_cast<float>(astro::GetBody(Body).meanRadius / 1000.0 - FloorKm));
 	if (Body == astro::BodyId::Mars)
 	{
+		const float Denser = static_cast<float>(FMath::Exp(FloorKm / 11.1));  // than at the mean radius
 		// Thin CO2 with suspended dust: weak blue Rayleigh scattering, strong Mie
 		// scattering by dust that absorbs blue (a butterscotch sky, bluish sunsets).
-		Atmosphere->SetAtmosphereHeight(80.0f);
-		Atmosphere->SetRayleighScatteringScale(0.0008f);
+		Atmosphere->SetAtmosphereHeight(80.0f + static_cast<float>(FloorKm));
+		Atmosphere->SetRayleighScatteringScale(0.0008f * Denser);
 		Atmosphere->SetRayleighExponentialDistribution(11.1f);
-		Atmosphere->SetMieScatteringScale(0.014f);
+		Atmosphere->SetMieScatteringScale(0.014f * Denser);
 		Atmosphere->SetMieScattering(FLinearColor(1.0f, 0.8f, 0.62f));
-		Atmosphere->SetMieAbsorptionScale(0.003f);
+		Atmosphere->SetMieAbsorptionScale(0.003f * Denser);
 		Atmosphere->SetMieAbsorption(FLinearColor(0.12f, 0.4f, 0.9f));
 		Atmosphere->SetMieAnisotropy(0.5f);
-		Atmosphere->SetMieExponentialDistribution(11.0f);
+		Atmosphere->SetMieExponentialDistribution(11.1f);
 		Atmosphere->SetOtherAbsorptionScale(0.0f);
 		Atmosphere->SetGroundAlbedo(FColor(110, 70, 45));
 	}
 	else
 	{
-		// Earth: the engine's defaults (US standard atmosphere, ozone).
-		Atmosphere->SetAtmosphereHeight(100.0f);
-		Atmosphere->SetRayleighScatteringScale(0.0331f);
+		// Earth: the engine's defaults (US standard atmosphere, ozone), and haze by the weather.
+		const float Floor = static_cast<float>(FloorKm), Denser = FMath::Exp(Floor / 8.0f), Hazier = AtmosphereHaze * FMath::Exp(Floor / 1.2f);
+		Atmosphere->SetAtmosphereHeight(100.0f + Floor);
+		Atmosphere->SetRayleighScatteringScale(0.0331f * Denser);
 		Atmosphere->SetRayleighExponentialDistribution(8.0f);
-		Atmosphere->SetMieScatteringScale(0.003996f);
+		Atmosphere->SetMieScatteringScale(0.003996f * Hazier);
 		Atmosphere->SetMieScattering(FLinearColor::White);
-		Atmosphere->SetMieAbsorptionScale(0.000444f);
+		Atmosphere->SetMieAbsorptionScale(0.000444f * Hazier);
 		Atmosphere->SetMieAbsorption(FLinearColor::White);
 		Atmosphere->SetMieAnisotropy(0.8f);
 		Atmosphere->SetMieExponentialDistribution(1.2f);
@@ -2000,6 +2422,11 @@ bool AUniverseDirector::PlanCourseCorrection(double PeriapsisAltitude, double De
 	const astro::TransferPlan Plan = Patch->body == TargetBody ? astro::PlanPeriapsisChange(Patch->body, Patch->orbit, NodeUt, PeriapsisAltitude)
 															   : astro::PlanCorrection(Patch->body, Patch->orbit, NodeUt, TargetBody, PeriapsisAltitude);
 	StatusMessage = UTF8_TO_TCHAR(Plan.message.c_str());
+	if (Plan.ok && Plan.node.deltaV.Length() < 0.005)
+	{
+		StatusMessage = TEXT("On course: no correction needed.");
+		return true;
+	}
 	if (Plan.node.deltaV.Length() <= 0.0 || (!Plan.ok && Plan.encounter.patchIndex < 0))
 	{
 		return false;

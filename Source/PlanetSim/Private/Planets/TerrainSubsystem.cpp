@@ -4,6 +4,7 @@
 
 #include "Flight/PlanetSimGameMode.h"
 #include "PlanetSim.h"
+#include "Terrain/CoastMap.h"
 #include "Terrain/HeightMap.h"
 #include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
@@ -65,7 +66,13 @@ void UTerrainSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			FMath::DegreesToRadians(APlanetSimGameMode::LaunchLongitudeDeg), 0.0, 1.0);
 		Pad.height = 0.0;
 		Settings.flatSites.push_back(Pad);
-		Terrains[static_cast<int>(astro::BodyId::Earth)] = std::make_shared<terrain::TerrainModel>(Settings, EarthHeights);
+		auto Coast = std::make_shared<terrain::CoastMap>();
+		std::string Error;
+		if (!Coast->Load(TCHAR_TO_UTF8(*FPaths::Combine(TerrainDataDir(astro::BodyId::Earth), TEXT("coast.bin"))), &Error))
+		{
+			UE_LOG(LogPlanetSim, Warning, TEXT("Coastlines from the height data only: %s"), UTF8_TO_TCHAR(Error.c_str()));
+		}
+		Terrains[static_cast<int>(astro::BodyId::Earth)] = std::make_shared<terrain::TerrainModel>(Settings, EarthHeights, Coast);
 	}
 }
 

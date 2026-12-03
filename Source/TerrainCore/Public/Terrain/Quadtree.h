@@ -49,6 +49,10 @@ TERRAINCORE_API ChunkBounds ComputeChunkBounds(const ChunkKey& key, double radiu
 struct LodSettings {
     double splitFactor = 1.6;
     int maxLevel = 16;
+    // At least this fine within minLevelReach (m) of the body's centre. Flat quads cut under the
+    // sphere they stand for: 3.8 km in the middle of Earth's coarsest ones, 0.24 km two levels on.
+    int minLevel = 0;
+    double minLevelReach = 0.0;
 };
 
 // Deepest useful level: vertices about finestFeature apart.
@@ -81,12 +85,14 @@ struct ChunkMesh {
     std::vector<float> normals;        // x, y, z per vertex, unit, body-fixed
     std::vector<float> uvs;            // face texture u, v per vertex
     std::vector<float> heights;        // terrain height per vertex (m, below zero under water)
-    // Per vertex RGBA: R water (0-1), G how much finer than the height data this chunk
-    // is (1 = the vertices, not the textures, should decide water and shading),
-    // B brightness variation (0.5 = none), A unused.
+    // Per vertex RGBA: R water (one half at the shore, 0 to 1 across shoreWidth), G how much
+    // finer than the height data this chunk is (1 = the vertices, not the textures, should
+    // decide shading), B brightness variation (0.5 = none), A whether R draws the waterline
+    // (1) or the colour map does (0).
     std::vector<uint8_t> colors;
     std::vector<uint32_t> indices;     // counter-clockwise seen from outside (right-handed axes)
     int surfaceVertexCount = 0;        // the rest are skirt vertices
+    double shoreWidth = 0.0;           // m, see colors
     double minHeight = 0.0;            // surface height range of the chunk, m
     double maxHeight = 0.0;
 };

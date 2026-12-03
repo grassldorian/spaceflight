@@ -61,7 +61,7 @@
 				{ "id": "top", "position": [0, 0, 1.5], "direction": [0, 0, 1], "size": 3.7 },
 				{ "id": "bottom", "position": [0, 0, -1.5], "direction": [0, 0, -1], "size": 3.7 }
 			],
-			"engine": {
+			"engine": { "nozzleRadius": 1.46, "nozzleTemperature": 1200,
 				"thrustVacuum": 980000,
 				"ispVacuum": 348,
 				"ispSeaLevel": 210,
@@ -79,12 +79,12 @@
 			"dryMass": 4500,
 			"color": [0.22, 0.22, 0.24],
 			"finish": "metal",
-			"profile": [[-1.6, 1.75], [-0.6, 1.5], [0.4, 1.6], [1.6, 1.85]],
+			"profile": [[-1.6, 1.68], [-0.4, 1.7], [0.2, 1.85], [1.6, 1.85]],
 			"nodes": [
 				{ "id": "top", "position": [0, 0, 1.6], "direction": [0, 0, 1], "size": 3.7 },
 				{ "id": "bottom", "position": [0, 0, -1.6], "direction": [0, 0, -1], "size": 3.7 }
 			],
-			"engine": {
+			"engine": { "nozzleRadius": 0.445, "nozzleRing": 8, "nozzleRingRadius": 1.22,
 				"thrustVacuum": 8280000,
 				"ispVacuum": 311,
 				"ispSeaLevel": 282,
@@ -161,7 +161,7 @@
 				{ "id": "top", "position": [0, 0, 0.8], "direction": [0, 0, 1], "size": 1.2 },
 				{ "id": "bottom", "position": [0, 0, -1.2], "direction": [0, 0, -1], "size": 1.2 }
 			],
-			"engine": {
+			"engine": { "nozzleTemperature": 1150,
 				"thrustVacuum": 110000,
 				"ispVacuum": 451,
 				"ispSeaLevel": 280,
@@ -311,7 +311,7 @@
 			"id": "leg_l3",
 			"name": "L-3 Landing Leg",
 			"category": "Utility",
-			"description": "Sprung landing strut. Attach it to the side of a lower stage (3 or 4 with symmetry) so its foot sits below the engine.",
+			"description": "Telescoping sprung landing strut: G draws it in and out, and it comes out by itself close to the ground. Attach it to the side of a lower stage (3 or 4 with symmetry) so its foot sits below the engine.",
 			"dryMass": 120,
 			"color": [0.45, 0.45, 0.5],
 			"finish": "metal",
@@ -319,7 +319,7 @@
 			"nodes": [
 				{ "id": "srf", "position": [-0.15, 0, 0], "direction": [-1, 0, 0], "size": 0.3 }
 			],
-			"leg": { "stiffness": 60000, "damping": 12000 },
+			"leg": { "stiffness": 60000, "damping": 12000, "travel": 0.9, "moveTime": 2.5 },
 			"crashTolerance": 15
 		},
 		{
@@ -335,7 +335,7 @@
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 2.4 },
 				{ "id": "bottom", "position": [0, 0, -0.9], "direction": [0, 0, -1], "size": 1.2 }
 			],
-			"engine": { "thrustVacuum": 45000, "ispVacuum": 311, "ispSeaLevel": 220, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.1, "gimbal": 6.0, "thrustPoint": [0, 0, -0.9] }
+			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 45000, "ispVacuum": 311, "ispSeaLevel": 220, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.1, "gimbal": 6.0, "thrustPoint": [0, 0, -0.9] }
 		},
 		{
 			"id": "tank_proc_hypergolic",
@@ -366,7 +366,7 @@
 				{ "id": "top", "position": [0, 0, 0.5], "direction": [0, 0, 1], "size": 3.0 },
 				{ "id": "bottom", "position": [0, 0, -1.2], "direction": [0, 0, -1], "size": 1.8 }
 			],
-			"engine": { "thrustVacuum": 120000, "ispVacuum": 318, "ispSeaLevel": 250, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.12, "gimbal": 6.0, "thrustPoint": [0, 0, -1.2] }
+			"engine": { "nozzleTemperature": 1150, "thrustVacuum": 120000, "ispVacuum": 318, "ispSeaLevel": 250, "propellants": { "NTO": 0.6154, "UDMH": 0.3846 }, "minThrottle": 0.12, "gimbal": 6.0, "thrustPoint": [0, 0, -1.2] }
 		},
 		{
 			"id": "heatshield_h90",

@@ -77,6 +77,10 @@ public:
 	// --- Controls
 	float GetThrottle() const { return Throttle; }
 	void SetThrottle(float Value) { Throttle = FMath::Clamp(Value, 0.0f, 1.0f); }
+	// The most delta-v (m/s) the engines may give in the coming step: they cut off part way
+	// through it. For the end of a burn, set every step; a big engine at its lowest throttle
+	// can give more in one step than a small correction needs.
+	void LimitNextBurn(double DeltaV) { BurnLimit = DeltaV; }
 	// Rotation command about the vessel's local axes (-1..1): X yaw, Y pitch, Z roll.
 	void SetRotationInput(const FVector& LocalInput) { RotationInput = LocalInput; }
 	bool IsSasEnabled() const { return bSas; }
@@ -95,6 +99,12 @@ public:
 	void ActivateNextStage();
 	// Cuts every open (or opening) parachute, e.g. before a powered landing.
 	void CutParachutes();
+
+	// Landing legs: out or in (they take a few seconds). They come out by themselves on the way
+	// down to the ground.
+	void SetLegs(bool bDown);
+	bool HasLegs() const;
+	bool AreLegsDown() const;
 	int32 GetNextStage() const { return Model ? Model->NextStage() : -1; }
 	// True when every lit engine has run dry (or none is lit yet).
 	bool AreEnginesStarved() const;
@@ -230,6 +240,10 @@ public:
 	UFUNCTION(Exec)
 	void PsCutChute();
 
+	// Landing legs out (1) or in (0).
+	UFUNCTION(Exec)
+	void PsLegs(int32 Out);
+
 	// Graphics preset: 0 Low, 1 Medium, 2 High, 3 Epic.
 	UFUNCTION(Exec)
 	void PsQuality(int32 Level);
@@ -238,16 +252,29 @@ public:
 	UFUNCTION(Exec)
 	void PsWeather(float DayOffset);
 
+	// Aurora from 0 (quiet) to 1 (a great storm); below 0: what the time says.
+	UFUNCTION(Exec)
+	void PsAurora(float Activity);
+
+	// Moves the clock to the next eclipse (solar, total or lunar) plus some minutes, and the vessel to the
+	// middle of the shadow (on the Earth, or above the Moon's near side) at this height.
+	UFUNCTION(Exec)
+	void PsEclipse(const FString& Kind, float HeightMeters, float MinutesLater);
+
 	// Takes the vessel to a sunlit place with that weather (cumulus, storm, deck, front,
-	// hurricane), HeightMeters above the ground and OffsetKm south of it (to look at it).
+	// hurricane), or to a clear, dark one by the aurora ("aurora"), HeightMeters above the ground and OffsetKm south of it (to look at it).
 	UFUNCTION(Exec)
 	void PsGoToWeather(const FString& Kind, float HeightMeters, float OffsetKm);
 
-	// Sets a scalar parameter of the volumetric cloud material (Extinction, ShapeTileKm,
-	// DetailTileKm, DetailStrength) for tuning without recompiling shaders.
+	// Sets a scalar parameter of the volumetric cloud material (Extinction, Albedo,
+	// MultiScattering, MultiScatteringOcclusion, MultiScatteringEccentricity) for tuning without recompiling shaders.
 	// Dev aid: turn the camera to look towards a compass bearing (degrees from north).
 	UFUNCTION(Exec)
 	void PsCameraBearing(float BearingDeg);
+
+	// Dev aid: a look constant shared by the planet materials (MPC_PlanetSim), e.g. CityLights.
+	UFUNCTION(Exec)
+	void PsWorldParam(const FString& Name, float Value);
 
 	UFUNCTION(Exec)
 	void PsCloudParam(const FString& Name, float Value);
@@ -280,7 +307,7 @@ private:
 	FVector UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
 	// Water and ground contact; returns the force applied (N, world).
 	FVector UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TArray<FString>& OutCauses);
-	void UpdateCanopies(const FVector& AirVelocityWorld);
+	void UpdateCanopies(const struct FAtmosphereState& Air);
 	// Heat glow, and soot and char that build up on the surface (engines blacken as
 	// they burn, hot skin chars); GameSeconds is the flight time since the last call.
 	void UpdateHeatGlow(float GameSeconds);
@@ -304,6 +331,24 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> Materials;
+	// Which part (index) each of them is on: a modelled part has several.
+	TArray<int32> MaterialParts;
+	// The models of fixed parts; their sections of the hull are hidden.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> PartModels;
+	// How hot each engine's nozzle is, 0..1 of its nozzleTemperature, by part id.
+	TMap<int32, float> NozzleHeat;
+
+	// Legs: by part index, the sliding foot and how far the ground pushes it in now (m).
+	struct FLegFoot
+	{
+		UStaticMeshComponent* Mesh = nullptr;  // kept alive by PartModels
+		double Wanted = 0.0;
+		double Pushed = 0.0;
+	};
+	TMap<int32, FLegFoot> LegFeet;
+	double LastLegAltitude = -1.0;
+	void UpdateLegs(double Dt);
 	// Soot and char (0..1) by part id; it only ever builds up.
 	TMap<int32, float> PartChar;
 	float GlowGameSeconds = 0.0f;
@@ -323,6 +368,7 @@ private:
 	FQuat HoldAttitude = FQuat::Identity;
 	double LastThrust = 0.0;
 	FVector LastBurnDeltaV = FVector::ZeroVector;
+	double BurnLimit = UE_DOUBLE_BIG_NUMBER;
 
 	TArray<astro::ManeuverNode> ManeuverNodes;
 	uint32 NodeRevision = 0;
@@ -340,4 +386,5 @@ private:
 
 	UPROPERTY()
 	TMap<int32, TObjectPtr<UProceduralMeshComponent>> Canopies;  // by parachute part id
+	TMap<int32, float> CanopyInflation;                          // what each is built for
 };

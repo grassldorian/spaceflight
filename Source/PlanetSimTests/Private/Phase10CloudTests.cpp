@@ -70,13 +70,13 @@ bool FWeatherMapsTest::RunTest(const FString& Parameters)
 		Weather->Update(Ut + 2.0 * UPlanetWeather::UpdateInterval);
 		return true;
 	}));
-	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(3.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, BuildsBefore](AUniverseDirector& Director) {
+	// How long depends on what else the workers have to do (the terrain is loading): the step's
+	// own time limit decides when it has been too long.
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [BuildsBefore](AUniverseDirector& Director) {
 		UPlanetWeather* Weather = Director.GetWeather();
 		Weather->Update(Director.GetUniversalTime() + 2.0 * UPlanetWeather::UpdateInterval);
-		TestTrue(TEXT("the maps were rebuilt in the background"), Weather->GetBuildCount() > *BuildsBefore);
-		return true;
-	}));
+		return Weather->GetBuildCount() > *BuildsBefore;
+	}, 30.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
@@ -93,12 +93,12 @@ bool FCloudLayerTest::RunTest(const FString& Parameters)
 		const ACelestialBodyActor* Earth = Director.GetBodyActor(astro::BodyId::Earth);
 		TestTrue(TEXT("Earth keeps a far cloud shell"), Earth && Earth->HasClouds());
 		// Far out, the flat shell takes over.
-		Director.PlaceActiveVesselInOrbit(20000e3);
+		Director.PlaceActiveVesselInOrbit(150000e3);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		TestEqual(TEXT("no volumetric clouds from 20,000 km"), Director.GetVolumetricCloudFade(), 0.0f);
+		TestEqual(TEXT("no volumetric clouds from 150,000 km"), Director.GetVolumetricCloudFade(), 0.0f);
 		ACelestialBodyActor* Earth = Director.GetBodyActor(astro::BodyId::Earth);
 		Earth->FlushTerrain(Director.GetCameraLocation());
 		TestEqual(TEXT("the far shell is drawn instead"), Earth->GetCloudFade(), 1.0f);

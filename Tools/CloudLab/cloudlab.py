@@ -1,0 +1,115 @@
+# Draws the game's cloud shader outside Unreal (see cloudlab.cpp), for shaping clouds in
+# seconds instead of one 10-20 minute shader compile per try.
+#
+#   python -I Tools/CloudLab/cloudlab.py [--clouds file.ush] [--noise folder] view[:name=value,...] ...
+#
+# Views are below; name=value overrides any of cloudlab.cpp's options (or a whole run with
+# --set name=value). Pictures go to Intermediate/CloudLab/<tag><view>.png.
+
+import argparse
+import os
+import subprocess
+import sys
+
+import numpy as np
+from PIL import Image
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(ROOT, 'Intermediate', 'CloudLab')
+NOISE = os.path.join(ROOT, 'Data', 'Raw', 'derived', 'Noise')
+
+VIEWS = {
+    'ground': dict(alt=40, pitch=12, bearing=120, fov=70),
+    'cumulus': dict(alt=1500, pitch=2, bearing=120, fov=60),
+    'above': dict(alt=6000, pitch=-18, bearing=120, fov=60),
+    'air': dict(alt=12000, pitch=-35, bearing=120, fov=50),
+    'orbit': dict(alt=250000, pitch=-50, bearing=60, fov=50, trace=300),
+    'limb': dict(alt=250000, pitch=-20, bearing=60, fov=60, trace=300),
+    'sunset': dict(alt=200000, pitch=-28, bearing=250, fov=60, trace=300, sunel=4, sunaz=250),
+    'globe': dict(alt=2500000, pitch=-90, bearing=0, fov=75, trace=3000, distmax=20, emptystep=1),
+    'storm': dict(alt=9000, pitch=-4, bearing=120, fov=70),
+    'aurora': dict(lat=66, lon=-18, alt=200, pitch=22, bearing=10, fov=75, sunel=-35, sunaz=200, u0=0.5),
+    'auroraorbit': dict(lat=54, lon=-40, alt=400000, pitch=-16, bearing=20, fov=60, sunel=-45, sunaz=200, u0=0.5),
+    'cirrus': dict(alt=40, pitch=40, bearing=200, fov=80),
+}
+
+
+def untile(path, tiles_x, tiles_y, n):
+    image = np.asarray(Image.open(path).convert('RGBA'))
+    z = [image[(k // tiles_x) * n:(k // tiles_x + 1) * n, (k % tiles_x) * n:(k % tiles_x + 1) * n] for k in range(n)]
+    return np.stack(z)  # z, y, x, channel
+
+
+def build():
+    exe = os.path.join(OUT, 'cloudlab.exe')
+    source = os.path.join(HERE, 'cloudlab.cpp')
+    vswhere = os.path.join(os.environ['ProgramFiles(x86)'], 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+    vs = subprocess.check_output([vswhere, '-latest', '-products', '*', '-property', 'installationPath'], text=True).strip()
+    src = os.path.join(ROOT, 'Source').replace(os.sep, '/')
+    files = [os.path.join(src, module, 'Private', folder, f).replace(os.sep, '/')
+             for module, folder in (('WeatherCore', 'Weather'), ('TerrainCore', 'Terrain'), ('AstroCore', 'Astro'))
+             for f in os.listdir(os.path.join(src, module, 'Private', folder)) if f.endswith('.cpp')]
+    if os.path.exists(exe) and os.path.getmtime(exe) > max(os.path.getmtime(f) for f in files + [source]):
+        return exe
+    with open(os.path.join(OUT, 'build.rsp'), 'w') as f:
+        f.write('\n'.join(['/nologo', '/std:c++20', '/EHsc', '/O2', '/MD', f'/I"{src}/WeatherCore/Public"',
+                           f'/I"{src}/TerrainCore/Public"', f'/I"{src}/AstroCore/Public"',
+                           '/Fecloudlab.exe', f'"{source}"'] + [f'"{x}"' for x in files]))
+    bat = os.path.join(OUT, 'build.bat')
+    with open(bat, 'w') as f:
+        f.write(f'@call "{vs}/VC/Auxiliary/Build/vcvars64.bat" >nul\n@cl @build.rsp\n')
+    r = subprocess.run(['cmd', '/c', bat], cwd=OUT, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stdout[-4000:])
+    return exe
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument('--clouds', default=os.path.join(ROOT, 'Shaders', 'Public', 'Clouds.ush'))
+    a.add_argument('--noise', default=NOISE)
+    a.add_argument('--lab', default='lab.hlsl', help='aurora.hlsl for the aurora')
+    a.add_argument('--tag', default='')
+    a.add_argument('--set', default='')
+    a.add_argument('--sheet', default='')
+    a.add_argument('views', nargs='+')
+    args = a.parse_args()
+    os.makedirs(OUT, exist_ok=True)
+    exe = build()
+    untile(os.path.join(args.noise, 'cloud_shape.png'), 16, 8, 128).tofile(os.path.join(OUT, 'shape.raw'))
+    detail = os.path.join(args.noise, 'cloud_detail.png')
+    size = Image.open(detail).size
+    n = {256: 32, 512: 64, 1024: 64}[size[0]]
+    untile(detail, size[0] // n, size[1] // n, n).tofile(os.path.join(OUT, 'detail.raw'))
+    pictures = []
+    for spec in args.views:
+        view, _, extra = spec.partition(':')
+        name, _, label = view.partition('/')
+        options = dict(VIEWS[name])
+        for pair in [p for p in (args.set + ',' + extra).split(',') if p]:
+            k, v = pair.split('=')
+            options[k] = v
+        bmp = os.path.join(OUT, 'out.bmp')
+        r = subprocess.run([exe, args.clouds, os.path.join(HERE, args.lab), OUT, os.path.join(ROOT, 'Data'), 'out=' + bmp] +
+                           [f'{k}={v}' for k, v in options.items()], capture_output=True, text=True)
+        print(f'{args.tag}{name}{label}: {r.stdout.strip()}{r.stderr.strip()[:3000]}', flush=True)
+        if r.returncode:
+            return 1
+        png = os.path.join(OUT, f'{args.tag}{name}{label}.png')
+        Image.open(bmp).save(png)
+        pictures.append(png)
+    if args.sheet:
+        images = [Image.open(p) for p in pictures]
+        w, h = images[0].size
+        columns = 2 if len(images) > 1 else 1
+        rows = (len(images) + columns - 1) // columns
+        sheet = Image.new('RGB', (w * columns, h * rows))
+        for i, im in enumerate(images):
+            sheet.paste(im, (i % columns * w, i // columns * h))
+        sheet.save(os.path.join(OUT, args.sheet + '.png'))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

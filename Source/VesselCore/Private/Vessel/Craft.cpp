@@ -165,6 +165,116 @@ bool ResolveAttachments(Craft& craft, const PartCatalog& catalog, std::string* e
     return true;
 }
 
+namespace {
+
+// The part at a stack node (-1: none) and the node it uses there.
+int StackedAt(const Craft& craft, int part, const std::string& node, std::string* otherNode) {
+    const CraftPart& self = craft.parts[part];
+    if (self.parent >= 0 && !self.surfaceAttached && self.node == node) {
+        *otherNode = self.parentNode;
+        return self.parent;
+    }
+    for (size_t i = 0; i < craft.parts.size(); ++i) {
+        const CraftPart& other = craft.parts[i];
+        if (other.parent == part && !other.surfaceAttached && other.parentNode == node) {
+            *otherNode = other.node;
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+// How wide a part is at the end a node is on.
+double EndRadius(const PartDefinition& def, const std::string& node) {
+    const AttachNode* at = def.FindNode(node);
+    if (!at || def.profile.empty()) {
+        return def.MaxRadius();
+    }
+    const ProfilePoint& end = at->direction.z < 0.0 ? def.profile.front() : def.profile.back();
+    return std::max(end.radius, 0.5 * at->size);
+}
+
+}  // namespace
+
+void UpdateShrouds(Craft& craft, const std::vector<const PartDefinition*>& definitions) {
+    for (size_t i = 0; i < craft.parts.size(); ++i) {
+        CraftPart& part = craft.parts[i];
+        std::string node;
+        const int there = part.shroudLength > 0.0 ? StackedAt(craft, static_cast<int>(i), part.shroudNode, &node) : -1;
+        if (there >= 0 && !(definitions[there] && definitions[there]->engine && node == "bottom")) {
+            part.shroudLength = 0.0;
+        }
+    }
+    for (size_t i = 0; i < craft.parts.size(); ++i) {
+        const PartDefinition* engine = definitions[i];
+        if (!engine || !engine->engine || !engine->engine->throttleable) {
+            continue;
+        }
+        std::string belowNode;
+        const int below = StackedAt(craft, static_cast<int>(i), "bottom", &belowNode);
+        const AttachNode* bottom = engine->FindNode("bottom");
+        const AttachNode* top = engine->FindNode("top");
+        if (below < 0 || !definitions[below] || !bottom || !top || definitions[below]->heatShield) {
+            continue;
+        }
+        if (definitions[below]->decoupler) {
+            std::string unused;
+            const int next = StackedAt(craft, below, belowNode == "top" ? "bottom" : "top", &unused);
+            if (next >= 0 && definitions[next] && definitions[next]->heatShield) {
+                continue;
+            }
+        }
+        std::string aboveNode;
+        const int above = StackedAt(craft, static_cast<int>(i), "top", &aboveNode);
+        const double room = engine->MaxRadius() + 0.03;
+        CraftPart& carrier = craft.parts[below];
+        carrier.shroudNode = belowNode;
+        carrier.shroudLength = top->position.z - bottom->position.z;
+        carrier.shroudRadius = std::max(EndRadius(*definitions[below], belowNode), room);
+        carrier.shroudTopRadius = std::max(above >= 0 && definitions[above] ? EndRadius(*definitions[above], aboveNode) : 0.5 * top->size, room);
+    }
+}
+
+void RebuildShrouds(Craft& craft, const PartCatalog& catalog) {
+    std::vector<PartDefinition> owned;
+    owned.reserve(craft.parts.size());
+    std::vector<const PartDefinition*> definitions;
+    for (CraftPart& part : craft.parts) {
+        part.shroudLength = 0.0;
+        const PartDefinition* base = catalog.Find(part.definition);
+        if (base) {
+            owned.push_back(EffectiveDefinition(*base, part));
+        }
+        definitions.push_back(base ? &owned.back() : nullptr);
+    }
+    UpdateShrouds(craft, definitions);
+}
+
+void StowLegs(Craft& craft, const PartCatalog& catalog) {
+    double lowest = 1e300, lowestFoot = 1e300;
+    for (const CraftPart& part : craft.parts) {
+        const PartDefinition* base = catalog.Find(part.definition);
+        if (!base) {
+            continue;
+        }
+        const PartDefinition definition = EffectiveDefinition(*base, part);
+        for (const double z : {definition.MinZ(), definition.MaxZ()}) {
+            const double height = (part.position + part.rotation.Rotate({0.0, 0.0, z})).z;
+            (definition.leg ? lowestFoot : lowest) = std::min(definition.leg ? lowestFoot : lowest, height);
+        }
+    }
+    if (lowest > lowestFoot - 0.2) {
+        return;  // standing on them, or about to
+    }
+    for (CraftPart& part : craft.parts) {
+        const PartDefinition* base = catalog.Find(part.definition);
+        if (base && base->leg && base->leg->travel > 0.0) {
+            part.legDown = false;
+            part.legDeploy = 0.0;
+        }
+    }
+}
+
 void FillTanks(Craft& craft, const PartCatalog& catalog) {
     for (CraftPart& part : craft.parts) {
         const PartDefinition* base = catalog.Find(part.definition);

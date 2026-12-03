@@ -182,6 +182,37 @@ ASTRO_TEST("Terrain/the quadtree refines under the camera and stays coarse far a
     ASTRO_CHECK(chunks.size() <= 6 * 16);
 }
 
+ASTRO_TEST("Terrain/a planet with air stays round enough from far away") {
+    TerrainSettings smooth;
+    smooth.radius = 6371.0e3;
+    smooth.finestFeature = 50.0;
+    TerrainModel earth(smooth, nullptr);
+    LodSettings lod;
+    lod.maxLevel = MaxUsefulLevel(smooth.radius, smooth.finestFeature);
+    lod.minLevel = 2;
+    lod.minLevelReach = 100.0 * smooth.radius;
+    const astro::Vec3d down = astro::Vec3d(0.2, -0.5, 0.84).Normalized();
+    std::vector<ChunkKey> chunks;
+    SelectChunks(earth, down * 30.0e6, lod, chunks);
+    double area = 0.0;
+    for (const ChunkKey& k : chunks) {
+        const double s = 2.0 / (1 << k.level);
+        area += s * s;
+        // What faces the camera is fine enough: the quads' middles are under 0.3 km below the sphere.
+        const ChunkBounds b = ComputeChunkBounds(k, smooth.radius, 0.0, 0.0);
+        if (astro::Dot(b.centre.Normalized(), down) > 0.3) {
+            ASTRO_CHECK(k.level >= 2);
+            const double half = 0.5 * std::sqrt(2.0) * b.edgeLength / kChunkQuads;
+            ASTRO_CHECK(half * half / (2.0 * smooth.radius) < 300.0);
+        }
+    }
+    ASTRO_CHECK_NEAR(area, 6.0 * 4.0, 1e-9);
+    ASTRO_CHECK(chunks.size() <= 6 * 16);
+    // A dot in the sky needn't be.
+    SelectChunks(earth, down * 1.0e9, lod, chunks);
+    ASTRO_CHECK(chunks.size() == 6);
+}
+
 ASTRO_TEST("Terrain/chunk meshes sit on the surface with outward normals and a skirt") {
     TerrainModel moon(MoonTerrainSettings(1737400.0), AnalyticMap(65));
     const ChunkKey key{2, 9, 300, 211};
@@ -304,4 +335,68 @@ ASTRO_TEST("Terrain/Earth data has oceans and mountains in the right places") {
     ASTRO_CHECK(earth.DataHeight(LatLonDirection(27.9881, 86.925)) > 5000.0);  // the Himalaya
     ASTRO_CHECK(earth.DataHeight(LatLonDirection(11.35, 142.2)) < -8000.0);    // the Mariana Trench
     ASTRO_CHECK(earth.SurfaceHeight(LatLonDirection(0.0, -30.0)) == 0.0);      // sea level over water
+}
+
+ASTRO_TEST("Terrain/coast map samples its tiles and clamps away from the coast") {
+    // Two tiles per face side, two cells per tile; face 0 has one coast tile, the rest is land.
+    std::vector<int32_t> directory(6 * 2 * 2, -1);
+    directory[0] = 0;   // face 0, u < 0, v < 0
+    directory[1] = -2;  // u > 0, v < 0
+    CoastMap coast;
+    ASTRO_CHECK(coast.Empty());
+    coast.Assign(2, 2, 100.0, directory, {-100, 0, 100, -100, 0, 100, -100, 0, 100});
+    ASTRO_CHECK_NEAR(coast.Limit(), 12700.0, 1e-9);
+    ASTRO_CHECK_NEAR(coast.Sample(FaceToDirection(0, -1.0, -0.5)), -10000.0, 1.0);
+    ASTRO_CHECK_NEAR(coast.Sample(FaceToDirection(0, -0.5, -0.5)), 0.0, 1.0);
+    ASTRO_CHECK_NEAR(coast.Sample(FaceToDirection(0, -0.75, -0.3)), -5000.0, 1.0);
+    ASTRO_CHECK_NEAR(coast.Sample(FaceToDirection(0, 0.5, -0.5)), -12700.0, 1e-9);
+    ASTRO_CHECK_NEAR(coast.Sample(FaceToDirection(3, 0.2, 0.7)), 12700.0, 1e-9);
+}
+
+ASTRO_TEST("Terrain/Earth's coast map puts shores in the right places") {
+    const std::string dir = TerrainDataDir("Earth");
+    TerrainInfo info;
+    if (!std::filesystem::exists(dir + "/coast.bin")) {
+        std::printf("  (no Earth coast map, skipped)\n");
+        return;
+    }
+    ASTRO_CHECK(ReadTerrainInfo(dir + "/terrain.json", info));
+    auto map = std::make_shared<HeightMap>();
+    ASTRO_CHECK(map->Load(dir + "/heights.r16", info));
+    auto coast = std::make_shared<CoastMap>();
+    std::string error;
+    ASTRO_CHECK(coast->Load(dir + "/coast.bin", &error));
+    TerrainModel earth(EarthTerrainSettings(6371000.0), map, coast);
+    struct Place {
+        const char* name;
+        double latitude, longitude;
+        bool water;
+    };
+    const Place places[] = {
+        {"mid-Atlantic", 0.0, -30.0, true}, {"Tongue of the Ocean, Bahamas", 24.5, -77.5, true}, {"Aegean", 38.5, 25.0, true},
+        {"Adriatic", 43.0, 15.5, true}, {"Gulf of Mexico off Tampa", 27.5, -84.0, true}, {"off the Amazon", 3.0, -48.0, true},
+        {"Bavaria", 48.0, 10.0, false}, {"Orlando", 28.5, -81.4, false}, {"Corsica", 42.1, 9.1, false}, {"Crete", 35.2, 24.9, false},
+        // Below sea level, yet dry: the height data alone would flood these.
+        {"Dutch polders", 52.4, 5.6, false}, {"Death Valley", 36.25, -116.85, false}, {"Danakil", 14.0, 40.4, false},
+    };
+    for (const Place& place : places) {
+        const astro::Vec3d d = LatLonDirection(place.latitude, place.longitude);
+        const bool water = earth.IsWater(d);
+        if (water != place.water) {
+            std::printf("  %s: %s, coast distance %.0f m\n", place.name, water ? "water" : "land", coast->Sample(d));
+        }
+        ASTRO_CHECK(water == place.water);
+    }
+    // Heights and the drawn waterline agree, and nothing steps at the shore.
+    double steepest = 0.0;
+    for (int i = 0; i < 4000; ++i) {
+        const astro::Vec3d d = LatLonDirection(36.0 + 0.001 * i, 24.0 + 0.0007 * i);  // across the Aegean
+        double shore = 0.0;
+        const double h = earth.HeightAndShore(d, 0.0, shore);
+        ASTRO_CHECK((shore <= 0.0) == (h < 0.0));
+        const astro::Vec3d next = LatLonDirection(36.0 + 0.001 * i + 0.00002, 24.0 + 0.0007 * i);  // 2 m on
+        steepest = std::max(steepest, std::fabs(earth.SurfaceHeight(next) - earth.SurfaceHeight(d)));
+    }
+    std::printf("  largest rise over 2 m across the Aegean: %.2f m\n", steepest);
+    ASTRO_CHECK(steepest < 6.0);
 }

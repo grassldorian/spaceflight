@@ -42,6 +42,11 @@ void UOrbitCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	{
 		return;
 	}
+	if (Director.IsValid())
+	{
+		PostProcessSettings.AutoExposureMinBrightness = PlanetSim::DarkestExposure(Director->GetSpaceSunlight());
+		PostProcessSettings.WhiteTemp = PlanetSim::WhiteBalance(Director->GetAirSunlight());
+	}
 	// Centre on the vessel's centre of mass: a tall rocket's origin is its capsule at the top.
 	const AVessel* Vessel = Cast<AVessel>(GetOwner());
 	FVector TargetLocation = Vessel ? Vessel->GetCenterOfMassWorld() : Target->GetComponentLocation();
@@ -60,7 +65,18 @@ void UOrbitCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	const double Pitch = FMath::DegreesToRadians(PitchDeg);
 	const FVector Horizontal = Forward * FMath::Cos(Yaw) + Right * FMath::Sin(Yaw);
 	const FVector Offset = (Horizontal * FMath::Cos(Pitch) + Up * FMath::Sin(Pitch)) * (DistanceMeters * PlanetSim::UnrealUnitsPerMeter);
-	const FVector CameraLocation = TargetLocation + Offset;
+	FVector CameraLocation = TargetLocation + Offset;
+	// Keep out of the ground: on a slope a low camera would sit inside the hillside and see
+	// the terrain from below.
+	if (Director.IsValid())
+	{
+		constexpr double Clearance = 2.0;  // m
+		const double Height = Director->GetHeightAboveGround(CameraLocation);
+		if (Height < Clearance)
+		{
+			CameraLocation += Up * ((Clearance - Height) * PlanetSim::UnrealUnitsPerMeter);
+		}
+	}
 	FRotator Rotation = FRotationMatrix::MakeFromXZ(TargetLocation - CameraLocation, Up).Rotator();
 	if (ShakeAmount > 0.001f)
 	{

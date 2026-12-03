@@ -7,6 +7,7 @@
 
 #include "PlanetSim.h"
 #include "Vessels/VesselData.h"
+#include "Weather/Aurora.h"
 
 void UPlanetWeather::Initialize(double Ut)
 {
@@ -193,6 +194,63 @@ bool UPlanetWeather::FindWeather(const FString& Kind, double& OutLatitudeDeg, do
 		}
 	}
 	return Best > 0.0;
+}
+
+bool UPlanetWeather::FindAuroraVantage(double Activity, double& OutLatitudeDeg, double& OutLongitudeDeg, double& OutBearingDeg) const
+{
+	if (!Model)
+	{
+		return false;
+	}
+	auto Direction = [](double LatitudeDeg, double LongitudeDeg) {
+		const double La = FMath::DegreesToRadians(LatitudeDeg), Lo = FMath::DegreesToRadians(LongitudeDeg);
+		return FVector(FMath::Cos(La) * FMath::Cos(Lo), FMath::Cos(La) * FMath::Sin(Lo), FMath::Sin(La));
+	};
+	const FVector Sun = Direction(Context.subsolarLatitude, Context.subsolarLongitude);
+	double Best = 0.35;  // at least about this clear
+	for (const double Side : {1.0, -1.0})
+	{
+		const FVector Pole = Side * Direction(weather::kGeomagneticPoleLatitudeDeg, weather::kGeomagneticPoleLongitudeDeg);
+		const FVector Away = -(Sun - Pole * FVector::DotProduct(Sun, Pole)).GetSafeNormal();  // towards midnight
+		const FVector Across = FVector::CrossProduct(Pole, Away);
+		for (double Angle = -100.0; Angle <= 100.0; Angle += 2.0)
+		{
+			const double Around = FMath::DegreesToRadians(Angle);
+			const FVector Out = Away * FMath::Cos(Around) + Across * FMath::Sin(Around);
+			for (double Back = 1.5; Back <= 4.0; Back += 0.5)  // degrees from the middle of the oval
+			{
+				const double Colatitude = weather::AuroraColatitudeDeg(Activity, FMath::Cos(Around)) + Back;
+				double Cover = 0.0, Elevation = 0.0;
+				FVector Here = FVector::ZeroVector;
+				for (int32 Ahead = 0; Ahead < 3; ++Ahead)  // overhead, and on the way to the curtains
+				{
+					const double C = FMath::DegreesToRadians(Colatitude - 0.7 * Ahead);
+					const FVector At = Pole * FMath::Cos(C) + Out * FMath::Sin(C);
+					if (Ahead == 0)
+					{
+						Here = At;
+						Elevation = FMath::RadiansToDegrees(FMath::Asin(FVector::DotProduct(At, Sun)));
+					}
+					Cover = FMath::Max(Cover, Model->Sample(FMath::RadiansToDegrees(FMath::Asin(At.Z)), FMath::RadiansToDegrees(FMath::Atan2(At.Y, At.X)), Context).TotalCover());
+				}
+				if (Elevation > -14.0)
+				{
+					continue;  // not dark
+				}
+				const double Score = 1.0 - Cover + 0.15 * FMath::Cos(Around) - 0.05 * FMath::Abs(Back - 2.5);
+				if (Score > Best)
+				{
+					Best = Score;
+					OutLatitudeDeg = FMath::RadiansToDegrees(FMath::Asin(Here.Z));
+					OutLongitudeDeg = FMath::RadiansToDegrees(FMath::Atan2(Here.Y, Here.X));
+					const FVector East = FVector::CrossProduct(FVector::ZAxisVector, Here).GetSafeNormal();
+					const FVector North = FVector::CrossProduct(Here, East);
+					OutBearingDeg = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Pole, East), FVector::DotProduct(Pole, North)));
+				}
+			}
+		}
+	}
+	return Best > 0.35;
 }
 
 bool UPlanetWeather::FindStormVantage(double& OutLatitudeDeg, double& OutLongitudeDeg, double& OutBearingDeg) const

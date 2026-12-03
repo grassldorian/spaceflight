@@ -137,6 +137,10 @@ namespace VesselDataPrivate
 			Module.minThrottle = ReadNumber(*Engine, TEXT("minThrottle"));
 			Module.gimbalDeg = ReadNumber(*Engine, TEXT("gimbal"));
 			(*Engine)->TryGetBoolField(TEXT("throttleable"), Module.throttleable);
+			Module.nozzleRadius = ReadNumber(*Engine, TEXT("nozzleRadius"));
+			Module.nozzleRing = static_cast<int>(ReadNumber(*Engine, TEXT("nozzleRing")));
+			Module.nozzleRingRadius = ReadNumber(*Engine, TEXT("nozzleRingRadius"));
+			Module.nozzleTemperature = ReadNumber(*Engine, TEXT("nozzleTemperature"));
 			Module.thrustPoint = ReadVec3(*Engine, TEXT("thrustPoint"), astro::Vec3d(0.0, 0.0, Part.profile.front().z));
 			Module.thrustDirection = ReadVec3(*Engine, TEXT("thrustDirection"), astro::Vec3d(0.0, 0.0, 1.0));
 			const TSharedPtr<FJsonObject>* Propellants = nullptr;
@@ -213,6 +217,8 @@ namespace VesselDataPrivate
 			vessel::LegModule Module;
 			Module.stiffness = ReadNumber(*Leg, TEXT("stiffness"), Module.stiffness);
 			Module.damping = ReadNumber(*Leg, TEXT("damping"), Module.damping);
+			Module.travel = ReadNumber(*Leg, TEXT("travel"), Module.travel);
+			Module.moveTime = ReadNumber(*Leg, TEXT("moveTime"), Module.moveTime);
 			Part.leg = Module;
 		}
 
@@ -373,6 +379,16 @@ bool PlanetSim::CraftFromJsonObject(const TSharedPtr<FJsonObject>& Root, const v
 			Part.skinTemperature = VesselDataPrivate::ReadNumber(Json, TEXT("skinTemperature"));
 			Part.temperature = VesselDataPrivate::ReadNumber(Json, TEXT("temperature"));
 			Part.chuteDeploy = VesselDataPrivate::ReadNumber(Json, TEXT("chuteDeploy"));
+			Json->TryGetBoolField(TEXT("legDown"), Part.legDown);
+			Part.legDeploy = VesselDataPrivate::ReadNumber(Json, TEXT("legDeploy"), 1.0);
+			FString ShroudNode;
+			if (Json->TryGetStringField(TEXT("shroudNode"), ShroudNode))
+			{
+				Part.shroudNode = TCHAR_TO_UTF8(*ShroudNode);
+				Part.shroudLength = VesselDataPrivate::ReadNumber(Json, TEXT("shroudLength"));
+				Part.shroudRadius = VesselDataPrivate::ReadNumber(Json, TEXT("shroudRadius"));
+				Part.shroudTopRadius = VesselDataPrivate::ReadNumber(Json, TEXT("shroudTopRadius"));
+			}
 			const TSharedPtr<FJsonObject>* Resources = nullptr;
 			if (Json->TryGetObjectField(TEXT("resources"), Resources) && !VesselDataPrivate::ReadResourceMap(*Resources, Part.resources, OutError))
 			{
@@ -484,6 +500,18 @@ TSharedRef<FJsonObject> PlanetSim::CraftToJsonObject(const vessel::Craft& Craft,
 			if (Part.chuteDeploy > 0.0)
 			{
 				Json->SetNumberField(TEXT("chuteDeploy"), Part.chuteDeploy);
+			}
+			if (!Part.legDown || Part.legDeploy < 1.0)
+			{
+				Json->SetBoolField(TEXT("legDown"), Part.legDown);
+				Json->SetNumberField(TEXT("legDeploy"), Part.legDeploy);
+			}
+			if (Part.shroudLength > 0.0)
+			{
+				Json->SetStringField(TEXT("shroudNode"), UTF8_TO_TCHAR(Part.shroudNode.c_str()));
+				Json->SetNumberField(TEXT("shroudLength"), Part.shroudLength);
+				Json->SetNumberField(TEXT("shroudRadius"), Part.shroudRadius);
+				Json->SetNumberField(TEXT("shroudTopRadius"), Part.shroudTopRadius);
 			}
 			Json->SetNumberField(TEXT("skinTemperature"), Part.skinTemperature);
 			Json->SetNumberField(TEXT("temperature"), Part.temperature);

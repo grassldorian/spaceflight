@@ -1,6 +1,6 @@
 """Builds PlanetSim's planet data from the raw downloads in Data/Raw.
 
-    python -I Tools/Terrain/make_tiles.py [moon] [earth] [stars] [mars] [planets] [normals] [climate]
+    python -I Tools/Terrain/make_tiles.py [moon] [earth] [coast] [earthcolor] [stars] [mars] [planets] [normals] [climate] [lights]
 
 With no arguments it builds everything. Outputs:
   Data/Terrain/<Body>/heights.r16    6 cube faces x N x N little-endian int16
@@ -9,6 +9,9 @@ With no arguments it builds everything. Outputs:
                                      Content/PlanetSim/Bodies by Tools/ue.ps1 content
   Data/Raw/derived/<Body>/normal_f*.png  relief normal maps from the heights (normals step,
                                      needs only Data/Terrain): for terrain seen from far away
+  Data/Terrain/Earth/coast.bin   distance to the coast (coast step), from the colour map
+  (earthcolor: only Earth's colour faces, without the heights)
+  Data/Raw/derived/Earth/lights_f*.png  city lights (lights step, from NASA Black Marble)
   Data/Weather/earth_climate.bin     Earth's climate grid for WeatherCore (climate step, needs
                                      only Data/Terrain); format in WeatherCore/Climate.h
   Data/Stars/bsc5.csv                the Yale Bright Star Catalog, J2000 equatorial
@@ -47,6 +50,7 @@ FACES = [
 
 HEIGHT_RESOLUTION = 1537
 TEXTURE_RESOLUTION = 2048
+EARTH_RESOLUTION = 4096  # the Blue Marble source carries ~5400 px per face
 
 
 def face_directions(face, u, v):
@@ -243,27 +247,150 @@ def read_netcdf3_variable(path, wanted):
     raise KeyError(wanted)
 
 
-def build_earth():
-    dims, z = read_netcdf3_variable(os.path.join(RAW, 'earth_etopo', 'etopo1_3min.nc'), 'altitude')
-    _, lat_axis = read_netcdf3_variable(os.path.join(RAW, 'earth_etopo', 'etopo1_3min.nc'), 'latitude')
+def read_etopo():
+    """ETOPO1 heights (3 arc-minutes) and a sampler for them."""
+    path = os.path.join(RAW, 'earth_etopo', 'etopo1_3min.nc')
+    dims, z = read_netcdf3_variable(path, 'altitude')
+    _, lat_axis = read_netcdf3_variable(path, 'latitude')
     z = z.astype(np.float32)
     ascending = lat_axis[0] < lat_axis[-1]
     print('ETOPO', dims, z.shape, 'lat', float(lat_axis[0]), '->', float(lat_axis[-1]))
-    probes = [('Cape Canaveral', 28.5729, -80.649), ('Mount Everest', 27.9881, 86.925), ('Challenger Deep', 11.35, 142.2),
-              ('Dead Sea', 31.5, 35.5), ('Kilimanjaro', -3.0674, 37.3556)]
-    height = lambda lat, lon: sample_equirect(z, lat, lon, pixel_centred=False, top_down=not ascending)
-    write_heights('Earth', height, 1.0, 0.0, probes, 'NOAA ETOPO1 ice surface, 3 arc-minute subset (ERDDAP etopo180)')
+    return z, lambda lat, lon: sample_equirect(z, lat, lon, pixel_centred=False, top_down=not ascending)
 
-    # Colour (Blue Marble NG, December) with a water mask in alpha.
+
+def water_mask(color, height):
+    """Open water (255) at the colour map's own resolution, 1.85 km: the height data is three
+    times coarser, and calls any land below sea level sea. Water swallows red light, so it is
+    the pixels with much less red than blue or green, with the height deciding how much less:
+    little in deep water, a lot on high ground (lakes). Sea ice counts as land."""
+    from scipy.ndimage import distance_transform_edt, label
+    rows, columns = color.shape[:2]
+    mask = np.empty((rows, columns), dtype=np.uint8)
+    lon = np.radians((np.arange(columns) + 0.5) / columns * 360.0 - 180.0)[None, :]
+    deep = np.empty((rows // 2, columns // 2), dtype=bool)
+    for top in range(0, rows, 600):
+        rgb = color[top:top + 600].astype(np.float32)
+        lat = np.radians(90.0 - (np.arange(top, top + len(rgb)) + 0.5) / rows * 180.0)[:, None]
+        h = height(np.broadcast_to(lat, rgb.shape[:2]), np.broadcast_to(lon, rgb.shape[:2])).astype(np.float32)
+        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        most = np.maximum(g, b)
+        limit = np.interp(h, [-200, -30, 10, 60, 300], [0.93, 0.86, 0.72, 0.6, 0.5]).astype(np.float32)
+        score = (limit - (r + 1.0) / (most + 1.0)) / 0.08 + 0.3 * np.clip((24.0 - most) / 16.0, 0.0, 1.0) * (h < 200)
+        score = np.where((b < r * 1.02) & (h > -30), -1.0, score)  # plants and soil
+        mask[top:top + 600] = np.clip((score * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+        muddy = (h < -2) & (score < 0) & (g < r * 1.05) & ~((r > 130) & (b > r * 0.9))  # brown (not green: polders), not ice
+        deep[top // 2:(top + 600) // 2] = muddy[::2, ::2]
+    # Muddy river mouths look like land. Real islands that big are in the height data.
+    half_lat = np.radians(90.0 - (np.arange(rows // 2) + 0.5) / (rows // 2) * 180.0)[:, None]
+    half_lon = np.radians((np.arange(columns // 2) + 0.5) / (columns // 2) * 360.0 - 180.0)[None, :]
+    below = np.vstack([height(np.broadcast_to(half_lat[k:k + 300], (len(half_lat[k:k + 300]), columns // 2)),
+                              np.broadcast_to(half_lon, (len(half_lat[k:k + 300]), columns // 2))) < 0 for k in range(0, rows // 2, 300)])
+    seas, _ = label(below)
+    sizes = np.bincount(seas.ravel())
+    ocean = np.isin(seas, np.flatnonzero(sizes > 2.0e6)) & below & (seas > 0)  # joined to the world ocean
+    parts, count = label(deep & ocean)
+    areas = np.bincount(parts.ravel())
+    big = np.isin(parts, np.flatnonzero(areas > 150)) & (parts > 0)
+    fix = np.repeat(np.repeat(big & (distance_transform_edt(below) > 1.5), 2, axis=0), 2, axis=1)
+    mask[fix] = 255
+    print('water covers %.1f%% of the sphere; muddy sea fixed: %d px' %
+          (100.0 * np.average(mask.mean(axis=1) / 255.0, weights=np.cos(np.radians(90.0 - (np.arange(rows) + 0.5) / rows * 180.0))), fix.sum()))
+    return mask
+
+
+def earth_color_and_water(height):
     color = np.array(Image.open(os.path.join(RAW, 'earth_color', 'world.200412.3x21600x10800.jpg')).convert('RGB'))
-    color = box_downscale(color, 2)  # 10800 x 5400, about 3.7 km per pixel
+    return color, water_mask(color, height)
+
+
+def smooth_sea(color, water):
+    """Blurs the sea (and only the sea) by about 6 km: the JPEG's 8-pixel blocks and the seams
+    between satellite passes are plain to see in dark water. Land pixels don't bleed in."""
+    from scipy.ndimage import gaussian_filter
+    sea = (water > 200).astype(np.float32)
+    weight = gaussian_filter(sea, 3.5, mode=('nearest', 'wrap')) + 1e-4
+    for channel in range(3):
+        blurred = gaussian_filter(color[..., channel] * sea, 3.5, mode=('nearest', 'wrap')) / weight
+        color[..., channel] = np.where(water > 200, np.round(blurred), color[..., channel]).astype(np.uint8)
+
+
+def build_earth_color():
+    """Colour (Blue Marble NG, December) with the water mask in alpha."""
+    _, height = read_etopo()
+    color, water = earth_color_and_water(height)
+    smooth_sea(color, water)
 
     def rgba(lat, lon):
-        rgb = sample_equirect(color, lat, lon)
-        water = (height(lat, lon) <= 0.0).astype(np.float32) * 255.0
-        return np.concatenate([rgb, water[..., None]], axis=-1)
+        return np.concatenate([sample_equirect(color, lat, lon), sample_equirect(water, lat, lon)[..., None]], axis=-1)
 
-    write_faces('Earth', 'color', rgba, 'RGBA')
+    write_faces('Earth', 'color', rgba, 'RGBA', resolution=EARTH_RESOLUTION)
+
+
+def build_earth():
+    probes = [('Cape Canaveral', 28.5729, -80.649), ('Mount Everest', 27.9881, 86.925), ('Challenger Deep', 11.35, 142.2),
+              ('Dead Sea', 31.5, 35.5), ('Kilimanjaro', -3.0674, 37.3556)]
+    _, height = read_etopo()
+    write_heights('Earth', height, 1.0, 0.0, probes, 'NOAA ETOPO1 ice surface, 3 arc-minute subset (ERDDAP etopo180)')
+    build_earth_color()
+
+
+COAST_TILES = 128       # per face side
+COAST_CELLS = 32        # per tile side; nodes are shared with the next tile
+COAST_UNIT = 100.0      # metres per step of the stored int8
+
+
+def build_coast():
+    """Distance to the nearest coast (m, positive on land) as sparse tiles: Data/Terrain/Earth/coast.bin,
+    read by terrain::CoastMap. Gives the terrain the colour map's coastline, three times finer than the
+    height data. Lakes above 30 m are left out: the game's only water surface is sea level."""
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+    _, height = read_etopo()
+    _, water = earth_color_and_water(height)
+    nodes = COAST_TILES * COAST_CELLS  # cells per face side
+    fine = nodes * 2
+    margin = 24
+    s = -1.0 + 2.0 * np.arange(-margin, fine + margin + 1) / fine
+    directory = np.empty((6, COAST_TILES, COAST_TILES), dtype='<i4')
+    tiles = []
+    for face in range(6):
+        sea = np.empty((len(s), len(s)), dtype=bool)
+        for top in range(0, len(s), 512):
+            u, v = np.meshgrid(s, s[top:top + 512])  # rows: v from -1, as the height grid
+            lat, lon = lat_lon(face_directions(face, u, v))
+            sea[top:top + 512] = (sample_equirect(water, lat, lon) > 127.5) & (height(lat, lon) < 30.0)
+        distance = distance_transform_edt(~sea).astype(np.float32) - distance_transform_edt(sea).astype(np.float32)
+        distance -= 0.5 * np.sign(distance)
+        distance = gaussian_filter(distance, 1.2)
+        # Metres per cell: the square root of the cell's area, near enough over 13 km.
+        tu, tv = np.meshgrid(np.tan(np.pi / 4 * s), np.tan(np.pi / 4 * s))
+        area = (1 + tu * tu) * (1 + tv * tv) / (1 + tu * tu + tv * tv) ** 1.5
+        metres = distance * BODY_RADIUS['Earth'] * (np.pi / 4) * (2.0 / fine) * np.sqrt(area)
+        steps = np.clip(np.round(metres / COAST_UNIT), -127, 127).astype(np.int8)
+        steps = steps[margin:len(s) - margin:2, margin:len(s) - margin:2]
+        for y in range(COAST_TILES):
+            for x in range(COAST_TILES):
+                tile = steps[y * COAST_CELLS:(y + 1) * COAST_CELLS + 1, x * COAST_CELLS:(x + 1) * COAST_CELLS + 1]
+                if tile.min() == 127:
+                    directory[face, y, x] = -1
+                elif tile.max() == -127:
+                    directory[face, y, x] = -2
+                else:
+                    directory[face, y, x] = len(tiles)
+                    tiles.append(tile.tobytes())
+        print('coast face', face, 'sea %.1f%%' % (100.0 * sea.mean()), 'tiles so far', len(tiles))
+    path = os.path.join(ROOT, 'Data', 'Terrain', 'Earth', 'coast.bin')
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<4sIIIfI', b'PSCO', 1, COAST_TILES, COAST_CELLS, COAST_UNIT, len(tiles)))
+        f.write(directory.tobytes())
+        f.write(b''.join(tiles))
+    print('coast.bin %.1f MB' % (os.path.getsize(path) / 1e6))
+
+
+def build_lights():
+    # City lights (NASA Black Marble 2016, grayscale, 13500 x 6750, about 3 km per pixel).
+    image = Image.open(os.path.join(RAW, 'earth_lights', 'BlackMarble_2016_3km_gray_geo.tif'))
+    lights = np.asarray(image.convert('L'))
+    write_faces('Earth', 'lights', lambda lat, lon: sample_equirect(lights, lat, lon), 'L', resolution=EARTH_RESOLUTION)
 
 
 # --- Mars ----------------------------------------------------------------------------
@@ -479,7 +606,7 @@ def build_stars():
 
 
 if __name__ == '__main__':
-    steps = {'moon': build_moon, 'earth': build_earth, 'stars': build_stars, 'mars': build_mars,
-             'planets': build_planets, 'normals': build_normals, 'climate': build_climate}
+    steps = {'moon': build_moon, 'earth': build_earth, 'coast': build_coast, 'earthcolor': build_earth_color, 'stars': build_stars, 'mars': build_mars,
+             'planets': build_planets, 'normals': build_normals, 'climate': build_climate, 'lights': build_lights}
     for key in (sys.argv[1:] or list(steps)):
         steps[key]()

@@ -495,7 +495,7 @@ WeatherSample WeatherModel::Sample(double lat, double lon, const WeatherContext&
     // A cumulus field rarely covers more than about half the sky: areas of fields with
     // the target's mean cover, not solid patches.
     constexpr double kCumulusField = 0.6;
-    const double cumulus = kCumulusField * coverage(cumulusTarget * damp / kCumulusField, 1.0 - nLow, 0.25);
+    const double cumulus = kCumulusField * coverage(cumulusTarget * damp / kCumulusField, 1.0 - nLow, 0.4);
     // Deep convection: clusters in the rain belt, moist land on summer afternoons, warm seas.
     const double instability = warm * humidity * (0.9 * itcz * clusters + land * afternoon * (0.4 + 0.4 * Clamp01(summer + 0.5)) + 0.15 * ocean * warm) +
                                0.2 * mountains * afternoon * humidity - 0.5 * subsidence;
@@ -507,9 +507,13 @@ WeatherSample WeatherModel::Sample(double lat, double lon, const WeatherContext&
     // Altostratus and altocumulus in fronts and the rain belt; cirrus streaks along the jet
     // and anvils spreading from the convection.
     const double midTarget = 0.5 * itcz * clusters + 0.5 * stormTrack * (0.3 + 0.7 * bands) + 0.25 * polar + 0.6 * deep - 0.35 * subsidence;
-    layers.mid = coverage(midTarget * damp, nMid, 0.2);
+    layers.mid = coverage(midTarget * damp, nMid, 0.28);
     const double highTarget = 0.6 * itcz * clusters + 0.45 * stormTrack * (0.3 + 0.7 * bands) + 0.8 * deep + 0.2 - 0.3 * subsidence;
-    layers.high = coverage(highTarget * damp, nHigh, 0.22);
+    layers.high = coverage(highTarget * damp, nHigh, 0.35);
+    // Thin cirrus drifts over everywhere now and then, the clear subtropics and deserts too.
+    const double nWisps = 0.5 + 0.9 * EvolvingNoise(lat, lon, ut, 3.5, 3, 47, 1.4 * steer, 3.0);
+    const double wisps = 0.5 * SmoothStep(0.3, 1.0, nWisps) * (1.0 - 0.4 * dryLand);
+    layers.high += wisps * (1.0 - layers.high);
     layers.precipitation = Clamp01(0.9 * deep * deepDepth + 0.3 * layers.mid * stratus);
     layers.windEast = steer;
 

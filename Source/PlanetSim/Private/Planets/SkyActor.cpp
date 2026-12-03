@@ -1,5 +1,6 @@
 #include "Planets/SkyActor.h"
 
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -11,6 +12,16 @@
 
 namespace SkyPrivate
 {
+	TAutoConsoleVariable<int32> CVarSunSprite(TEXT("ps.SunSprite"), 1, TEXT("Draw our own disc for the Sun (0: only the sky atmosphere's)."), ECVF_Default);
+
+	TAutoConsoleVariable<float> CVarSunGlare(TEXT("ps.SunGlare"), 1.0f, TEXT("Strength of the Sun's glare and starburst (0: off)."), ECVF_Default);
+
+	constexpr int32 MilkyWaySection = 3;           // after the stars, the planets and the glare
+	constexpr int32 CoronaSection = 4;
+	constexpr double CoronaSize = 12.0;            // solar radii from the middle to the edge of its square
+	constexpr double GlareAngularSize = 0.85;      // rad across (the pattern fades out well inside)
+	constexpr float StarIntensity = 6.0f;
+	TAutoConsoleVariable<float> CVarMilkyWay(TEXT("ps.MilkyWay"), 0.2f, TEXT("Brightness of the Milky Way (0: off)."), ECVF_Default);
 	constexpr double ObliquityJ2000 = 23.4392911;  // deg
 	constexpr double AstronomicalUnit = 1.495978707e11;  // m
 	constexpr double BaseAngularSize = 0.0022;  // rad: about two pixels across at 1080p
@@ -108,7 +119,41 @@ void ASkyActor::Setup()
 	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Sky.M_Sky"), nullptr, LOAD_NoWarn | LOAD_Quiet))
 	{
 		Material = UMaterialInstanceDynamic::Create(Base, this);
-		Material->SetScalarParameterValue(TEXT("Intensity"), 6.0f);
+		Material->SetScalarParameterValue(TEXT("Intensity"), SkyPrivate::StarIntensity);
+	}
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_SunGlare.M_SunGlare"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		GlareMaterial = UMaterialInstanceDynamic::Create(Base, this);
+	}
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Corona.M_Corona"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		CoronaMaterial = UMaterialInstanceDynamic::Create(Base, this);
+		CoronaMaterial->SetScalarParameterValue(TEXT("Size"), static_cast<float>(SkyPrivate::CoronaSize));
+	}
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_MilkyWay.M_MilkyWay"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		MilkyWayMaterial = UMaterialInstanceDynamic::Create(Base, this);
+		// A sphere round the stars. (Its material looks by direction: a coarse one will do.)
+		constexpr int32 Rings = 16, Segments = 32;
+		const double Radius = 1.05 * SkyDistance * PlanetSim::UnrealUnitsPerMeter;
+		TArray<FVector> Corners;
+		TArray<int32> Faces;
+		for (int32 Ring = 0; Ring <= Rings; ++Ring)
+		{
+			const double Polar = UE_DOUBLE_PI * Ring / Rings;
+			for (int32 Segment = 0; Segment <= Segments; ++Segment)
+			{
+				const double Angle = UE_DOUBLE_TWO_PI * Segment / Segments;
+				Corners.Add(Radius * FVector(FMath::Sin(Polar) * FMath::Cos(Angle), FMath::Sin(Polar) * FMath::Sin(Angle), FMath::Cos(Polar)));
+				if (Ring < Rings && Segment < Segments)
+				{
+					const int32 P = Ring * (Segments + 1) + Segment;
+					Faces.Append({P, P + 1, P + Segments + 2, P, P + Segments + 2, P + Segments + 1});
+				}
+			}
+		}
+		Mesh->CreateMeshSection_LinearColor(SkyPrivate::MilkyWaySection, Corners, Faces, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+		Mesh->SetMaterial(SkyPrivate::MilkyWaySection, MilkyWayMaterial);
 	}
 	TArray<FString> Lines;
 	const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("Data"), TEXT("Stars"), TEXT("bsc5.csv")));
@@ -195,9 +240,11 @@ void ASkyActor::UpdateSky(const FVector& CameraWorld, const FQuat& UniverseToWor
 	}
 	// The Sun's disc at its true size (at least a few pixels), far brighter than
 	// anything else so the camera's bloom and lens flares make its glare. Planets
-	// in front hide it, so it rises from behind a limb at orbital sunrise.
+	// in front hide it, so it rises from behind a limb at orbital sunrise. Where there is an
+	// atmosphere the engine draws the disc instead: darker at the limb, reddened by the air
+	// and behind the clouds, through which this additive sprite would shine.
 	const double SunDistance = Observer.Length();
-	if (SunDistance > 1.0)
+	if (SunDistance > 1.0 && !bAtmosphereDrawsSun && CVarSunSprite.GetValueOnGameThread() != 0)
 	{
 		const double SunRadius = astro::GetBody(astro::BodyId::Sun).meanRadius / SunDistance;
 		const double Size = FMath::Max(2.6 * SunRadius, 2.5 * BaseAngularSize);
@@ -214,5 +261,53 @@ void ASkyActor::UpdateSky(const FVector& CameraWorld, const FQuat& UniverseToWor
 	else if (Mesh->GetNumSections() > 1)
 	{
 		Mesh->ClearMeshSection(1);
+	}
+	if (Material)
+	{
+		Material->SetScalarParameterValue(TEXT("Intensity"), StarIntensity * StarVisibility);
+	}
+	if (MilkyWayMaterial)
+	{
+		const float Bright = CVarMilkyWay.GetValueOnGameThread() * StarVisibility * (1.0f - HorizonGlow);
+		MilkyWayMaterial->SetScalarParameterValue(TEXT("Intensity"), Bright);
+		const FVector Up = UniverseToWorld.UnrotateVector(HorizonUp);
+		MilkyWayMaterial->SetVectorParameterValue(TEXT("Glow"), FLinearColor(static_cast<float>(Up.X), static_cast<float>(Up.Y), static_cast<float>(Up.Z), 0.0f));
+		MilkyWayMaterial->SetScalarParameterValue(TEXT("GlowAmount"), HorizonGlow);
+		Mesh->SetMeshSectionVisible(MilkyWaySection, Bright > 1e-4f || HorizonGlow > 1e-3f);
+	}
+
+	if (CoronaMaterial && Corona > 0.002f && SunDistance > 1.0)
+	{
+		TArray<FVector> CoronaVertices;
+		TArray<int32> CoronaTriangles;
+		TArray<FVector2D> CoronaUv0, CoronaUv1;
+		TArray<FLinearColor> CoronaColors;
+		const double SunRadius = astro::GetBody(astro::BodyId::Sun).meanRadius / SunDistance;
+		AddPoint(CoronaVertices, CoronaTriangles, CoronaUv0, CoronaUv1, CoronaColors, -Observer / SunDistance, 2.0 * CoronaSize * SunRadius, Corona, FLinearColor::White);
+		Mesh->CreateMeshSection_LinearColor(CoronaSection, CoronaVertices, CoronaTriangles, TArray<FVector>(), CoronaUv0, CoronaUv1, TArray<FVector2D>(),
+			TArray<FVector2D>(), CoronaColors, TArray<FProcMeshTangent>(), false);
+		Mesh->SetMaterial(CoronaSection, CoronaMaterial);
+	}
+	else if (Mesh->GetNumSections() > CoronaSection)
+	{
+		Mesh->ClearMeshSection(CoronaSection);
+	}
+
+	// The glare: the lens's diffraction starburst (Tools/Content/make_glare.py) around the Sun.
+	const double Glare = SunGlare * CVarSunGlare.GetValueOnGameThread();
+	if (GlareMaterial && SunDistance > 1.0 && Glare > 0.002)
+	{
+		TArray<FVector> GlareVertices;
+		TArray<int32> GlareTriangles;
+		TArray<FVector2D> GlareUv0, GlareUv1;
+		TArray<FLinearColor> GlareColors;
+		AddPoint(GlareVertices, GlareTriangles, GlareUv0, GlareUv1, GlareColors, -Observer / SunDistance, GlareAngularSize, Glare, SunGlareColor);
+		Mesh->CreateMeshSection_LinearColor(2, GlareVertices, GlareTriangles, TArray<FVector>(), GlareUv0, GlareUv1, TArray<FVector2D>(),
+			TArray<FVector2D>(), GlareColors, TArray<FProcMeshTangent>(), false);
+		Mesh->SetMaterial(2, GlareMaterial);
+	}
+	else if (Mesh->GetNumSections() > 2)
+	{
+		Mesh->ClearMeshSection(2);
 	}
 }

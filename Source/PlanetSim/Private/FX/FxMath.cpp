@@ -218,4 +218,55 @@ namespace PlanetSimFx
 		const double Bell = FMath::Exp(-FMath::Square((Mach - 1.0) / 0.08));
 		return Bell * FMath::Clamp((AirDensity - 0.25) / 0.5, 0.0, 1.0);
 	}
+
+	TArray<FCollar> CollarStations(const TArray<double>& Outline, double Step, int32 MaxCount)
+	{
+		TArray<FCollar> Found;
+		const int32 Count = Outline.Num();
+		if (Count < 4 || Step <= 0.0)
+		{
+			return Found;
+		}
+		double MaxRadius = 0.0;
+		for (const double Radius : Outline)
+		{
+			MaxRadius = FMath::Max(MaxRadius, Radius);
+		}
+		// Slopes over half a body radius each way, so that steps and gaps between parts count as one turn.
+		const int32 Window = FMath::Max(1, FMath::RoundToInt32(0.5 * MaxRadius / Step));
+		TArray<double> Turn;
+		Turn.SetNumZeroed(Count);
+		const int32 Last = Count - 1 - FMath::Max(Window, FMath::RoundToInt32(MaxRadius / Step));
+		for (int32 Index = Window; Index <= Last; ++Index)
+		{
+			const double Before = (Outline[Index] - Outline[Index - Window]) / (Window * Step);
+			const double After = (Outline[Index + Window] - Outline[Index]) / (Window * Step);
+			Turn[Index] = FMath::Atan(Before) - FMath::Atan(After);
+		}
+		for (int32 Index = Window; Index <= Last; ++Index)
+		{
+			bool bPeak = Turn[Index] > 0.08;
+			for (int32 Other = FMath::Max(0, Index - 2 * Window); bPeak && Other <= FMath::Min(Count - 1, Index + 2 * Window); ++Other)
+			{
+				bPeak = Turn[Other] < Turn[Index] || (Turn[Other] == Turn[Index] && Other >= Index);
+			}
+			if (bPeak)
+			{
+				Found.Add({Index * Step, Outline[Index], FMath::Clamp(Turn[Index] / 0.35, 0.2, 1.0)});
+			}
+		}
+		Found.Sort([](const FCollar& A, const FCollar& B) { return A.Strength * A.Radius > B.Strength * B.Radius; });
+		Found.SetNum(FMath::Min(Found.Num(), MaxCount));
+		return Found;
+	}
+
+	double MachConeSlope(double Mach)
+	{
+		return Mach > 1.0 ? 1.0 / FMath::Sqrt(Mach * Mach - 1.0) : 0.0;
+	}
+
+	double ShockWaveIntensity(double Mach, double AirDensity)
+	{
+		return FMath::SmoothStep(1.03, 1.25, Mach) * FMath::Clamp(AirDensity / 0.8, 0.0, 1.0);
+	}
 }

@@ -91,6 +91,95 @@ ASTRO_TEST("Vessel/staging ignites engines then decouples the lower stage") {
     ASTRO_CHECK(model.NextStage() == -1);
 }
 
+ASTRO_TEST("Vessel/legs are drawn in on top of a rocket and out where the craft stands on them") {
+    PartCatalog catalog = TestCatalog();
+    PartDefinition leg;
+    leg.id = "leg";
+    leg.dryMass = 100.0;
+    leg.profile = {{-2.0, 0.15}, {1.0, 0.12}};
+    leg.leg = LegModule{};
+    leg.leg->travel = 0.9;
+    leg.leg->moveTime = 2.0;
+    catalog.Add(leg);
+    Craft rocket = TwoStageCraft(catalog);
+    CraftPart foot;
+    foot.definition = "leg";
+    foot.parent = 0;
+    foot.surfaceAttached = true;
+    rocket.parts.push_back(foot);  // high up, beside the pod
+    StowLegs(rocket, catalog);
+    ASTRO_CHECK(!rocket.parts.back().legDown);
+    ASTRO_CHECK(rocket.parts.back().legDeploy == 0.0);
+
+    VesselModel model(catalog, rocket);
+    model.SetLegs(true);
+    model.MoveLegs(1.0);
+    ASTRO_CHECK_NEAR(model.GetCraft().parts.back().legDeploy, 0.5, 1e-9);
+    model.MoveLegs(5.0);
+    ASTRO_CHECK(model.GetCraft().parts.back().legDeploy == 1.0);
+    model.SetLegs(false);
+    model.MoveLegs(0.5);
+    ASTRO_CHECK_NEAR(model.GetCraft().parts.back().legDeploy, 0.75, 1e-9);
+
+    // The pod alone stands on its leg.
+    Craft lander;
+    lander.parts = {rocket.parts[0], foot};
+    lander.parts[1].position = {1.0, 0.0, -2.0};
+    StowLegs(lander, catalog);
+    ASTRO_CHECK(lander.parts[1].legDown);
+    ASTRO_CHECK(lander.parts[1].legDeploy == 1.0);
+}
+
+ASTRO_TEST("Vessel/an interstage hides the upper engine and leaves with the lower stage") {
+    const PartCatalog catalog = TestCatalog();
+    VesselModel model(catalog, TwoStageCraft(catalog));
+    const CraftPart& decoupler = model.GetCraft().parts[3];
+    ASTRO_CHECK(decoupler.shroudNode == "top");
+    ASTRO_CHECK_NEAR(decoupler.shroudLength, 3.0, 1e-9);  // as long as the engine
+    ASTRO_CHECK_NEAR(decoupler.shroudRadius, 1.85, 1e-9);
+    ASTRO_CHECK_NEAR(decoupler.shroudTopRadius, 1.85, 1e-9);
+    for (int i = 0; i < model.PartCount(); ++i) {
+        ASTRO_CHECK((model.GetCraft().parts[i].shroudLength > 0.0) == (i == 3));
+    }
+    model.ActivateNextStage();
+    const std::vector<Craft> pieces = model.Decouple(model.ActivateNextStage().decoupled[0]);
+    ASTRO_CHECK(pieces.size() == 1);
+    for (const CraftPart& part : model.GetCraft().parts) {
+        ASTRO_CHECK(part.shroudLength == 0.0);
+    }
+    if (!pieces.empty()) {
+        const VesselModel lower(catalog, pieces[0]);
+        ASTRO_CHECK_NEAR(lower.GetCraft().parts[0].shroudLength, 3.0, 1e-9);  // still there, empty now
+    }
+
+    // In a design a shroud goes with the engine it was for.
+    Craft design = TwoStageCraft(catalog);
+    RebuildShrouds(design, catalog);
+    ASTRO_CHECK_NEAR(design.parts[3].shroudLength, 3.0, 1e-9);
+    design.parts.resize(2);
+    design.parts.push_back({"decoupler"});
+    design.parts[2].parent = 1;
+    design.parts[2].parentNode = "bottom";
+    design.parts[2].node = "top";
+    design.parts[2].shroudNode = "top";
+    design.parts[2].shroudLength = 3.0;
+    RebuildShrouds(design, catalog);
+    ASTRO_CHECK(design.parts[2].shroudLength == 0.0);
+
+    // None over a heat shield: the engine has to fire past it.
+    PartCatalog withShield = catalog;
+    PartDefinition shield = *catalog.Find("decoupler");
+    shield.id = "shield";
+    shield.decoupler.reset();
+    shield.heatShield = HeatShieldModule{};
+    withShield.Add(shield);
+    Craft lander = TwoStageCraft(catalog);
+    lander.parts.resize(5);
+    lander.parts[4].definition = "shield";
+    RebuildShrouds(lander, withShield);
+    ASTRO_CHECK(lander.parts[3].shroudLength == 0.0);
+}
+
 ASTRO_TEST("Vessel/crossfeed: decouplers block fuel, solids feed only themselves") {
     const PartCatalog catalog = TestCatalog();
     const VesselModel model(catalog, TwoStageCraft(catalog));

@@ -21,7 +21,7 @@ class UProceduralMeshComponent;
 // placed relative to the actor (the body's centre, rotated body-fixed axes) with
 // positions relative to each chunk's centre, so they stay precise at 1:1 scale.
 // AUniverseDirector moves, rotates and (for scaled space) scales the actor.
-// Earth also gets a 2D cloud shell that fades out below 40 km.
+// Earth also gets a flat cloud shell, for when it is small in the sky.
 UCLASS()
 class PLANETSIM_API ACelestialBodyActor : public AActor
 {
@@ -52,8 +52,13 @@ public:
 	int32 GetMaxLevel() const { return Lod.maxLevel; }
 	bool HasClouds() const { return Clouds != nullptr; }
 	// The weather map (WeatherCore map A) the far cloud shell draws.
-	void SetWeatherMap(class UTexture2D* Map);
+	void SetWeatherMap(class UTexture2D* Map, class UTexture2D* WindMap);
 	float GetCloudFade() const { return CloudFade; }
+	// How much of Earth's clouds the far shell draws for a camera this high (0..1): the
+	// volumetric clouds draw the rest.
+	static double CloudShellShare(double AltitudeKm);
+	// The red light in the Earth's shadow, on the same scale as ps.NightLight (moonlight and earthshine).
+	static constexpr float EclipseEmber = 0.9f;
 
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 

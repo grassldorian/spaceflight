@@ -76,6 +76,25 @@ void VesselModel::RebuildDefinitions() {
         }
     }
     ownedDefinitions_ = std::move(owned);
+    UpdateShrouds(craft_, definitions_);
+}
+
+void VesselModel::SetLegs(bool down) {
+    for (size_t i = 0; i < craft_.parts.size(); ++i) {
+        if (definitions_[i]->leg && definitions_[i]->leg->travel > 0.0) {
+            craft_.parts[i].legDown = down;
+        }
+    }
+}
+
+void VesselModel::MoveLegs(double dt) {
+    for (size_t i = 0; i < craft_.parts.size(); ++i) {
+        if (definitions_[i]->leg) {
+            CraftPart& part = craft_.parts[i];
+            const double step = dt / std::max(definitions_[i]->leg->moveTime, 0.1);
+            part.legDeploy = std::clamp(part.legDeploy + (part.legDown ? step : -step), 0.0, 1.0);
+        }
+    }
 }
 
 std::vector<std::vector<int>> VesselModel::Neighbours() const {
@@ -354,6 +373,18 @@ std::vector<int> VesselModel::FuelSources(int enginePart, Resource resource) con
     return sources;
 }
 
+namespace {
+
+// 0..1 of full thrust: the throttle maps to [minThrottle, 1] above zero.
+double EffectiveThrottle(const EngineModule& engine, double throttle) {
+    if (!engine.throttleable) {
+        return 1.0;
+    }
+    return throttle > 0.0 ? engine.minThrottle + (1.0 - engine.minThrottle) * std::min(1.0, throttle) : 0.0;
+}
+
+}  // namespace
+
 EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambientPressure, const astro::Vec3d& gimbalCommand) {
     EngineOutput out;
     const astro::Vec3d com = ComputeMassProperties().centerOfMass;
@@ -367,8 +398,7 @@ EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambie
         }
         const EngineModule& engine = *def.engine;
         ++out.activeEngines;
-        const double effective =
-            engine.throttleable ? (throttle > 0.0 ? engine.minThrottle + (1.0 - engine.minThrottle) * std::min(1.0, throttle) : 0.0) : 1.0;
+        const double effective = EffectiveThrottle(engine, throttle);
         if (effective <= 0.0 || engine.ispVacuum <= 0.0) {
             continue;
         }
@@ -436,13 +466,13 @@ EngineOutput VesselModel::UpdateEngines(double dt, double throttle, double ambie
     return out;
 }
 
-double VesselModel::AvailableThrust(double ambientPressure) const {
+double VesselModel::AvailableThrust(double ambientPressure, double throttle) const {
     double thrust = 0.0;
     for (size_t i = 0; i < craft_.parts.size(); ++i) {
         const CraftPart& part = craft_.parts[i];
         const PartDefinition& def = *definitions_[i];
         if (def.engine && part.activated && !part.flamedOut && def.engine->ispVacuum > 0.0) {
-            thrust += def.engine->thrustVacuum *
+            thrust += def.engine->thrustVacuum * EffectiveThrottle(*def.engine, throttle) *
                       astro::IspAtPressure(def.engine->ispVacuum, def.engine->ispSeaLevel, ambientPressure) / def.engine->ispVacuum;
         }
     }

@@ -41,6 +41,16 @@ struct EngineModule {
     double gimbalDeg = 0.0;      // thrust vectoring range
     astro::Vec3d thrustPoint;    // where thrust acts, part space
     astro::Vec3d thrustDirection{0.0, 0.0, 1.0};  // direction of the force on the vessel, part space
+
+    // Only for what is seen
+    double nozzleRadius = 0.0;       // m, at the exit (0: the profile's lower end)
+    int nozzleRing = 0;              // clusters: how many nozzles stand round a middle one, the first at +x
+    double nozzleRingRadius = 0.0;   // m
+    double nozzleTemperature = 0.0;  // K its hottest part glows at (0: cooled, stays dark)
+
+    double NozzleRadius(double profileRadius) const { return nozzleRadius > 0.0 ? nozzleRadius : profileRadius; }
+    // Around the whole cluster.
+    double ClusterRadius(double profileRadius) const { return NozzleRadius(profileRadius) + (nozzleRing > 0 ? nozzleRingRadius : 0.0); }
 };
 
 struct TankModule {
@@ -79,6 +89,8 @@ struct ParachuteModule {
 struct LegModule {
     double stiffness = 60000.0;  // N/m per leg
     double damping = 12000.0;    // N s/m per leg
+    double travel = 0.0;         // m the foot is drawn in by when stowed
+    double moveTime = 2.5;       // s from in to out
 };
 
 // Parts whose shape is set per craft part (diameter, length) in the hangar.

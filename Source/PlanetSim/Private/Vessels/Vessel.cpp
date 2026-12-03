@@ -1,7 +1,9 @@
 #include "Vessels/Vessel.h"
 
+
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Physics/Experimental/PhysInterface_Chaos.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
@@ -12,12 +14,15 @@
 #include <limits>
 
 #include "Astro/Constants.h"
+#include "Astro/Eclipse.h"
 #include "Astro/Planner.h"
+#include "Astro/Time.h"
 #include "Flight/AscentAutopilot.h"
 #include "Flight/ManeuverAutopilot.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/PlanetSimGameMode.h"
 #include "Flight/QualitySettings.h"
+#include "Planets/AuroraActor.h"
 #include "Planets/PlanetWeather.h"
 #include "FX/FxMath.h"
 #include "FX/VesselFxComponent.h"
@@ -28,7 +33,10 @@
 #include "Universe/UniverseDirector.h"
 #include "Universe/UniverseSubsystem.h"
 #include "Engine/GameInstance.h"
+#include "Vessels/CanopyMesh.h"
 #include "Vessels/PartMeshBuilder.h"
+#include "Vessels/PartModels.h"
+#include "Weather/Aurora.h"
 
 namespace VesselPrivate
 {
@@ -44,38 +52,10 @@ namespace VesselPrivate
 	constexpr double WaterDensity = 1025.0;       // kg/m^3, sea water
 	constexpr double GroundFriction = 0.8;
 	constexpr double StandardGravity = 9.80665;
+	constexpr double LegsOutAltitude = 500.0;     // m above the ground
 
-	// Dome of unit radius (100 cm) opening towards -Z, apex at +Z.
-	void BuildCanopyMesh(UProceduralMeshComponent* Mesh)
-	{
-		constexpr int32 Rings = 6;
-		constexpr int32 Segments = 24;
-		TArray<FVector> Vertices;
-		TArray<FVector> Normals;
-		TArray<int32> Triangles;
-		for (int32 Ring = 0; Ring <= Rings; ++Ring)
-		{
-			const double Polar = UE_DOUBLE_HALF_PI * Ring / Rings;  // 0 at the apex
-			for (int32 Segment = 0; Segment <= Segments; ++Segment)
-			{
-				const double Azimuth = 2.0 * UE_DOUBLE_PI * Segment / Segments;
-				const FVector Normal(FMath::Sin(Polar) * FMath::Cos(Azimuth), FMath::Sin(Polar) * FMath::Sin(Azimuth), FMath::Cos(Polar) * 0.6);
-				Vertices.Add(FVector(Normal.X, Normal.Y, FMath::Cos(Polar) * 0.6) * 100.0);
-				Normals.Add(Normal.GetSafeNormal());
-			}
-		}
-		for (int32 Ring = 0; Ring < Rings; ++Ring)
-		{
-			for (int32 Segment = 0; Segment < Segments; ++Segment)
-			{
-				const int32 A = Ring * (Segments + 1) + Segment;
-				const int32 B = A + Segments + 1;
-				// Both windings so the canopy shows from inside and out.
-				Triangles.Append({A, B, A + 1, A + 1, B, B + 1, A, A + 1, B, A + 1, B + 1, B});
-			}
-		}
-		Mesh->CreateMeshSection(0, Vertices, Triangles, Normals, TArray<FVector2D>(), TArray<FColor>(), TArray<FProcMeshTangent>(), false);
-	}
+	// A parachute's coloured cloth, its white cloth and its lines.
+	const FLinearColor CanopyColors[3] = {FLinearColor(0.82f, 0.2f, 0.03f), FLinearColor(0.82f, 0.8f, 0.75f), FLinearColor(0.6f, 0.58f, 0.52f)};
 }
 
 const TCHAR* SasModeName(ESasMode Mode)
@@ -292,18 +272,68 @@ void AVessel::RebuildHull()
 	PartContactPoints.Reset();
 	bDragDirty = true;
 	Materials.Reset();
+	MaterialParts.Reset();
+	for (UStaticMeshComponent* PartModel : PartModels)
+	{
+		if (PartModel)
+		{
+			PartModel->DestroyComponent();
+		}
+	}
+	PartModels.Reset();
+	LegFeet.Reset();
+	// One section per part (its surface, or hidden under its model), then the interstages.
+	int32 NextSection = Model->PartCount();
+	auto Paint = [this](int32 Section, int32 Index, const vessel::PartDefinition& Definition, UMaterialInterface* BaseMaterial) {
+		if (!BaseMaterial)
+		{
+			return;
+		}
+		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Definition.color[0], Definition.color[1], Definition.color[2]));
+		Hull->SetMaterial(Section, Material);
+		Materials.Add(Material);
+		MaterialParts.Add(Index);
+	};
 	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
 	{
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
 		const vessel::PartDefinition& Definition = Model->Definition(Index);
-		const PlanetSim::FPartMesh Mesh = PlanetSim::BuildPartMesh(Definition, Part.position, Part.rotation);
-		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, TArray<FColor>(), Mesh.Tangents, false);
-		if (UMaterialInterface* BaseMaterial = PlanetSim::PartMaterial(Definition))
+		TArray<UMaterialInstanceDynamic*> ModelMaterials;
+		UStaticMeshComponent* PartModel = PlanetSim::AddPartModel(*this, *Hull, Definition, PlanetSim::ToUnreal(Part.position),
+			PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()), ModelMaterials);
+		const PlanetSim::FPartMesh Mesh = PlanetSim::BuildPartMesh(Definition, Part.position, Part.rotation, PartModel ? 12 : 0);
+		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, Mesh.Colors, Mesh.Tangents, false);
+		if (PartModel)
 		{
-			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
-			Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Definition.color[0], Definition.color[1], Definition.color[2]));
-			Hull->SetMaterial(Index, Material);
-			Materials.Add(Material);
+			Hull->SetMeshSectionVisible(Index, false);
+			PartModels.Add(PartModel);
+			if (Definition.leg)
+			{
+				FLegFoot& Foot = LegFeet.Add(Index);
+				Foot.Mesh = PlanetSim::AddPartModel(*this, *Hull, Definition, PlanetSim::ToUnreal(Part.position),
+					PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()), ModelMaterials, TEXT("_foot"));
+				if (Foot.Mesh)
+				{
+					PartModels.Add(Foot.Mesh);
+				}
+			}
+			for (UMaterialInstanceDynamic* Material : ModelMaterials)
+			{
+				Materials.Add(Material);
+				MaterialParts.Add(Index);
+			}
+		}
+		else
+		{
+			Paint(Index, Index, Definition, PlanetSim::PartMaterial(Definition));
+		}
+		if (Part.shroudLength > 0.0)
+		{
+			const PlanetSim::FPartMesh Shroud = PlanetSim::BuildShroudMesh(Definition, Part, Part.position, Part.rotation);
+			Hull->CreateMeshSection(NextSection, Shroud.Vertices, Shroud.Triangles, Shroud.Normals, Shroud.UVs, Shroud.Colors, Shroud.Tangents, false);
+			Paint(NextSection, Index, PlanetSim::ShroudLook(), PlanetSim::PartMaterial(PlanetSim::ShroudLook()));
+			++NextSection;
 		}
 		ConvexHulls.Add(Mesh.HullPoints);
 		PartContactPoints.Add(Mesh.HullPoints);
@@ -594,7 +624,13 @@ void AVessel::Tick(float DeltaSeconds)
 	FVector WheelTorqueWorld;
 	UpdateControl(Dt, GimbalCommand, WheelTorqueWorld);
 
-	const vessel::EngineOutput Output = Model->UpdateEngines(Dt, Throttle, Director->GetAmbientPressure(this), GimbalCommand);
+	const double Pressure = Director->GetAmbientPressure(this);
+	const double StepDeltaV = Model->AvailableThrust(Pressure, Throttle) * Dt / FMath::Max(MassProps.mass, 1.0);
+	const double BurnFraction = StepDeltaV > BurnLimit ? FMath::Max(BurnLimit, 0.0) / StepDeltaV : 1.0;
+	BurnLimit = UE_DOUBLE_BIG_NUMBER;
+	vessel::EngineOutput Output = Model->UpdateEngines(Dt * BurnFraction, Throttle, Pressure, GimbalCommand);
+	Output.force = Output.force * BurnFraction;  // the same impulse, spread over the step
+	Output.torque = Output.torque * BurnFraction;
 	const FQuat Rotation = Hull->GetComponentQuat();
 	if (Output.burningEngines > 0)
 	{
@@ -620,6 +656,7 @@ void AVessel::Tick(float DeltaSeconds)
 	{
 		Fx->UpdateFx(*this, Director->GetAtmosphereState(this), static_cast<float>(Dt));
 	}
+	UpdateLegs(Dt);
 	GlowTimer -= RealDelta;
 	GlowGameSeconds += static_cast<float>(Dt);
 	if (GlowTimer <= 0.0f)
@@ -684,7 +721,7 @@ FVector AVessel::UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArr
 	{
 		Director->SetStatusMessage(TEXT("The parachute tore off: open it slower or lower."));
 	}
-	UpdateCanopies(Air.AirVelocityWorld);
+	UpdateCanopies(Air);
 	return Rotation.RotateVector(PlanetSim::DirectionToUnreal(Total * Scale));
 }
 
@@ -738,9 +775,18 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 	bool bAnyGround = false;
 	for (int32 Part = 0; Part < Model->PartCount() && Part < PartContactPoints.Num(); ++Part)
 	{
+		// A leg that is drawn in has its foot higher up.
+		const vessel::CraftPart& LegPart = Model->GetCraft().parts[Part];
+		const std::optional<vessel::LegModule>& Leg = Model->Definition(Part).leg;
+		const FVector DrawnIn = Leg ? PlanetSim::ToUnreal(LegPart.rotation.Rotate({0.0, 0.0, Leg->travel * (1.0 - LegPart.legDeploy)})) : FVector::ZeroVector;
+		FLegFoot* Foot = LegFeet.Find(Part);
+		if (Foot)
+		{
+			Foot->Wanted = 0.0;
+		}
 		for (const FVector& Local : PartContactPoints[Part])
 		{
-			const FVector Point = Transform.TransformPosition(Local);
+			const FVector Point = Transform.TransformPosition(Local + DrawnIn);
 			const FVector Outward = Point - Centre;
 			bool bWater = Air.bOcean;
 			double Surface = Radius;
@@ -763,6 +809,10 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 					Up = PlanetSim::DirectionToUnreal(BodyFixedToLocal * Air.Terrain->Normal(Direction, 1.0, Feature)).GetSafeNormal();
 				}
 				Contacts.Add({Part, Point, Depth, bWater, Up});
+				if (Foot && !bWater)
+				{
+					Foot->Wanted = FMath::Max(Foot->Wanted, Depth);
+				}
 				++PointsBelow[Part];
 				WetPoints[Part] += bWater ? 1 : 0;
 				bAnyWater |= bWater;
@@ -871,11 +921,18 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 	return TotalForce;
 }
 
-void AVessel::UpdateCanopies(const FVector& AirVelocityWorld)
+void AVessel::UpdateCanopies(const FAtmosphereState& Air)
 {
+	const FVector AirVelocityWorld = Air.AirVelocityWorld;
 	const double AirSpeed = AirVelocityWorld.Size();
 	const FTransform& Transform = Hull->GetComponentTransform();
 	TSet<int32> Seen;
+	int32 OpenChutes = 0, Order = 0;
+	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
+	{
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
+		OpenChutes += Model->Definition(Index).parachute && !Part.chuteCut && Part.chuteDeploy > 0.0 ? 1 : 0;
+	}
 	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
 	{
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
@@ -889,33 +946,57 @@ void AVessel::UpdateCanopies(const FVector& AirVelocityWorld)
 		if (!Canopy)
 		{
 			Canopy = NewObject<UProceduralMeshComponent>(this);
+			CanopyInflation.Remove(Part.id);
 			Canopy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Canopy->SetupAttachment(Hull);
 			Canopy->SetUsingAbsoluteLocation(true);
 			Canopy->SetUsingAbsoluteRotation(true);
 			Canopy->SetUsingAbsoluteScale(true);
 			Canopy->RegisterComponent();
-			VesselPrivate::BuildCanopyMesh(Canopy);
-			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+			if (UMaterialInterface* Cloth = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/Parts/MI_Part_Fabric.MI_Part_Fabric")))
 			{
-				UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-				Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.95f, 0.45f, 0.12f));
-				Canopy->SetMaterial(0, Material);
+				for (int32 Section = 0; Section < 3; ++Section)
+				{
+					UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Cloth, this);
+					Material->SetVectorParameterValue(TEXT("Color"), VesselPrivate::CanopyColors[Section]);
+					Canopy->SetMaterial(Section, Material);
+				}
 			}
 		}
-		// The canopy trails the motion, its lines a little shorter than its diameter.
+		// The canopy trails the motion. It is only built again while it fills.
 		const bool bFlying = AirSpeed > 1.0 && !Conditions.bSplashed && !Conditions.bLanded;
 		Canopy->SetVisibility(bFlying);
 		if (!bFlying)
 		{
 			continue;
 		}
-		const FVector Back = -AirVelocityWorld / AirSpeed;
-		const double Size = 0.5 * Definition.parachute->diameter * Part.chuteDeploy;  // m
+		const double Diameter = Definition.parachute->diameter;
+		float& Built = CanopyInflation.FindOrAdd(Part.id, -1.0f);
+		if (FMath::Abs(Part.chuteDeploy - Built) > 0.03 || (Part.chuteDeploy >= 1.0 && Built < 1.0f))
+		{
+			Built = static_cast<float>(Part.chuteDeploy);
+			PlanetSim::BuildCanopy(*Canopy, 0.5 * Diameter, 1.15 * Diameter, Built);
+		}
 		const FVector Top = Transform.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate({0.0, 0.0, Definition.MaxZ()})));
-		const FVector Location = Top + Back * (0.8 * Definition.parachute->diameter * PlanetSim::UnrealUnitsPerMeter);
-		Canopy->SetWorldLocationAndRotation(Location, FRotationMatrix::MakeFromZ(Back).Rotator());
-		Canopy->SetWorldScale3D(FVector(Size));
+		// Sunlight comes through the cloth.
+		const double SunHeight = FVector::DotProduct((Hull->GetComponentLocation() - Air.BodyCentreWorld).GetSafeNormal(), Director->GetSunDirection());
+		const float Through = static_cast<float>(0.5 * FMath::SmoothStep(-0.02, 0.2, SunHeight));
+		for (int32 Section = 0; Section < 2; ++Section)
+		{
+			if (UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Canopy->GetMaterial(Section)))
+			{
+				Material->SetVectorParameterValue(TEXT("Emissive"), VesselPrivate::CanopyColors[Section] * Through);
+			}
+		}
+		// It sways and breathes; several of them push each other aside.
+		const double Time = GetWorld()->GetTimeSeconds() + 1.7 * Part.id;
+		const FQuat Trailing = FRotationMatrix::MakeFromZX(-AirVelocityWorld / AirSpeed, Transform.GetUnitAxis(EAxis::X)).ToQuat();
+		const double Aside = OpenChutes > 1 ? FMath::DegreesToRadians(17.0) * Part.chuteDeploy : 0.0;
+		const double Round = UE_DOUBLE_TWO_PI * Order++ / FMath::Max(OpenChutes, 1);
+		const FQuat Sway = FQuat(FVector(-FMath::Sin(Round), FMath::Cos(Round), 0.0), Aside + 0.02 * FMath::Sin(0.9 * Time)) * FQuat(FVector::ForwardVector, 0.025 * FMath::Sin(0.63 * Time));
+		const double Breath = 1.0 + 0.012 * FMath::Sin(3.1 * Time);
+		Canopy->SetWorldLocationAndRotation(Top, Trailing * Sway);
+		Canopy->SetWorldScale3D(FVector(Breath, Breath, 2.0 - Breath));
 	}
 	for (auto It = Canopies.CreateIterator(); It; ++It)
 	{
@@ -930,32 +1011,125 @@ void AVessel::UpdateCanopies(const FVector& AirVelocityWorld)
 	}
 }
 
+bool AVessel::HasLegs() const
+{
+	for (int32 Index = 0; Model && Index < Model->PartCount(); ++Index)
+	{
+		if (Model->Definition(Index).leg)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool AVessel::AreLegsDown() const
+{
+	for (int32 Index = 0; Model && Index < Model->PartCount(); ++Index)
+	{
+		if (Model->Definition(Index).leg && !Model->GetCraft().parts[Index].legDown)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void AVessel::SetLegs(bool bDown)
+{
+	if (Model)
+	{
+		Model->SetLegs(bDown);
+	}
+}
+
+void AVessel::UpdateLegs(double Dt)
+{
+	if (LegFeet.IsEmpty())
+	{
+		return;
+	}
+	// On the way down to the ground they come out by themselves.
+	const double Altitude = Director->GetAtmosphereState(this).SurfaceAltitude;
+	const double Climb = LastLegAltitude >= 0.0 && Dt > 0.0 ? (Altitude - LastLegAltitude) / Dt : 0.0;
+	LastLegAltitude = Altitude;
+	if (Altitude < VesselPrivate::LegsOutAltitude && Climb < -1.0 && !AreLegsDown())
+	{
+		SetLegs(true);
+		if (Director->GetActiveVesselActor() == this)
+		{
+			Director->SetStatusMessage(TEXT("Landing legs out."));
+		}
+	}
+	Model->MoveLegs(Dt);
+	for (TPair<int32, FLegFoot>& Each : LegFeet)
+	{
+		const vessel::PartDefinition& Definition = Model->Definition(Each.Key);
+		const vessel::CraftPart& Part = Model->GetCraft().parts[Each.Key];
+		FLegFoot& Foot = Each.Value;
+		if (Foot.Mesh)
+		{
+			// The shock absorber gives by as much as the physics lets the foot sink in.
+			Foot.Pushed = FMath::Lerp(FMath::Min(Foot.Wanted, 0.5), Foot.Pushed, FMath::Exp(-12.0 * Dt));
+			const double In = Definition.leg->travel * (1.0 - Part.legDeploy) + Foot.Pushed;
+			Foot.Mesh->SetRelativeLocation(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate({0.0, 0.0, In})));
+		}
+	}
+}
+
 void AVessel::UpdateHeatGlow(float GameSeconds)
 {
-	for (int32 Index = 0; Index < Model->PartCount() && Index < Materials.Num(); ++Index)
+	for (int32 First = 0; First < Materials.Num();)
 	{
-		UMaterialInstanceDynamic* Material = Materials[Index];
-		if (!Material)
+		const int32 Index = MaterialParts[First];
+		int32 End = First + 1;
+		while (End < Materials.Num() && MaterialParts[End] == Index)
 		{
-			continue;
+			++End;
+		}
+		if (Index >= Model->PartCount())
+		{
+			break;
 		}
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
 		const vessel::PartDefinition& Definition = Model->Definition(Index);
 		// Hot skin glows with its black-body colour (dull red ~800 K to yellow-white).
-		Material->SetVectorParameterValue(TEXT("Emissive"), PlanetSimFx::HeatGlow(Part.skinTemperature));
+		const FLinearColor Glow = PlanetSimFx::HeatGlow(Part.skinTemperature);
 
-		// Char from heat (shields brown and blacken above ~650 K), soot from burning:
-		// an engine is half black after a couple of minutes of running.
+		// Char from heat (shields brown and blacken above ~650 K), soot from burning: a kerosene
+		// engine is half black after a couple of minutes of running, others stay clean.
 		float& Char = PartChar.FindOrAdd(Part.id);
 		Char = FMath::Max(Char, static_cast<float>(FMath::Clamp((Part.skinTemperature - 650.0) / 1000.0, 0.0, 1.0)));
 		const bool bBurning = Definition.engine && Part.activated && !Part.flamedOut && (!Definition.engine->throttleable || Throttle > 0.0f);
 		if (bBurning)
 		{
-			Char = FMath::Min(0.6f, Char + GameSeconds / 240.0f);
+			const PlanetSimFx::EPropellantKind Kind = PlanetSimFx::PropellantKind(*Definition.engine);
+			const bool bSooty = Kind == PlanetSimFx::EPropellantKind::Kerolox || Kind == PlanetSimFx::EPropellantKind::Solid;
+			const float Most = bSooty ? 0.6f : 0.15f;
+			Char = FMath::Max(Char, FMath::Min(Most, Char + GameSeconds * Most / 144.0f));
 		}
-		if (Char > 0.0f)  // also restores it on materials rebuilt after staging
+
+		// Nozzles that radiate their heat away glow within seconds, and cool more slowly.
+		FLinearColor Nozzle = FLinearColor::Black;
+		if (Definition.engine && Definition.engine->nozzleTemperature > 0.0)
 		{
-			Material->SetScalarParameterValue(TEXT("Char"), Char);
+			float& Heat = NozzleHeat.FindOrAdd(Part.id);
+			const float Power = bBurning ? (Definition.engine->throttleable ? FMath::Lerp(static_cast<float>(Definition.engine->minThrottle), 1.0f, Throttle) : 1.0f) : 0.0f;
+			const float Target = FMath::Pow(Power, 0.2f) * (Power > 0.0f ? 1.0f : 0.0f);  // T goes with the 4th root of the heat
+			Heat = FMath::Lerp(Heat, Target, 1.0f - FMath::Exp(-GameSeconds / (Target > Heat ? 5.0f : 20.0f)));
+			Nozzle = PlanetSimFx::HeatGlow(290.0 + Heat * (Definition.engine->nozzleTemperature - 290.0));
+		}
+		for (; First < End; ++First)
+		{
+			if (UMaterialInstanceDynamic* Material = Materials[First])
+			{
+				Material->SetVectorParameterValue(TEXT("Emissive"), Glow);
+				Material->SetVectorParameterValue(TEXT("HotGlow"), Nozzle);
+				if (Char > 0.0f)  // also restores it on materials rebuilt after staging
+				{
+					Material->SetScalarParameterValue(TEXT("Char"), Char);
+				}
+			}
 		}
 	}
 }
@@ -1064,6 +1238,11 @@ void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 	if (Pressed(EKeys::SpaceBar))
 	{
 		ActivateNextStage();
+	}
+	if (Pressed(EKeys::G) && HasLegs())
+	{
+		SetLegs(!AreLegsDown());
+		Director->SetStatusMessage(AreLegsDown() ? TEXT("Landing legs out.") : TEXT("Landing legs in."));
 	}
 
 	if (Pressed(EKeys::Period))
@@ -1350,7 +1529,10 @@ void AVessel::PsLandSunlit(const FString& BodyName, float SunElevationDeg, float
 		const astro::Vec3d Fixed = astro::BodyFixedToEcliptic(Body, Ut).Transposed() * ToSun.Normalized();
 		const astro::LatLonAlt Subsolar = astro::BodyFixedToLatLonAlt(Fixed, 1.0);
 		const double Latitude = FMath::RadiansToDegrees(Subsolar.latitude);
-		const double Longitude = FMath::RadiansToDegrees(Subsolar.longitude) + (90.0 - SunElevationDeg) / FMath::Max(FMath::Cos(Subsolar.latitude), 0.2);
+		// sin(elevation) = sin^2(lat) + cos^2(lat) cos(hour angle), both points on that latitude.
+		const double SinLat = FMath::Sin(Subsolar.latitude), CosLat = FMath::Cos(Subsolar.latitude);
+		const double CosHour = (FMath::Sin(FMath::DegreesToRadians(SunElevationDeg)) - SinLat * SinLat) / FMath::Max(CosLat * CosLat, 1e-3);
+		const double Longitude = FMath::RadiansToDegrees(Subsolar.longitude + FMath::Acos(FMath::Clamp(CosHour, -1.0, 1.0)));
 		UE_LOG(LogPlanetSim, Log, TEXT("PsLandSunlit %s: subsolar %.1f, %.1f; landing at %.1f, %.1f"), *BodyName, Latitude,
 			FMath::RadiansToDegrees(Subsolar.longitude), Latitude, FMath::UnwindDegrees(Longitude));
 		PsLandOn(BodyName, static_cast<float>(Latitude), static_cast<float>(FMath::UnwindDegrees(Longitude)), HeightMeters);
@@ -1405,6 +1587,11 @@ void AVessel::CutParachutes()
 	}
 }
 
+void AVessel::PsLegs(int32 Out)
+{
+	SetLegs(Out != 0);
+}
+
 void AVessel::PsCutChute()
 {
 	CutParachutes();
@@ -1432,6 +1619,25 @@ void AVessel::PsGoToWeather(const FString& Kind, float HeightMeters, float Offse
 		else
 		{
 			UE_LOG(LogPlanetSim, Warning, TEXT("PsGoToWeather: no sunlit storm right now"));
+		}
+		return;
+	}
+	if (Kind.Equals(TEXT("aurora"), ESearchCase::IgnoreCase))
+	{
+		// A clear, dark place beside the oval, looking at the curtains (the offset is unused).
+		const AAuroraActor* Aurora = Director ? Director->GetAurora() : nullptr;
+		if (Aurora && Director->GetWeather() &&
+			Director->GetWeather()->FindAuroraVantage(Aurora->ActivityOverride >= 0.0f ? Aurora->ActivityOverride : weather::AuroraActivity(Director->GetUniversalTime()), Latitude, Longitude, Bearing))
+		{
+			UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather aurora: %.2f, %.2f looking %.0f deg"), Latitude, Longitude, Bearing);
+			StopAutopilot();
+			Throttle = 0.0f;
+			Director->PlaceActiveVesselAboveSurface(astro::BodyId::Earth, Latitude, Longitude, FMath::Max(HeightMeters, 50.0f));
+			PsCameraBearing(static_cast<float>(Bearing));
+		}
+		else
+		{
+			UE_LOG(LogPlanetSim, Warning, TEXT("PsGoToWeather: no clear, dark sky by the aurora right now"));
 		}
 		return;
 	}
@@ -1493,6 +1699,14 @@ void AVessel::PsCameraBearing(float BearingDeg)
 	}), 0.5f, false);
 }
 
+void AVessel::PsWorldParam(const FString& Name, float Value)
+{
+	if (Director)
+	{
+		Director->SetWorldParameter(FName(*Name), Value);
+	}
+}
+
 void AVessel::PsCloudParam(const FString& Name, float Value)
 {
 	if (Director && Director->GetCloudMaterial())
@@ -1507,6 +1721,52 @@ void AVessel::PsWeather(float DayOffset)
 	{
 		Director->GetWeather()->DayOffset = DayOffset;
 		Director->GetWeather()->Rebuild(Director->GetUniversalTime());
+	}
+}
+
+void AVessel::PsEclipse(const FString& Kind, float HeightMeters, float MinutesLater)
+{
+	UUniverseSubsystem* Universe = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUniverseSubsystem>() : nullptr;
+	if (!Universe || !Director)
+	{
+		return;
+	}
+	const bool bLunar = Kind.Equals(TEXT("lunar"), ESearchCase::IgnoreCase);
+	const astro::BodyId Target = bLunar ? astro::BodyId::Moon : astro::BodyId::Earth;
+	const bool bTotal = Kind.Equals(TEXT("total"), ESearchCase::IgnoreCase);
+	std::optional<astro::EclipseEvent> Event;
+	double From = Universe->GetUniversalTime();
+	do
+	{
+		Event = astro::FindEclipse(bLunar ? astro::BodyId::Earth : astro::BodyId::Moon, Target, From, 4000.0);
+		From = Event ? Event->time + 86400.0 : From;
+	}
+	while (bTotal && Event && Event->share > 0.0);
+	if (!Event)
+	{
+		UE_LOG(LogPlanetSim, Warning, TEXT("PsEclipse: none in the next ten years"));
+		return;
+	}
+	const astro::LatLonAlt Place = astro::BodyFixedToLatLonAlt(astro::BodyFixedToEcliptic(Target, Event->time).Transposed() * Event->ground, astro::GetBody(Target).meanRadius);
+	const double Latitude = FMath::RadiansToDegrees(Place.latitude), Longitude = FMath::RadiansToDegrees(Place.longitude);
+	const astro::CalendarDate Date = astro::CalendarFromSecondsSinceJ2000(Event->time);
+	UE_LOG(LogPlanetSim, Log, TEXT("PsEclipse: %04d-%02d-%02d %02d:%02d, greatest at %.1f, %.1f, %.1f%% of the Sun left"), Date.year, Date.month, Date.day, Date.hour,
+		Date.minute, Latitude, Longitude, 100.0 * Event->share);
+	StopAutopilot();
+	Throttle = 0.0f;
+	Universe->AdvanceTime(Event->time + 60.0 * MinutesLater - Universe->GetUniversalTime());
+	if (Director->GetWeather())
+	{
+		Director->GetWeather()->Rebuild(Universe->GetUniversalTime());
+	}
+	Director->PlaceActiveVesselAboveSurface(Target, Latitude, Longitude, FMath::Max(HeightMeters, 50.0f));
+}
+
+void AVessel::PsAurora(float Activity)
+{
+	if (Director && Director->GetAurora())
+	{
+		Director->GetAurora()->ActivityOverride = Activity;
 	}
 }
 

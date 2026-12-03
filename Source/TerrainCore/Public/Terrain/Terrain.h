@@ -5,9 +5,11 @@
 // resolution (about 1.8 km on the Moon, 6.5 km on Earth) down to metre scale;
 // asking for a feature size drops what is finer, which prefilters coarse
 // meshes. A body with an ocean has water wherever the height is below zero; its
-// visible and solid surface there is sea level.
+// visible and solid surface there is sea level. A coast map, if given, decides where
+// the sea begins: heights bend up from the shore on land and down on the sea's side.
 #pragma once
 
+#include "Terrain/CoastMap.h"
 #include "Terrain/HeightMap.h"
 #include "Terrain/Noise.h"
 #include "Terrain/TerrainApi.h"
@@ -32,6 +34,7 @@ struct TerrainSettings {
     FractalSettings ridges;        // mountains: added where the data height is high
     double ridgeStartHeight = 1e9;  // m
     CraterSettings craters;
+    FractalSettings coast;          // what roughens the coast map's smooth shoreline
     std::vector<FlatSite> flatSites;
     double finestFeature = 1.0;  // m: the smallest feature meshes and contact resolve
 };
@@ -46,7 +49,8 @@ TERRAINCORE_API TerrainSettings GenericTerrainSettings(double radius, bool crate
 
 class TerrainModel {
 public:
-    TERRAINCORE_API TerrainModel(TerrainSettings settings, std::shared_ptr<const HeightMap> heights);
+    TERRAINCORE_API TerrainModel(TerrainSettings settings, std::shared_ptr<const HeightMap> heights,
+        std::shared_ptr<const CoastMap> coast = nullptr);
 
     const TerrainSettings& Settings() const { return settings_; }
     double Radius() const { return settings_.radius; }
@@ -56,6 +60,9 @@ public:
     // Height above the reference radius (m, can be below sea level) at a unit
     // body-fixed direction. featureSize 0 means full detail.
     TERRAINCORE_API double Height(const astro::Vec3d& direction, double featureSize = 0.0) const;
+    // The same, and roughly how far it is to the shoreline (m), positive on land: what meshes
+    // draw the waterline from. Both agree on which side is sea.
+    TERRAINCORE_API double HeightAndShore(const astro::Vec3d& direction, double featureSize, double& outShore) const;
     // The measured height alone (no detail), m.
     TERRAINCORE_API double DataHeight(const astro::Vec3d& direction) const;
 
@@ -75,9 +82,13 @@ public:
 
 private:
     double ApplyFlatSites(const astro::Vec3d& direction, double height) const;
+    double CoastDistance(const astro::Vec3d& direction, double featureSize) const;
+    double ShoreDistance(const astro::Vec3d& direction, double coastDistance, double height) const;
+    double HeightAndCoast(const astro::Vec3d& direction, double featureSize, double& outCoast) const;
 
     TerrainSettings settings_;
     std::shared_ptr<const HeightMap> heights_;
+    std::shared_ptr<const CoastMap> coast_;
     double minSurface_ = 0.0;
     double maxSurface_ = 0.0;
     double dataSpacing_ = 0.0;

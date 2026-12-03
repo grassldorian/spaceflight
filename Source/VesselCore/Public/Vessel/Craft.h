@@ -47,6 +47,15 @@ struct CraftPart {
     double temperature = 0.0;      // K, interior
     double chuteDeploy = 0.0;      // parachute: 0 packed .. 1 fully open
     bool chuteCut = false;         // parachute torn off or cut
+    bool legDown = true;           // leg: where it is going
+    double legDeploy = 1.0;        // leg: 0 drawn in .. 1 out
+
+    // Interstage round the engine standing on this part (UpdateShrouds); it stays with
+    // this part when the engine's stage leaves.
+    double shroudLength = 0.0;     // m from shroudNode (0 = none)
+    double shroudRadius = 0.0;     // m at shroudNode
+    double shroudTopRadius = 0.0;  // m at the far end
+    std::string shroudNode;
 
     int id = -1;              // stable identifier, kept when the vessel splits (indices change)
 };
@@ -69,6 +78,18 @@ VESSELCORE_API bool ResolveAttachments(Craft& craft, const PartCatalog& catalog,
 
 // Fills every tank to capacity.
 VESSELCORE_API void FillTanks(Craft& craft, const PartCatalog& catalog);
+
+// Gives every part that carries a liquid engine (one stacked on it by the engine's "bottom" node)
+// an interstage as long as the engine and as wide as the parts at its ends. Heat shields get none,
+// nor decouplers above one: the engine comes out on that side. A shroud whose engine has left
+// stays; one whose place was taken by something else goes.
+//   definitions: what each part actually uses (EffectiveDefinition)
+VESSELCORE_API void UpdateShrouds(Craft& craft, const std::vector<const PartDefinition*>& definitions);
+// The same from scratch, for a design (left-over shrouds go).
+VESSELCORE_API void RebuildShrouds(Craft& craft, const PartCatalog& catalog);
+
+// Draws in the legs of a craft that doesn't stand on them (a lander on top of its rocket).
+VESSELCORE_API void StowLegs(Craft& craft, const PartCatalog& catalog);
 
 // Checks that the tree is well formed (one root at index 0, parents before
 // children, every definition known).

@@ -3,6 +3,7 @@
 
 #include "Astro/Atmosphere.h"
 #include "Astro/Constants.h"
+#include "Astro/Eclipse.h"
 #include "Astro/Kepler.h"
 #include "Astro/Maneuvers.h"
 #include "Astro/Orbit.h"

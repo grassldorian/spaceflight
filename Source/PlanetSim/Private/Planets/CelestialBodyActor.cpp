@@ -13,6 +13,9 @@
 
 namespace CelestialBodyPrivate
 {
+	TAutoConsoleVariable<float> CVarCloudShell(TEXT("ps.CloudShellKm"), 60000.0f,
+		TEXT("Camera altitude (km) from which the flat cloud shell takes over from Earth's volumetric clouds, fully at 1.5 times that."), ECVF_Default);
+
 	constexpr int32 MaxJobs = 16;
 	constexpr int32 MaxUploadsPerFrame = 16;
 	constexpr int32 ChunkBudget = 2500;   // built chunks kept for reuse
@@ -20,10 +23,6 @@ namespace CelestialBodyPrivate
 	constexpr int32 ShadowLevels = 6;     // the deepest levels cast shadows
 	constexpr int32 CloudQuads = 96;
 	constexpr double CloudAltitude = 6000.0;      // m
-	// The volumetric clouds draw Earth's clouds up to about 1500 km; the shell takes
-	// over from there (UniverseDirector::UpdateClouds fades the other way).
-	constexpr double CloudFadeLow = 1500.0e3;     // m: no shell drawn below this camera altitude
-	constexpr double CloudFadeHigh = 2500.0e3;    // m: fully drawn above
 
 	terrain::ChunkKey Unpack(uint64 Packed)
 	{
@@ -55,8 +54,21 @@ namespace CelestialBodyPrivate
 	{
 		const FString Name = FString::Printf(TEXT("T_%s_%s_F%d"), *PlanetSim::BodyName(Body), Kind, Face);
 		const FString Path = FString::Printf(TEXT("/Game/PlanetSim/Bodies/%s/%s.%s"), *PlanetSim::BodyName(Body), *Name, *Name);
-		return LoadObject<UTexture>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UTexture* Texture = LoadObject<UTexture>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		// Full detail always: left to texture streaming, these maps stayed at low mips on the
+		// terrain (city lights from orbit were a blur in some runs and sharp in others).
+		if (Texture)
+		{
+			Texture->SetForceMipLevelsToBeResident(1.0e9f);
+		}
+		return Texture;
 	}
+}
+
+double ACelestialBodyActor::CloudShellShare(double AltitudeKm)
+{
+	const double From = FMath::Max(CelestialBodyPrivate::CVarCloudShell.GetValueOnGameThread(), 100.0f);
+	return FMath::SmoothStep(From, 1.5 * From, AltitudeKm);
 }
 
 ACelestialBodyActor::ACelestialBodyActor()
@@ -80,6 +92,12 @@ void ACelestialBodyActor::Setup(astro::BodyId InBody, std::shared_ptr<const terr
 	}
 	Lod.maxLevel = terrain::MaxUsefulLevel(Terrain->Radius(), Terrain->Settings().finestFeature);
 	Lod.splitFactor = 1.6;
+	if (astro::GetBody(Body).atmosphereHeight > 0.0)
+	{
+		// Sunk below the sky's sphere, the middles of coarse quads lay in its shadow: dots all over the sea.
+		Lod.minLevel = 2;
+		Lod.minLevelReach = 100.0 * Terrain->Radius();
+	}
 	BuildMaterials(FallbackColor);
 	if (Body == astro::BodyId::Earth)
 	{
@@ -194,6 +212,7 @@ void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 		UTexture* Color = bTerrainMaterial ? LoadBodyTexture(Body, TEXT("Color"), Face) : nullptr;
 		if (bTerrainMaterial)
 		{
+			Material->SetScalarParameterValue(TEXT("Face"), static_cast<float>(Face));
 			Material->SetTextureParameterValue(TEXT("ColorMap"), Color ? Color : White);
 			Material->SetVectorParameterValue(TEXT("Tint"), Color ? FLinearColor::White : FallbackColor);
 			Material->SetScalarParameterValue(TEXT("WaterAmount"), Terrain->HasOcean() && Color ? 1.0f : 0.0f);
@@ -206,6 +225,14 @@ void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 			{
 				Material->SetTextureParameterValue(TEXT("ReliefMap"), Relief);
 				Material->SetScalarParameterValue(TEXT("ReliefStrength"), 1.0f);
+			}
+			Material->SetScalarParameterValue(TEXT("Ember"), EclipseEmber);
+			Material->SetScalarParameterValue(TEXT("NightLight"), Body == astro::BodyId::Earth ? 1.0f : Body == astro::BodyId::Moon ? 2.0f : 0.0f);
+			// City lights on the night side.
+			if (UTexture* Lights = Body == astro::BodyId::Earth ? LoadBodyTexture(Body, TEXT("Lights"), Face) : nullptr)
+			{
+				Material->SetTextureParameterValue(TEXT("LightsMap"), Lights);
+				Material->SetScalarParameterValue(TEXT("LightsAmount"), 1.0f);
 			}
 		}
 		else
@@ -267,8 +294,16 @@ void ACelestialBodyActor::BuildClouds()
 	}
 }
 
-void ACelestialBodyActor::SetWeatherMap(UTexture2D* Map)
+void ACelestialBodyActor::SetWeatherMap(UTexture2D* Map, UTexture2D* WindMap)
 {
+	// The sea's waves follow the wind.
+	for (UMaterialInterface* Face : FaceMaterials)
+	{
+		if (UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Face))
+		{
+			Material->SetTextureParameterValue(TEXT("SeaWind"), WindMap);
+		}
+	}
 	for (UMaterialInstanceDynamic* Material : CloudMaterials)
 	{
 		Material->SetTextureParameterValue(TEXT("WeatherMap"), Map);
@@ -371,7 +406,7 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 	if (Clouds)
 	{
 		const double Altitude = Camera.Length() - Terrain->Radius();
-		const float Fade = static_cast<float>(FMath::SmoothStep(CloudFadeLow, CloudFadeHigh, Altitude));
+		const float Fade = static_cast<float>(CloudShellShare(Altitude / 1000.0));
 		if (FMath::Abs(Fade - CloudFade) > 0.01f || (Fade == 0.0f) != (CloudFade == 0.0f))
 		{
 			CloudFade = Fade;
@@ -500,6 +535,7 @@ void ACelestialBodyActor::UploadChunk(FBuildJob& Job)
 	// Ground detail (M_Terrain): the chunk's offset from its snapped detail origin, m,
 	// Unreal axes. The shader adds each pixel's position in the chunk.
 	Component->SetCustomPrimitiveDataVector3(0, PlanetSim::DirectionToUnreal(Mesh.origin - terrain::DetailOrigin(Mesh.origin)));
+	Component->SetCustomPrimitiveDataFloat(3, static_cast<float>(Mesh.shoreWidth));
 	Component->SetMaterial(0, FaceMaterials.IsValidIndex(Job.Key.face) ? FaceMaterials[Job.Key.face] : nullptr);
 	Component->SetCastShadow(Job.Key.level >= Lod.maxLevel - ShadowLevels);
 	Component->SetVisibility(false);

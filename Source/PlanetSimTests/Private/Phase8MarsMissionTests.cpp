@@ -23,6 +23,7 @@ namespace Phase8TestsPrivate
 		// Node flying
 		int32 NodePhase = 0;
 		double NodeUt = 0.0;
+		bool bOnCourse = false;  // the last correction planned needs no burn
 		astro::Vec3d VelocityBefore;
 		double LastReport = 0.0;
 		// Arrival and landing
@@ -45,6 +46,12 @@ namespace Phase8TestsPrivate
 			switch (State->NodePhase)
 			{
 			case 0:
+				if (State->bOnCourse)
+				{
+					Test->AddInfo(FString::Printf(TEXT("%s: already on course"), *Name));
+					State->bOnCourse = false;
+					return true;
+				}
 				if (!Vessel || Vessel->GetManeuverNodes().Num() == 0)
 				{
 					Test->AddError(FString::Printf(TEXT("%s: no node to fly."), *Name));
@@ -175,12 +182,14 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 		Director.WarpTo(Encounter->entryTime - 15.0 * 86400.0);
 		return true;
 	}));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
 		if (Director.IsOnRails() || Director.GetWarpIndex() != 0)
 		{
 			return false;
 		}
-		TestTrue(TEXT("second correction planned"), Director.PlanCourseCorrection(EntryPeriapsis, 600.0));
+		const bool bPlanned = Director.PlanCourseCorrection(EntryPeriapsis, 600.0);
+		TestTrue(TEXT("second correction planned"), bPlanned);
+		State->bOnCourse = bPlanned && Director.GetActiveVesselActor()->GetManeuverNodes().Num() == 0;
 		AddInfo(Director.GetStatusMessage());
 		return true;
 	}, 120.0));
@@ -198,14 +207,16 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 		Director.WarpTo(Encounter->entryTime + 3600.0);
 		return true;
 	}));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
 		if (Director.IsOnRails() || Director.GetWarpIndex() != 0)
 		{
 			return false;
 		}
 		TestEqual(TEXT("in Mars's SOI"), Director.GetReferenceBody(), astro::BodyId::Mars);
 		// Final aim on the approach hyperbola, with the transfer stage's engine.
-		TestTrue(TEXT("final correction planned"), Director.PlanCourseCorrection(EntryPeriapsis, 600.0));
+		const bool bPlanned = Director.PlanCourseCorrection(EntryPeriapsis, 600.0);
+		TestTrue(TEXT("final correction planned"), bPlanned);
+		State->bOnCourse = bPlanned && Director.GetActiveVesselActor()->GetManeuverNodes().Num() == 0;
 		AddInfo(Director.GetStatusMessage());
 		return true;
 	}, 120.0));

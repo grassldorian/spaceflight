@@ -21,11 +21,11 @@
 #                        per-instance custom data 0-2 = colour, 3 = brightness
 #   M_ParticleTranslucent  translucent sprites (smoke, steam): custom data 0-2 = colour, 3 = opacity
 #   M_Terrain            lit planet surface: ColorMap (face texture, alpha = water on
-#                        Earth), Tint, WaterAmount, LandRoughness, WaterRoughness;
+#                        Earth), Tint, WaterAmount, LandRoughness;
 #                        ReliefMap (normal deviations, see make_tiles.py) for relief
 #                        from afar; triplanar ground and rock detail (GroundColor/
 #                        Normal, RockColor/Normal) by slope, fading with distance;
-#                        snow above SnowLine; waves and coastal foam (Waves)
+#                        snow above SnowLine; the sea, with waves from the wind (Waves)
 #   M_Clouds             lit translucent far cloud shell (seen from beyond ~2000 km):
 #                        WeatherMap (WeatherCore map A, set at run time), Opacity, Fade
 #   M_VolumetricClouds   Earth's volumetric cloud layer (volume domain, for the
@@ -34,6 +34,7 @@
 #                        baked noise volumes; Earth's centre and axes come from
 #                        MPC_PlanetSim
 #   MPC_PlanetSim        EarthCentre, EarthAxisX/Y/Z (world), EarthRadiusKm, CloudTime
+#   M_MilkyWay           the Milky Way on a sphere behind the stars
 #   M_Sky                additive star and planet points: vertex colour x UV1.x
 #                        (brightness) x Intensity, soft round falloff over UV0
 #   M_Plume              ray-marched engine plume inside a capped cone (local +X
@@ -51,8 +52,10 @@
 # Content/PlanetSim/Surfaces/<Set>. When those folders are missing (no raw
 # downloads) the existing textures are kept.
 
+import hashlib
 import json
 import os
+import time
 
 import unreal
 
@@ -68,11 +71,23 @@ def log(message):
 
 def new_material(name):
     path = FOLDER + '/' + name
-    if assets.does_asset_exist(path):
-        assets.delete_asset(path)
+    for _ in range(10):  # a virus scanner or git can hold the file for a moment
+        if not assets.does_asset_exist(path) or assets.delete_asset(path):
+            break
+        time.sleep(2.0)
     material = tools.create_asset(name, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
     if material is None:
         raise RuntimeError('could not create ' + path)
+    return material, path
+
+
+def emptied_material(name):
+    """An existing material without its nodes, so that what refers to it keeps doing so (or a new one)."""
+    path = FOLDER + '/' + name
+    material = assets.load_asset(path) if assets.does_asset_exist(path) else None
+    if material is None:
+        return new_material(name)
+    mel.delete_all_material_expressions(material)
     return material, path
 
 
@@ -257,13 +272,27 @@ def make_particle_translucent():
 
 BODIES = '/Game/PlanetSim/Bodies'
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
+# What each texture was last imported from (a hash of the file and the settings). An import
+# rewrites the asset's bytes even when nothing changed, so unchanged ones are skipped: git
+# would store another copy of every texture otherwise. Delete an entry to force an import.
+IMPORTS_FILE = os.path.join(PROJECT, 'Tools', 'Content', 'imports.json')
 
 
 def import_texture(source, folder, name, srgb, compression, wrap=False, lod_group=unreal.TextureGroup.TEXTUREGROUP_WORLD):
+    """Imports source as folder/name. Returns whether the asset was written."""
     path = folder + '/' + name
     if not os.path.exists(source):
         log('no %s, keeping %s' % (source, path))
-        return
+        return False
+    with open(source, 'rb') as f:
+        key = '%s %s %s %s %s' % (hashlib.md5(f.read()).hexdigest(), 'srgb' if srgb else 'linear', compression.name,
+                                  'wrap' if wrap else 'clamp', lod_group.name)
+    imports = {}
+    if os.path.exists(IMPORTS_FILE):
+        with open(IMPORTS_FILE, encoding='utf-8') as f:
+            imports = json.load(f)
+    if imports.get(path) == key and assets.does_asset_exist(path):
+        return False
     if not assets.does_directory_exist(folder):
         assets.make_directory(folder)
     task = unreal.AssetImportTask()
@@ -284,7 +313,12 @@ def import_texture(source, folder, name, srgb, compression, wrap=False, lod_grou
     texture.set_editor_property('address_y', address)
     texture.set_editor_property('lod_group', lod_group)
     assets.save_asset(path, only_if_is_dirty=False)
+    imports[path] = key
+    with open(IMPORTS_FILE, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(imports, f, indent=1, sort_keys=True)
+        f.write('\n')
     log('imported ' + path)
+    return True
 
 
 def import_planet_textures():
@@ -292,11 +326,14 @@ def import_planet_textures():
     for body in ('Moon', 'Earth', 'Mars', 'Venus', 'Jupiter', 'Saturn', 'Neptune'):
         for face in range(6):
             import_texture(os.path.join(derived, body, 'color_f%d.png' % face), BODIES + '/' + body, 'T_%s_Color_F%d' % (body, face),
-                           True, unreal.TextureCompressionSettings.TC_DEFAULT)
+                           True, unreal.TextureCompressionSettings.TC_BC7 if body == 'Earth' else unreal.TextureCompressionSettings.TC_DEFAULT)
     for body in ('Moon', 'Earth', 'Mars'):
         for face in range(6):
             import_texture(os.path.join(derived, body, 'normal_f%d.png' % face), BODIES + '/' + body, 'T_%s_Relief_F%d' % (body, face),
                            False, unreal.TextureCompressionSettings.TC_BC7)
+    for face in range(6):
+        import_texture(os.path.join(derived, 'Earth', 'lights_f%d.png' % face), BODIES + '/Earth', 'T_Earth_Lights_F%d' % face,
+                       False, unreal.TextureCompressionSettings.TC_ALPHA)
 
 
 SURFACES = '/Game/PlanetSim/Surfaces'
@@ -355,6 +392,7 @@ float Height = length(RadialWorld) * 0.01 - BodyRadius;
 // From afar the mesh is coarser than the height data: take the relief map's normal.
 float3 relief = normalize(r + (ReliefRGB - 128.0 / 255.0) * ReliefStrength);
 float3 N = normalize(lerp(relief, n0, max(Near, 1.0 - ReliefStrength)));
+N = normalize(lerp(N, r, Water));
 float dist = Dist * 0.01;
 float wNear = 1.0 - smoothstep(60.0, 1500.0, dist);
 float wMid = 1.0 - smoothstep(800.0, 25000.0, dist);
@@ -406,40 +444,123 @@ float3 nz = float3(tz + N.xy, sqrt(saturate(1.0 - dot(tz, tz))) * N.z);
 float3 detailN = normalize(nx.zyx * w.x + ny.xzy * w.y + nz.xyz * w.z);
 float3 outN = normalize(lerp(N, detailN, wNear * NormalStrength * (1.0 - Water)));
 
-// Water: crossing swell and chop (wavelengths that divide the detail period, so the
-// pattern continues across chunks), and foam where the sea is shallow.
+// The sea: level whichever terrain tile draws it (a tile's own normal, or the relief map's
+// rounding, showed as seams at low sun), with waves on top.
+SeaRough = 0.45;
 if (Waves > 0.5 && Water > 0.0)
 {
-    float t = fmod(Time, 4096.0);
-    float3 grad = float3(0, 0, 0);
-    float3 axes[3] = { float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1) };
-    float lengths[3] = { 32.0, 8.0, 2.0 };
+    // Wind at the surface, from the weather map's wind at 5 km (80 m/s = 1), patchy at 10-100 km.
+    float3 bf = float3(r.x, -r.y, r.z);
+    float2 windUv = float2(atan2(bf.y, bf.x) / 6.2831853 + 0.5, 0.5 - asin(clamp(bf.z, -1.0, 1.0)) / 3.14159265);
+    float2 aloft = (SeaWind.SampleLevel(SeaWindSampler, windUv, 0).rg - 0.5) * 80.0;
+    float patches = WindNoise.SampleLevel(WindNoiseSampler, bf * (6371.0 / 410.0), 0).r * 0.6
+                  + WindNoise.SampleLevel(WindNoiseSampler, bf * (6371.0 / 67.0), 0).g * 0.4;
+    float wind = clamp((2.5 + 0.42 * length(aloft)) * (0.35 + 1.3 * patches) * SeaWindScale, 0.5, 25.0);
+    // Cox and Munk: how steep the waves are, as the variance of the slope (both axes together).
+    float variance = 0.003 + 0.00512 * wind;
+    // Three sizes of the same wave map; the rest is too small to draw anywhere.
+    const float share[3] = { 0.26, 0.34, 0.26 };
+    const float reach[3] = { 90000.0, 11000.0, 1300.0 };
+    const float tile[3] = { 500.0, 64.0, 8.0 };
+    // Two copies per size, turned and scaled so that each still repeats every 4096 m.
+    const float2 turnA[3] = { float2(8, 2), float2(62, 17), float2(500, 131) };
+    const float2 turnB[3] = { float2(7, -4), float2(55, -31), float2(449, -251) };
+    float t = fmod(Time, 8192.0);
+    float3 dPx = ddx(P), dPy = ddy(P);
+    float3 wSea = pow(abs(r), 8.0);
+    wSea /= (wSea.x + wSea.y + wSea.z);
+    float3 slope = float3(0, 0, 0);
+    float flatness = 0.14;   // the share of the variance not drawn as waves
+    float crest = 0.0, crestWeight = 0.0;
     [unroll] for (int i = 0; i < 3; i++)
     {
-        [unroll] for (int j = 0; j < 3; j++)
+        float seen = 1.0 - smoothstep(reach[i] * 0.6, reach[i], dist);
+        float drawn = 0.0;
+        [branch] if (seen > 0.001)
         {
-            float k = 6.2831853 / lengths[j];
-            float speed = sqrt(9.81 * k) * (j == 1 ? -1.0 : 1.0);
-            float phase = dot(P, axes[i]) * k - t * speed + i * 1.7;
-            float3 along = axes[i] - N * dot(axes[i], N);
-            // Each wavelength fades before it is too small to resolve (no moire far away).
-            float fade = 1.0 - smoothstep(lengths[j] * 25.0, lengths[j] * 120.0, dist);
-            grad += along * (0.07 / (1.0 + j * 0.6)) * cos(phase) * fade;
+            [unroll] for (int axis = 0; axis < 3; axis++)
+            {
+                [branch] if (wSea[axis] > 0.02)
+                {
+                    float3 U = axis == 0 ? float3(0, 1, 0) : float3(1, 0, 0);
+                    float3 V = axis == 2 ? float3(0, 1, 0) : float3(0, 0, 1);
+                    float2 q = float2(dot(P, U), dot(P, V)) / 4096.0;
+                    float2 qx = float2(dot(dPx, U), dot(dPx, V)) / 4096.0, qy = float2(dot(dPy, U), dot(dPy, V)) / 4096.0;
+                    [unroll] for (int copy = 0; copy < 2; copy++)
+                    {
+                        float2 m = copy == 0 ? turnA[i] : turnB[i];
+                        float2 n = float2(-m.y, m.x);
+                        // Deep-water waves an eighth of the tile long.
+                        float2 uv = float2(dot(m, q), dot(n, q)) - float2(frac(t * sqrt(0.195 / tile[i]) * (copy == 0 ? 1.0 : 0.87)), 0.0);
+                        float4 wave = SeaWaves.SampleGrad(SeaWavesSampler, uv, float2(dot(m, qx), dot(n, qx)), float2(dot(m, qy), dot(n, qy)));
+                        float2 g = (wave.rg - 128.0 / 255.0) * 8.0;
+                        float weight = 0.5 * wSea[axis];
+                        drawn += weight * (1.0 - saturate(wave.b * 16.0 - 0.5 * dot(g, g)));
+                        float2 along = (g.x * m + g.y * n) / length(m);
+                        slope += (U * along.x + V * along.y) * (0.7071 * wSea[axis] * seen * sqrt(0.5 * share[i] * variance));
+                        if (i < 2) { crest += wave.a * weight * seen; crestWeight += weight * seen; }
+                    }
+                }
+            }
         }
+        flatness += share[i] * (1.0 - drawn * seen);
     }
-    float waveFade = 1.0 - smoothstep(2000.0, 30000.0, dist);
-    outN = normalize(lerp(outN, normalize(N - grad * waveFade), Water));
-    // Coast: the vertex water flag blends between land and sea along the shore.
-    float shore = saturate(1.0 - abs(Coast * 2.0 - 1.0));
-    float foam = Water * shore * saturate(lumM * 1.5 - 0.6 + 0.4 * sin(t * 0.7 + dot(P, float3(0.11, 0.07, 0.05))));
-    albedo = lerp(albedo, float3(0.75, 0.78, 0.8), foam * 0.35 * (1.0 - smoothstep(500.0, 6000.0, dist)));
+    slope -= r * dot(slope, r);
+    float3 seaN = normalize(r - slope);
+    // Waves leaning away from the eye hide behind the next one.
+    float facing = dot(seaN, -ViewDir);
+    seaN = normalize(seaN - ViewDir * max(0.02 - facing, 0.0));
+    // A wave that would mirror what lies below the horizon mirrors another wave, and that the sky:
+    // fold the reflection back up (there is no sea in the sky light).
+    float3 mirrored = reflect(ViewDir, seaN);
+    mirrored -= r * (2.0 * min(dot(mirrored, r), 0.0));
+    seaN = normalize(mirrored - ViewDir);
+    outN = normalize(lerp(outN, seaN, Water));
+    // What isn't drawn makes the surface rough: for a GGX lobe, alpha squared = the variance.
+    SeaRough = sqrt(sqrt(max(variance * flatness, 0.0006)));
+    // Whitecaps (Monahan and O'Muircheartaigh), on the crests where those can be seen.
+    float caps = min(3.84e-6 * pow(wind, 3.41), 0.12);
+    float crests = crestWeight > 0.001 ? smoothstep(0.80, 0.97, crest / crestWeight + 1.6 * caps) : 0.0;
+    float foam = lerp(caps, crests * saturate(caps * 25.0), saturate(crestWeight * (1.0 - smoothstep(1200.0, 5000.0, dist))));
+    // Along the shore: pale shallows, rows of breakers rolling in, and the wash at the edge.
+    [branch] if (Coast < 0.995 && Near > 0.0)
+    {
+        float out_ = max((Coast - 0.5) * ShoreWidth, 0.0);   // metres offshore
+        float band = (1.0 - smoothstep(0.75, 0.98, Coast)) * Near;
+        float3 rag = WindNoise.SampleLevel(WindNoiseSampler, P / 512.0, 0).rgb;
+        float3 fine = WindNoise.SampleLevel(WindNoiseSampler, P / 64.0, 0).rgb;
+        albedo = lerp(albedo, float3(0.03, 0.1, 0.11), 0.7 * exp(-out_ / 28.0) * band);
+        float swell = saturate(0.4 + wind / 12.0);
+        float row = frac(out_ / 26.0 + t / 9.0 + 1.6 * rag.r + 0.12 * fine.r);  // each row runs in at 2.9 m/s
+        float breaker = smoothstep(0.0, 0.06, row) * (1.0 - smoothstep(0.1, 0.5, row)) * smoothstep(0.38, 0.62, rag.g) * exp(-out_ / 30.0);
+        float wash = 1.0 - smoothstep(2.0, 7.0 + 4.0 * sin(t * 0.7 + 25.0 * rag.b), out_);
+        float lace = smoothstep(0.25, 0.65, fine.g + 0.3 * fine.b);
+        float surf = saturate(1.6 * breaker * swell) * lerp(1.0, lace, 0.6) + 0.75 * wash * lace;
+        // Rows narrower than a few pixels blur into their average.
+        float blurred = saturate(fwidth(out_) / 9.0);
+        surf = lerp(surf, 0.22 * exp(-out_ / 25.0), blurred);
+        foam = max(foam, saturate(surf) * band);
+    }
+    albedo = lerp(albedo, float3(0.7, 0.73, 0.75), saturate(foam) * Water * 0.8);
+    SeaRough = lerp(SeaRough, 0.9, saturate(foam));
+}
+// A strip of sand where the land meets the sea, darker where it is wet.
+[branch] if (Waves > 0.5 && Coast > 0.02 && Near > 0.0 && Water < 1.0)
+{
+    float in_ = max((0.5 - Coast) * ShoreWidth, 0.0);   // metres inland
+    float3 rag = WindNoise.SampleLevel(WindNoiseSampler, P / 512.0, 0).rgb;
+    float3 fine = WindNoise.SampleLevel(WindNoiseSampler, P / 64.0, 0).rgb;
+    float width = 10.0 + 34.0 * saturate(rag.r * 1.6 - 0.3) + 8.0 * (fine.r - 0.5);
+    float sand = (1.0 - smoothstep(0.5, 1.0, in_ / width)) * (1.0 - smoothstep(0.02, 0.07, Slope)) * smoothstep(0.02, 0.1, Coast) * Near;
+    float wet = 1.0 - smoothstep(3.0, 9.0, in_);
+    albedo = lerp(albedo, float3(0.4, 0.335, 0.245) * lerp(1.0, lumG, 0.4 * wNear) * lerp(1.0, 0.5, wet), sand * (1.0 - Water));
 }
 NormalOut = outN;
 return albedo;
 """
 
 
-def terrain_surface(material, macro, water, vertex):
+def terrain_surface(material, macro, water, vertex, wind_noise, uv):
     """The custom node that adds relief, ground detail and waves to M_Terrain."""
     world = node(material, unreal.MaterialExpressionWorldPosition, -2600, 1200)
     actor = node(material, unreal.MaterialExpressionActorPositionWS, -2600, 1320)
@@ -459,6 +580,7 @@ def terrain_surface(material, macro, water, vertex):
     chunk_offset = node(material, unreal.MaterialExpressionVectorParameter, -2600, 1650, parameter_name='ChunkOffset',
                         use_custom_primitive_data=True, primitive_data_index=0)
     relief = texture_parameter(material, 'ReliefMap', BODIES + '/Moon/T_Moon_Relief_F0', unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR, -2400, 1850)
+    link_input(uv, '', relief, ['Coordinates', 'UVs'])
 
     def texture_object(name, set_name, kind, sampler, y):
         texture = assets.load_asset(surface_path(set_name, kind)) if assets.does_asset_exist(surface_path(set_name, kind)) else None
@@ -467,9 +589,23 @@ def terrain_surface(material, macro, water, vertex):
             expression.set_editor_property('texture', texture)
         return expression
 
+    # From the eye towards the pixel, body-fixed.
+    camera = node(material, unreal.MaterialExpressionCameraVectorWS, -2600, 3000)
+    to_pixel = node(material, unreal.MaterialExpressionMultiply, -2450, 3000, const_b=-1.0)
+    link(camera, '', to_pixel, 'A')
+    view_local = node(material, unreal.MaterialExpressionTransform, -2200, 3000,
+                      transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                      transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_LOCAL)
+    link_input(to_pixel, '', view_local, ['', 'Input'])
+    sea_waves = node(material, unreal.MaterialExpressionTextureObjectParameter, -2400, 2620, parameter_name='SeaWaves',
+                     sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    if assets.does_asset_exist(SEA + '/T_SeaWaves'):
+        sea_waves.set_editor_property('texture', assets.load_asset(SEA + '/T_SeaWaves'))
+
     luminance = surface_luminance()
     inputs = [('Macro', macro, ''), ('Water', water, ''), ('Near', vertex, 'G'), ('MeshNormal', normal_local, ''), ('Radial', radial_local, ''),
-              ('LocalPos', to_local(material, world, -2400, 1550), ''), ('ChunkOffset', chunk_offset, ''), ('RadialWorld', radial_world, ''),
+              ('LocalPos', to_local(material, world, -2400, 1550), ''), ('ChunkOffset', chunk_offset, ''),
+              ('ShoreWidth', chunk_offset, 'A'), ('RadialWorld', radial_world, ''),
               ('Coast', vertex, 'R'), ('BodyRadius', scalar(material, 'BodyRadius', 1737400.0, -2600, 1750), ''),
               ('ReliefRGB', relief, 'RGB'),
               ('Dist', node(material, unreal.MaterialExpressionPixelDepth, -2600, 2000), ''),
@@ -486,12 +622,20 @@ def terrain_surface(material, macro, water, vertex):
               ('TileSize', scalar(material, 'TileSize', 4.0, -2000, 2700), ''),
               ('ReliefStrength', scalar(material, 'ReliefStrength', 0.0, -2000, 2800), ''),
               ('SnowLine', scalar(material, 'SnowLine', 1.0e6, -2000, 2900), ''),
-              ('Waves', scalar(material, 'Waves', 0.0, -2000, 3000), '')]
+              ('Waves', scalar(material, 'Waves', 0.0, -2000, 3000), ''),
+              ('ViewDir', view_local, ''),
+              ('SeaWaves', sea_waves, ''),
+              ('SeaWind', weather_texture_object(material, 'SeaWind', -2400, 2750), ''),
+              ('WindNoise', volume_texture_object(material, wind_noise, -2400, 2900), ''),
+              ('SeaWindScale', scalar(material, 'SeaWindScale', 1.0, -2000, 3100), '')]
     surface = custom_node(material, TERRAIN_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [], -1200, 1500, 'Terrain surface')
     output = unreal.CustomOutput()
     output.set_editor_property('output_name', 'NormalOut')
     output.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    surface.set_editor_property('additional_outputs', [output])
+    rough = unreal.CustomOutput()
+    rough.set_editor_property('output_name', 'SeaRough')
+    rough.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    surface.set_editor_property('additional_outputs', [output, rough])
     custom_inputs = []
     for name, _, _ in inputs:
         custom_input = unreal.CustomInput()
@@ -549,33 +693,116 @@ return saturate(t / max(CameraTwilight, 0.02));
 """
 
 
-def make_terrain(collection):
-    """Planet surface. Vertex colour: R water and G 'vertices finer than the data' from
-    the chunk mesh, B brightness variation. Close up (G = 1) the vertices decide
-    water, so coastlines follow the smooth heights instead of the texture's texels."""
+LIGHTS_HLSL = r"""
+// City lights: on as the Sun goes 1-6 degrees below the horizon, sodium orange in the
+// dim outskirts to warm white in bright centres. CityLights (PsWorldParam) scales them.
+float e = asin(clamp(dot(normalize(N), normalize(S)), -1.0, 1.0)) * 57.29578;
+float night = 1.0 - smoothstep(-6.0, -1.0, e);
+float l = Lights * Lights;
+return lerp(float3(1.0, 0.55, 0.22), float3(1.0, 0.86, 0.66), l) * l * night * Amount * CityLights;
+"""
+
+
+SEA = '/Game/PlanetSim/Sea'
+
+FACE_UV_HLSL = r"""
+// Where the pixel is on its cube face (see TerrainCore/CubeSphere.h), from its place on the
+// body. The mesh's own coordinates are half floats, whose steps reach 1/2048 of a face: 4.9 km
+// on Earth, which showed as square patches from below about 50 km.
+float3 d = float3(Radial.x, -Radial.y, Radial.z);
+float3 n, a, b;
+if (Face < 0.5)      { n = float3(1, 0, 0);  a = float3(0, 1, 0);  b = float3(0, 0, 1); }
+else if (Face < 1.5) { n = float3(-1, 0, 0); a = float3(0, -1, 0); b = float3(0, 0, 1); }
+else if (Face < 2.5) { n = float3(0, 1, 0);  a = float3(-1, 0, 0); b = float3(0, 0, 1); }
+else if (Face < 3.5) { n = float3(0, -1, 0); a = float3(1, 0, 0);  b = float3(0, 0, 1); }
+else if (Face < 4.5) { n = float3(0, 0, 1);  a = float3(0, 1, 0);  b = float3(-1, 0, 0); }
+else                 { n = float3(0, 0, -1); a = float3(0, 1, 0);  b = float3(1, 0, 0); }
+float2 uv = atan(float2(dot(d, a), dot(d, b)) / max(dot(d, n), 1e-3 * length(d))) * (4.0 / 3.14159265);
+return 0.5 + 0.5 * float2(uv.x, -uv.y);
+"""
+
+
+def face_uv(material, x, y):
+    world = node(material, unreal.MaterialExpressionWorldPosition, x - 800, y)
+    actor = node(material, unreal.MaterialExpressionActorPositionWS, x - 800, y + 120)
+    radial_world = node(material, unreal.MaterialExpressionSubtract, x - 600, y + 50)
+    link(world, '', radial_world, 'A')
+    link(actor, '', radial_world, 'B')
+    radial = node(material, unreal.MaterialExpressionTransform, x - 400, y + 50,
+                  transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                  transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_LOCAL)
+    link_input(radial_world, '', radial, ['', 'Input'])
+    return custom_node(material, FACE_UV_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+                       [('Radial', radial, ''), ('Face', scalar(material, 'Face', 0.0, x - 400, y + 200), '')], x, y, 'Face coordinates')
+
+WATER_HLSL = r"""
+// The waterline is where the mask crosses one half, one pixel wide: from the colour map's
+// alpha far away, from the vertices' distance to the shore up close.
+float m = lerp(MapWater, VertexWater, OwnShore);
+return saturate((m - 0.5) / clamp(fwidth(m) * 1.3, 0.004, 1.0) + 0.5) * Amount;
+"""
+
+
+def camera_relative_km(material, x, y):
+    """Where the pixel is, km from the camera."""
+    world = node(material, unreal.MaterialExpressionWorldPosition, x, y, world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
+    km = node(material, unreal.MaterialExpressionMultiply, x + 200, y, const_b=1e-5)
+    link(world, '', km, 'A')
+    return km
+
+
+def sun_shadow_inputs(material, collection, x, y):
+    """What SunShadow.ush needs about the Sun and the bodies in front of it."""
+    return [('FromCamera', camera_relative_km(material, x, y), ''),
+            ('ToSun', collection_parameter(material, collection, 'SunDirection', x, y + 100, rgb=True), ''),
+            ('SunRadius', collection_parameter(material, collection, 'SunRadius', x, y + 200), ''),
+            ('OccluderA', collection_parameter(material, collection, 'OccluderA', x, y + 300), ''),
+            ('OccluderB', collection_parameter(material, collection, 'OccluderB', x, y + 400), ''),
+            ('Here', collection_parameter(material, collection, 'EclipseHere', x, y + 500), '')]
+
+
+SUNLIT_CALL = 'return PSSunlit(FromCamera, ToSun, SunRadius, OccluderA, OccluderB, Here);'
+
+
+def make_sun_shadow(collection):
+    """A light function for the Sun: eclipses, and night behind a moon without air."""
+    material, path = new_material('M_SunShadow')
+    material.set_editor_property('material_domain', unreal.MaterialDomain.MD_LIGHT_FUNCTION)
+    sunlit = custom_node(material, SUNLIT_CALL, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                         sun_shadow_inputs(material, collection, -900, 0), -300, 0, 'Sunlit')
+    sunlit.set_editor_property('include_file_paths', ['/PlanetSim/Public/SunShadow.ush'])
+    to_property(sunlit, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+
+NIGHT_LIGHT_HLSL = r"""
+// Which: 1 the Earth's surface (moonlight), 2 the Moon's (earthshine, and the red of a lunar eclipse).
+if (Which < 0.5) return float3(0, 0, 0);
+bool moon = Which > 1.5;
+return Albedo * 0.3183 * PSNightLight(Normal, FromCamera, ToSun, SunRadius, moon ? EarthShine : MoonShine,
+    moon ? float3(0.72, 0.87, 1.15) : float3(0.8, 0.95, 1.15), moon ? Ember : 0.0, EarthBody);
+"""
+
+
+def make_terrain(collection, volumes):
+    """Planet surface. Vertex colour, from the chunk mesh: R water (one half at the shore),
+    G 'vertices finer than the data', B brightness variation, A whether R or the colour
+    map's alpha draws the waterline."""
     material, path = new_material('M_Terrain')
+    uv = face_uv(material, -1700, -300)
     color = texture_parameter(material, 'ColorMap', BODIES + '/Moon/T_Moon_Color_F0', unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, -1400, -300)
+    link_input(uv, '', color, ['Coordinates', 'UVs'])
     vertex = node(material, unreal.MaterialExpressionVertexColor, -1400, 100)
     tint = vector(material, 'Tint', unreal.LinearColor(1.0, 1.0, 1.0, 1.0), -1400, 300)
     water_amount = scalar(material, 'WaterAmount', 0.0, -1400, 450)
     land_rough = scalar(material, 'LandRoughness', 0.92, -1400, 550)
-    water_rough = scalar(material, 'WaterRoughness', 0.22, -1400, 650)
     shade_amount = scalar(material, 'ShadeAmount', 0.35, -1400, 750)
     saturation = scalar(material, 'Saturation', 1.0, -1400, 850)
-    water_color = vector(material, 'WaterColor', unreal.LinearColor(0.012, 0.035, 0.07, 1.0), -1400, 950)
+    water_color = vector(material, 'WaterColor', unreal.LinearColor(0.005, 0.02, 0.042, 1.0), -1400, 950)
 
-    # Water mask: texture far away, vertices close up, then sharpened.
-    mask = node(material, unreal.MaterialExpressionLinearInterpolate, -1100, 300)
-    link(color, 'A', mask, 'A')
-    link(vertex, 'R', mask, 'B')
-    link(vertex, 'G', mask, 'Alpha')
-    mask = multiply(material, mask, '', water_amount, '', -950, 300)
-    offset = node(material, unreal.MaterialExpressionSubtract, -800, 300, const_b=0.35)
-    link(mask, '', offset, 'A')
-    sharp = node(material, unreal.MaterialExpressionMultiply, -650, 300, const_b=3.3)
-    link(offset, '', sharp, 'A')
-    water = node(material, unreal.MaterialExpressionSaturate, -500, 300)
-    link(sharp, '', water, '')
+    water = custom_node(material, WATER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                        [('MapWater', color, 'A'), ('VertexWater', vertex, 'R'), ('OwnShore', vertex, 'A'), ('Amount', water_amount, '')],
+                        -900, 300, 'Water')
 
     # Base colour: texture x tint x vertex brightness, desaturated, then water colour close up.
     shade = node(material, unreal.MaterialExpressionLinearInterpolate, -1100, 700)
@@ -593,14 +820,24 @@ def make_terrain(collection):
     desaturated = node(material, unreal.MaterialExpressionDesaturation, -700, -200)
     link(base, '', desaturated, '')
     link(grey, '', desaturated, 'Fraction')
-    near_water = multiply(material, water, '', vertex, 'G', -500, 450)
+    # One sea colour near and far. 'Near' is decided per terrain tile, so a separate colour
+    # for near tiles drew straight seams across the sea. The photo's colour keeps the
+    # shallows, with deep water as its floor; where the photo shows land but the finer
+    # coastline says water, plain water colour.
+    floor_water = node(material, unreal.MaterialExpressionMax, -600, -50)
+    link(desaturated, '', floor_water, 'A')
+    link(water_color, '', floor_water, 'B')
+    sea = node(material, unreal.MaterialExpressionLinearInterpolate, -480, -50)
+    link(water_color, '', sea, 'A')
+    link(floor_water, '', sea, 'B')
+    link(color, 'A', sea, 'Alpha')
     final = node(material, unreal.MaterialExpressionLinearInterpolate, -350, -150)
     link(desaturated, '', final, 'A')
-    link(water_color, '', final, 'B')
-    link(near_water, '', final, 'Alpha')
+    link(sea, '', final, 'B')
+    link(water, '', final, 'Alpha')
 
     # Relief, ground detail, waves: see TERRAIN_HLSL.
-    surface = terrain_surface(material, final, near_water, vertex)
+    surface = terrain_surface(material, final, water, vertex, volumes.get('T_CloudShape'), uv)
     to_property(surface, '', unreal.MaterialProperty.MP_BASE_COLOR)
     normal_world = node(material, unreal.MaterialExpressionTransform, 200, 200,
                         transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_LOCAL,
@@ -608,18 +845,43 @@ def make_terrain(collection):
     link_input(surface, 'NormalOut', normal_world, ['', 'Input'])
     to_property(normal_world, '', unreal.MaterialProperty.MP_NORMAL)
     material.set_editor_property('tangent_space_normal', False)
+    # Night falls by where on the planet a pixel is, not by its slope (with the surface's normal,
+    # waves leaning away from a low Sun went black).
+    up_world = node(material, unreal.MaterialExpressionSubtract, 200, 450)
+    link(node(material, unreal.MaterialExpressionWorldPosition, 0, 400), '', up_world, 'A')
+    link(node(material, unreal.MaterialExpressionActorPositionWS, 0, 450), '', up_world, 'B')
     twilight = custom_node(material, TWILIGHT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
-                           [('N', normal_world, ''), ('S', collection_parameter(material, collection, 'SunDirection', 0, 500, rgb=True), ''),
+                           [('N', up_world, ''), ('S', collection_parameter(material, collection, 'SunDirection', 0, 500, rgb=True), ''),
                             ('CameraTwilight', collection_parameter(material, collection, 'CameraTwilight', 0, 650), '')], 400, 450, 'Twilight')
     to_property(twilight, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    lights = texture_parameter(material, 'LightsMap', BODIES + '/Earth/T_Earth_Lights_F0', unreal.MaterialSamplerType.SAMPLERTYPE_ALPHA, 0, 800)
+    link_input(uv, '', lights, ['Coordinates', 'UVs'])
+    glow = custom_node(material, LIGHTS_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                       [('N', up_world, ''), ('S', collection_parameter(material, collection, 'SunDirection', 0, 1000, rgb=True), ''),
+                        ('Lights', lights, 'R'), ('Amount', scalar(material, 'LightsAmount', 0.0, 0, 1150), ''),
+                        ('CityLights', collection_parameter(material, collection, 'CityLights', 0, 1250), '')], 400, 900, 'City lights')
+    shine = custom_node(material, NIGHT_LIGHT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                        [('Normal', normal_world, ''), ('Albedo', surface, ''), ('FromCamera', camera_relative_km(material, 0, 1400), ''),
+                         ('ToSun', collection_parameter(material, collection, 'SunDirection', 0, 1500, rgb=True), ''),
+                         ('SunRadius', collection_parameter(material, collection, 'SunRadius', 0, 1600), ''),
+                         ('MoonShine', collection_parameter(material, collection, 'MoonShine', 0, 1700), ''),
+                         ('EarthShine', collection_parameter(material, collection, 'EarthShine', 0, 1800), ''),
+                         ('EarthBody', collection_parameter(material, collection, 'EarthBody', 0, 1900), ''),
+                         ('Which', scalar(material, 'NightLight', 0.0, 0, 2000), ''), ('Ember', scalar(material, 'Ember', 0.3, 0, 2100), '')],
+                        400, 1400, 'Light at night')
+    shine.set_editor_property('include_file_paths', ['/PlanetSim/Public/SunShadow.ush'])
+    emissive = node(material, unreal.MaterialExpressionAdd, 600, 1000)
+    link(glow, '', emissive, 'A')
+    link(shine, '', emissive, 'B')
+    to_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     roughness = node(material, unreal.MaterialExpressionLinearInterpolate, -300, 350)
     link(land_rough, '', roughness, 'A')
-    link(water_rough, '', roughness, 'B')
+    link(surface, 'SeaRough', roughness, 'B')
     link(water, '', roughness, 'Alpha')
     specular = node(material, unreal.MaterialExpressionLinearInterpolate, -300, 550)
     link(node(material, unreal.MaterialExpressionConstant, -500, 600, r=0.3), '', specular, 'A')
-    link(node(material, unreal.MaterialExpressionConstant, -500, 700, r=0.7), '', specular, 'B')
+    link(node(material, unreal.MaterialExpressionConstant, -500, 700, r=0.255), '', specular, 'B')  # water reflects 2% head-on
     link(water, '', specular, 'Alpha')
     to_property(roughness, '', unreal.MaterialProperty.MP_ROUGHNESS)
     to_property(specular, '', unreal.MaterialProperty.MP_SPECULAR)
@@ -629,36 +891,46 @@ def make_terrain(collection):
 
 SHELL_HLSL = r"""
 // Local space is body-fixed with Unreal's mirrored y; cm.
-float3 bf = float3(LocalPos.x, -LocalPos.y, LocalPos.z);
-float3 d = normalize(bf);
-float lat = asin(clamp(d.z, -1.0, 1.0));
-float lon = atan2(d.y, d.x);
-float4 A = WeatherMap.SampleLevel(WeatherMapSampler, float2(lon / 6.2831853 + 0.5, 0.5 - lat / 3.14159265), 0);
-float cover = 1.0 - (1.0 - A.r) * (1.0 - A.b) * (1.0 - A.a);
-// Texture finer than the map from the cloud noise (60 km tiles).
-float n = ShapeNoise.SampleLevel(ShapeNoiseSampler, bf * 1e-5 / 60.0, 0).r;
-return saturate(cover * (0.7 + 0.6 * n));
+float3 bf = float3(LocalPos.x, -LocalPos.y, LocalPos.z) * 1e-5;
+float3 sun = normalize(float3(LocalSun.x, -LocalSun.y, LocalSun.z));
+// What a pixel covers there (across the line of sight: the smaller of the two).
+float pixelKm = 1.3 * min(length(ddx(bf)), length(ddy(bf)));
+return PlanetSimCloudShell(bf, EarthRadiusKm, Time, Drift, sun, CameraTwilight, WeatherMap, WeatherMapSampler, ShapeNoise, ShapeNoiseSampler, pixelKm);
 """
 
 
-def make_clouds(volumes):
+def make_clouds(collection, volumes):
+    """The far cloud shell: the same clouds as the volumetric ones (Clouds.ush), flat, beyond ~2000 km."""
     material, path = new_material('M_Clouds')
     material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
     material.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
     world = node(material, unreal.MaterialExpressionWorldPosition, -1600, -100)
+    local_sun = node(material, unreal.MaterialExpressionTransform, -1350, 350,
+                     transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                     transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_LOCAL)
+    link_input(collection_parameter(material, collection, 'SunDirection', -1800, 350, rgb=True), '', local_sun, ['', 'Input'])
     inputs = [('LocalPos', to_local(material, world, -1350, -100), ''),
+              ('LocalSun', local_sun, ''),
+              ('EarthRadiusKm', collection_parameter(material, collection, 'EarthRadiusKm', -1350, 450), ''),
+              ('Time', collection_parameter(material, collection, 'CloudTime', -1350, 550), ''),
+              ('Drift', collection_parameter(material, collection, 'CloudDrift', -1800, 650, rgb=True), ''),
+              ('CameraTwilight', collection_parameter(material, collection, 'CameraTwilight', -1350, 750), ''),
               ('WeatherMap', weather_texture_object(material, 'WeatherMap', -1350, 50), ''),
               ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -1350, 200), '')]
-    cloud = custom_node(material, SHELL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1, inputs, -900, 0, 'Shell cover')
-    opacity = scalar(material, 'Opacity', 0.95, -1000, 450)
-    fade = scalar(material, 'Fade', 1.0, -1000, 550)
-    alpha = multiply(material, cloud, '', opacity, '', -450, 100)
-    alpha = multiply(material, alpha, '', fade, '', -300, 150)
-    clamped = node(material, unreal.MaterialExpressionSaturate, -150, 150)
-    link(alpha, '', clamped, '')
-    white = vector(material, 'Color', unreal.LinearColor(0.9, 0.9, 0.92, 1.0), -700, -250)
-    to_property(white, '', unreal.MaterialProperty.MP_BASE_COLOR)
-    to_property(clamped, '', unreal.MaterialProperty.MP_OPACITY)
+    cloud = custom_node(material, SHELL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -900, 0, 'Cloud shell')
+    cloud.set_editor_property('include_file_paths', ['/PlanetSim/Public/Clouds.ush'])
+
+    def channel(index, y):
+        mask = node(material, unreal.MaterialExpressionComponentMask, -700, y, r=index == 0, g=index == 1, b=index == 2, a=False)
+        link(cloud, '', mask, '')
+        return mask
+
+    alpha = multiply(material, channel(0, 100), '', scalar(material, 'Fade', 1.0, -700, 250), '', -450, 100)
+    # The twilight keeps the night side dark: the sky light is captured where the camera is, in
+    # daylight perhaps, and would light clouds all round the Earth.
+    light = multiply(material, channel(1, -250), '', channel(2, -150), '', -450, -200)
+    to_property(multiply(material, light, '', scalar(material, 'Albedo', 0.95, -450, -300), '', -250, -200), '', unreal.MaterialProperty.MP_BASE_COLOR)
+    to_property(alpha, '', unreal.MaterialProperty.MP_OPACITY)
     to_property(node(material, unreal.MaterialExpressionConstant, -500, 300, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
     to_property(node(material, unreal.MaterialExpressionConstant, -500, 400, r=0.0), '', unreal.MaterialProperty.MP_SPECULAR)
     finish(material, path)
@@ -779,31 +1051,54 @@ float3 sum = float3(0, 0, 0);
     // R is the jet column; the glowing mixing layer around it reaches 1.6 R.
     float R = min(R0 + (R1 - R0) * pow(s, Expo), (Rb0 + B * x) / 1.6);
     float rn = r / R;
+    // A cluster: each jet on its own near the nozzles, then one. The ring is folded onto one jet.
+    float size = R0, rs = r, Rs = R;
+    if (RingCount > 0.5)
+    {
+        float sector = 6.2831853 / RingCount;
+        float a = atan2(q.z, q.y);
+        a -= sector * round(a / sector);
+        float nearest = min(length(r * float2(cos(a), sin(a)) - float2(RingRadius, 0.0)), r);
+        float join = smoothstep(0.0, 1.0, x / JoinLength);
+        float own = NozzleRadius * (1.0 + 0.35 * x / JoinLength);
+        rn = lerp(min(nearest / own, 2.0), rn, join);
+        size = lerp(NozzleRadius, R0, join);
+        rs = lerp(nearest, r, join);
+        Rs = lerp(own, R, join);
+    }
     if (rn >= 1.6) continue;
     // Turbulence flowing downstream, breaking up the edge more and more.
-    float3 nq = float3(x / (1.7 * R0) - time * FlowSpeed, q.y / (0.9 * R0), q.z / (0.9 * R0)) + Seed;
+    float noiseSize = RingCount > 0.5 ? 0.6 * R0 : R0;
+    float3 nq = float3(x / (1.7 * noiseSize) - time * FlowSpeed, q.y / (0.9 * noiseSize), q.z / (0.9 * noiseSize)) + Seed;
     float turb = 0.65 * F.Noise(nq) + 0.35 * F.Noise(nq * 2.3 + 7.1);
     float edge = saturate(1.0 - rn + Turb * (turb - 0.5) * (0.35 + 0.9 * s));
-    float body = edge * edge * (3.0 - 2.0 * edge);
-    float along = pow(1.0 - s, 1.4) * saturate(s * 30.0 + 0.2);
-    float glow = 0.3 * exp(-rn * rn * 1.4) * (0.6 + 0.8 * turb);
-    float flame = FlameK * (body + glow) * along * (0.55 + 0.9 * turb);
+    // With no air around there is no edge: the gas thins out sideways, and along as it spreads.
+    float body = lerp(edge * edge * (3.0 - 2.0 * edge), exp(-3.2 * rn * rn) * (0.8 + 0.4 * turb), Vacuum);
+    float thin = lerp(1.0, pow(saturate(R0 / R), 2.4), Vacuum);
+    // It leaves at the nozzle's lip, at most so far outwards.
+    thin *= smoothstep(-0.25, 0.1, (2.2 * x - (r - 1.02 * R0)) / R0);
+    float along = pow(1.0 - s, 1.4) * saturate(s * 30.0 + 0.2 + 0.8 * Vacuum);
+    float glow = 0.3 * exp(-rn * rn * 1.4) * (0.6 + 0.8 * turb) * (1.0 - 0.7 * Vacuum);
+    float flame = FlameK * (body + glow) * along * (0.55 + 0.9 * turb) * thin;
     // The hot core right behind the nozzle.
-    float core = 1.3 * exp(-x / (3.5 * R0)) * exp(-rn * rn * 3.0);
+    float core = 1.3 * exp(-x / (3.5 * (RingCount > 0.5 ? 1.6 * NozzleRadius : R0))) * exp(-rn * rn * 3.0) * thin;
     // Shock cells: a thin bright Mach disk, then a diamond of recompressed gas.
     float shock = 0.0;
     if (Cells > 0.5)
     {
-        float u = x / Lambda;
+        // A cluster's cells are as small as its nozzles.
+        float cell = RingCount > 0.5 ? Lambda * NozzleRadius / R0 : Lambda;
+        float jet = Rj * cell / Lambda;
+        float u = x / cell;
         float k = floor(u);
         if (k < Cells)
         {
             float f = u - k;
             float fade = exp(-0.4 * k) * CellVis;
-            float w = Rj * (1.0 - 0.1 * k);
+            float w = jet * (1.0 - 0.1 * k);
             float tri = saturate(1.0 - abs(f - 0.62) / 0.32);
-            float dia = saturate(1.0 - r / max(0.8 * w * tri, 1e-3));
-            float md = exp(-pow((f - 0.42) * Lambda / (0.07 * Lambda + 0.05 * R0), 2.0)) * saturate(1.5 - r / max(0.6 * w, 1e-3));
+            float dia = saturate(1.0 - rs / max(0.8 * w * tri, 1e-3));
+            float md = exp(-pow((f - 0.42) * cell / (0.07 * cell + 0.05 * size), 2.0)) * saturate(1.5 - rs / max(0.6 * w, 1e-3));
             shock = fade * (0.6 * dia * dia + 2.5 * MachDisk * md);
         }
     }
@@ -905,14 +1200,136 @@ return sum * Bright;
 """
 
 VAPOR_HLSL = FX_HLSL + r"""
-// Local space of the unit collar mesh: x 0..100 downstream, radius ~100.
-float3 p = Pos * 0.01;
+// A condensation cloud round a shoulder: local space of a unit cylinder, x 0..1 downstream,
+// radius 1. It starts sharply at the shoulder, widens away from the skin (Body: its radius) and
+// ends raggedly where the pressure comes back. x: opacity, y: brightness.
+float3 o = Cam * 0.01;
+float3 pp = Pos * 0.01;
+float3 d = pp - o;
+float tp = length(d);
+d /= max(tp, 1e-6);
+float tScene = SceneDepth * tp / max(PixelDepth, 1e-3);
+float t0, t1;
+if (!F.Cone(o, d, 1.0, 0.0, 1.0, t0, t1)) return float2(0, 0);
+if ((tp < 0.5 * (t0 + t1)) == (t0 <= 0.0)) return float2(0, 0);
+float ta = max(t0, 0.0);
+float tb = min(t1, tScene);
+if (tb <= ta) return float2(0, 0);
 float time = fmod(Time, 600.0);
-float3 nq = float3(p.y * 4.0, p.z * 4.0, p.x * 3.0 - time * 1.5) + Seed;
-float n = 0.6 * F.Noise(nq) + 0.4 * F.Noise(nq * 2.7 + 5.1);
-// Solid at the sharp leading edge, wispy and torn further back.
-float erosion = (1.0 - n) * (0.15 + 0.95 * saturate(p.x));
-return saturate(Alpha * 1.5 - erosion) * Intensity;
+const int N = 14;
+float dt = (tb - ta) / N;
+float along = ta + dt * F.Jitter(Parameters.SvPosition.xy);
+float through = 1.0, light = 0.0;
+for (int i = 0; i < N; i++, along += dt)
+{
+    float3 q = o + along * d;
+    float s = saturate(q.x);
+    float r = length(q.yz);
+    float outer = lerp(Body, 1.0, pow(s, 0.6));
+    [branch] if (r > outer || r < 0.97 * Body) continue;
+    // Drawn out along the flow, which carries it.
+    float3 nq = float3(s * Aspect * 1.4 - time * 2.2, q.yz * 4.0) + Seed;
+    float n = 0.5 * F.Noise(nq) + 0.3 * F.Noise(nq * 2.3 + 5.1) + 0.2 * F.Noise(nq * 5.2 + 1.7);
+    float wall = saturate((outer - r) / (0.1 + 0.25 * s));
+    float density = saturate(wall * (1.1 - 0.35 * s) - 1.5 * (1.0 - n) * (0.25 + 0.75 * s) + 0.2) * wall;
+    density *= smoothstep(0.0, 0.04, s) * (1.0 - smoothstep(0.35, 1.0, s + 0.7 * (0.5 - n)));
+    float a = 1.0 - exp(-density * Thick * Intensity * dt);
+    float side = dot(q.yz / max(r, 1e-3), normalize(SunDir).yz);
+    light += through * a * (0.78 + 0.22 * side);
+    through *= 1.0 - a;
+}
+return float2(1.0 - through, light / max(1.0 - through, 1e-4));
+"""
+REFRACTION_HLSL = r"""
+struct RefractionLib
+{
+    float2 Offset(float2 radians)
+    {
+        return radians / (0.00046 * View.ViewSizeAndInvSize.xy / View.ViewResolutionFraction);
+    }
+};
+RefractionLib Refraction;
+"""
+
+HAZE_HLSL = FX_HLSL + REFRACTION_HLSL + r"""
+// Hot gas mixing with the air, inside a cone along +X: turbulence carried along it bends light.
+float3 o = Cam * 0.01;
+float3 pp = Pos * 0.01;
+float3 d = pp - o;
+float tp = length(d);
+d /= max(tp, 1e-6);
+float tScene = SceneDepth * tp / max(PixelDepth, 1e-3);
+float B = (Rb1 - Rb0) / Len;
+float t0, t1;
+if (!F.Cone(o, d, Rb0, B, Len, t0, t1)) return float2(0, 0);
+// One face for each pixel: the near one, or the far one from inside.
+if ((tp < 0.5 * (t0 + t1)) == (t0 <= 0.0)) return float2(0, 0);
+float ta = max(t0, 0.0);
+float tb = min(t1, tScene);
+if (tb <= ta) return float2(0, 0);
+float time = fmod(Time, 600.0);
+float2 sum = float2(0, 0);
+float dt = (tb - ta) / 4.0;
+for (int i = 0; i < 4; i++)
+{
+    float3 q = o + (ta + (i + 0.5) * dt) * d;
+    float s = saturate(q.x / Len);
+    float R = Rb0 + B * q.x;
+    float r = length(q.yz) / R;
+    float w = max(exp(-3.5 * r * r) - 0.031, 0.0) * pow(1.0 - s, 1.5) * saturate(s * 12.0) * min(dt / R, 1.0);
+    float3 nq = float3((q.x - time * FlowSpeed) / (1.5 * Size), q.yz / Size) + Seed;
+    sum += w * float2(F.Noise(nq) - 0.5, F.Noise(nq.yzx + 17.3) - 0.5);
+    nq = nq * 2.6 + 5.1;
+    sum += 0.7 * w * float2(F.Noise(nq) - 0.5, F.Noise(nq.yzx + 17.3) - 0.5);
+}
+// Too small to see from far off.
+float pixel = 2.0 / (View.ViewToClip[1][1] * View.ViewSizeAndInvSize.y);
+float fade = saturate(Size / (max(ta, 0.1) * 4.0 * pixel) - 0.5);
+return Refraction.Offset(Strength * fade * 4.0 * sum);
+"""
+
+SHOCK_HLSL = FX_HLSL + REFRACTION_HLSL + r"""
+// Two shock waves along +X: the bow shock from the nose (x = 0) and the one off the tail. Light
+// bends towards the denser air behind them, most where it grazes them, so they show as thin
+// lines. xy: refraction, z: how dark that line is.
+float3 o = Cam * 0.01;
+float3 pp = Pos * 0.01;
+float3 d = pp - o;
+float tp = length(d);
+d /= max(tp, 1e-6);
+float tScene = SceneDepth * tp / max(PixelDepth, 1e-3);
+float Bv = (Rb1 - Rb0) / Len;
+float t0, t1;
+if (!F.Cone(o, d, Rb0, Bv, Len, t0, t1)) return float3(0, 0, 0);
+if ((tp < 0.5 * (t0 + t1)) == (t0 <= 0.0)) return float3(0, 0, 0);
+float3 bend = float3(0, 0, 0);
+float lines = 0.0;
+for (int k = 0; k < 2; k++)
+{
+    float start = k == 0 ? 0.0 : Body;
+    float A = (k == 0 ? 0.0 : Radius) - Slope * start;
+    float e = A + Slope * o.x;
+    float qa = d.y * d.y + d.z * d.z - Slope * Slope * d.x * d.x;
+    float qb = 2.0 * (o.y * d.y + o.z * d.z - Slope * d.x * e);
+    float qc = o.y * o.y + o.z * o.z - e * e;
+    float disc = qb * qb - 4.0 * qa * qc;
+    if (disc < 0.0 || abs(qa) < 1e-7) continue;
+    for (int i = 0; i < 2; i++)
+    {
+        float t = (-qb + (i == 0 ? -1.0 : 1.0) * sqrt(disc)) / (2.0 * qa);
+        float3 q = o + t * d;
+        float r = A + Slope * q.x;
+        if (t <= 0.0 || t > tScene || q.x < start || r <= 0.0 || q.x > Len) continue;
+        float3 n = normalize(float3(-Slope, q.yz / r));
+        float graze = abs(dot(n, d));
+        // Weaker with distance from the body, as the wave spreads.
+        float fade = pow(saturate(1.0 - q.x / Len), 1.5) / (1.0 + 0.08 * r / Radius) * (k == 0 ? 1.0 : 0.7);
+        bend -= n * fade / max(graze, 0.08);
+        lines += fade * exp(-graze * graze * 90.0);
+    }
+}
+float3 view = mul(float4(TransformLocalVectorToWorld(Parameters, bend), 0.0), ResolvedView.TranslatedWorldToView).xyz;
+return float3(Refraction.Offset(Strength * view.xy), saturate(lines));
 """
 
 
@@ -982,7 +1399,8 @@ def make_plume():
     material, path = new_volume_material('M_Plume')
     scalars = [('R0', 1.0), ('R1', 1.15), ('Len', 24.0), ('Expo', 1.0), ('Rb0', 1.1), ('Rb1', 1.25), ('Lambda', 4.8), ('Cells', 0.0),
                ('CellVis', 0.0), ('MachDisk', 0.0), ('Rj', 0.8), ('Bright', 1.0), ('FlameK', 1.0), ('ShockK', 1.0), ('Turb', 0.5),
-               ('Soot', 0.0), ('Steps', 8.0), ('Seed', 0.0), ('FlowSpeed', 6.0)]
+               ('Soot', 0.0), ('Steps', 8.0), ('Seed', 0.0), ('FlowSpeed', 6.0), ('RingCount', 0.0), ('RingRadius', 1.0), ('NozzleRadius', 1.0),
+               ('JoinLength', 10.0), ('Vacuum', 0.0)]
     vectors = [('FlameColor', (1.0, 0.5, 0.16)), ('CoreColor', (1.0, 0.82, 0.55)), ('ShockColor', (1.0, 0.78, 0.5))]
     inputs = ray_inputs(material, -1600, -400) + parameter_inputs(material, scalars, vectors, -900, -400)
     plume = custom_node(material, PLUME_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Plume ray march')
@@ -1001,23 +1419,68 @@ def make_plasma():
     finish(material, path)
 
 
-def make_vapor():
+def make_vapor(collection):
     material, path = new_material('M_Vapor')
     material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
     material.set_editor_property('translucency_lighting_mode', unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
     material.set_editor_property('two_sided', True)
-    world = node(material, unreal.MaterialExpressionWorldPosition, -1400, 0)
-    vertex = node(material, unreal.MaterialExpressionVertexColor, -1400, 200)
-    inputs = [('Pos', to_local(material, world, -1150, 0), ''),
-              ('Time', node(material, unreal.MaterialExpressionTime, -1400, 350), ''),
-              ('Alpha', vertex, 'A'),
-              ('Intensity', scalar(material, 'Intensity', 0.0, -1400, 450), ''),
-              ('Seed', scalar(material, 'Seed', 0.0, -1400, 550), '')]
-    opacity = custom_node(material, VAPOR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1, inputs, -600, 200, 'Vapour erosion')
-    to_property(vector(material, 'Color', unreal.LinearColor(0.92, 0.93, 0.95, 1.0), -600, -200), '', unreal.MaterialProperty.MP_BASE_COLOR)
+    material.set_editor_property('disable_depth_test', True)
+    material.set_editor_property('tangent_space_normal', False)
+    inputs = ray_inputs(material, -1600, -400) + parameter_inputs(
+        material, [('Intensity', 0.0), ('Seed', 0.0), ('Body', 0.42), ('Aspect', 2.0), ('Thick', 7.0)], [], -900, -400)
+    # Droplets have no side of their own: the light comes from the Sun's, as if all of it faced the Sun.
+    sun = collection_parameter(material, collection, 'SunDirection', -1600, 600, rgb=True)
+    local_sun = node(material, unreal.MaterialExpressionTransform, -1200, 600,
+                     transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                     transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_LOCAL)
+    link_input(sun, '', local_sun, ['', 'Input'])
+    inputs.append(('SunDir', local_sun, ''))
+    cloud = custom_node(material, VAPOR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT2, inputs, -600, 200, 'Vapour')
+    opacity = node(material, unreal.MaterialExpressionComponentMask, -350, 200, r=True, g=False, b=False, a=False)
+    link(cloud, '', opacity, '')
+    shade = node(material, unreal.MaterialExpressionComponentMask, -350, 0, r=False, g=True, b=False, a=False)
+    link(cloud, '', shade, '')
+    to_property(multiply(material, vector(material, 'Color', unreal.LinearColor(0.92, 0.93, 0.95, 1.0), -600, -200), '', shade, '', -200, -100), '',
+                unreal.MaterialProperty.MP_BASE_COLOR)
     to_property(opacity, '', unreal.MaterialProperty.MP_OPACITY)
+    to_property(sun, '', unreal.MaterialProperty.MP_NORMAL)
     to_property(node(material, unreal.MaterialExpressionConstant, -400, 400, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
     to_property(node(material, unreal.MaterialExpressionConstant, -400, 500, r=0.0), '', unreal.MaterialProperty.MP_SPECULAR)
+    finish(material, path)
+
+
+def new_refraction_material(name):
+    material, path = new_material(name)
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT)
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property('two_sided', True)
+    material.set_editor_property('refraction_method', unreal.RefractionMode.RM_2D_OFFSET)
+    to_property(node(material, unreal.MaterialExpressionConstant3Vector, -300, -300, constant=unreal.LinearColor(0.0, 0.0, 0.0, 1.0)), '',
+                unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    return material, path
+
+
+def make_haze():
+    material, path = new_refraction_material('M_HeatHaze')
+    scalars = [('Len', 50.0), ('Rb0', 2.0), ('Rb1', 8.0), ('Size', 0.6), ('FlowSpeed', 40.0), ('Strength', 0.0), ('Seed', 0.0)]
+    haze = custom_node(material, HAZE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+                       ray_inputs(material, -1600, -400) + parameter_inputs(material, scalars, [], -900, -400), -300, 0, 'Heat haze')
+    to_property(haze, '', unreal.MaterialProperty.MP_REFRACTION)
+    to_property(node(material, unreal.MaterialExpressionConstant, -300, 200, r=0.0), '', unreal.MaterialProperty.MP_OPACITY)
+    finish(material, path)
+
+
+def make_shock():
+    material, path = new_refraction_material('M_ShockWave')
+    scalars = [('Len', 100.0), ('Rb0', 2.0), ('Rb1', 50.0), ('Slope', 0.6), ('Body', 50.0), ('Radius', 2.0), ('Strength', 0.0)]
+    shock = custom_node(material, SHOCK_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                        ray_inputs(material, -1600, -400) + parameter_inputs(material, scalars, [], -900, -400), -300, 0, 'Shock waves')
+    bend = node(material, unreal.MaterialExpressionComponentMask, 0, 0, r=True, g=True, b=False, a=False)
+    link(shock, '', bend, '')
+    to_property(bend, '', unreal.MaterialProperty.MP_REFRACTION)
+    dark = node(material, unreal.MaterialExpressionComponentMask, 0, 150, r=False, g=False, b=True, a=False)
+    link(shock, '', dark, '')
+    to_property(multiply(material, dark, '', scalar(material, 'Dark', 0.0, 0, 250), '', 200, 150), '', unreal.MaterialProperty.MP_OPACITY)
     finish(material, path)
 
 
@@ -1037,15 +1500,22 @@ float2 aa = max(fwidth(UV), 1e-4);
 float2 seam = 1.0 - smoothstep(0.008, 0.008 + aa, dm);
 // Welds around the tank (along v) show more than the seams running down it.
 albedo *= 1.0 - Seams * max(0.25 * seam.x, 0.5 * seam.y);
+// Vertex colours: R how open a place is (dirt stays in the corners), G bare metal (worn edges,
+// flanges), B where soot and heat collect.
+albedo = lerp(albedo, float3(0.5, 0.5, 0.52) * rel, saturate(Shade.g * Wear));
+albedo *= lerp(1.0, Shade.r, 0.45);
 // Soot and char: patchy at first (darker texture areas go first), then all over.
-float grime = saturate(Char * 1.5 - 0.3 + (1.0 - saturate(rel)) * 0.5 * Char);
+float burnt = Char * lerp(0.35, 1.4, Shade.b);
+float grime = saturate(burnt * 1.5 - 0.3 + (1.0 - saturate(rel)) * 0.5 * burnt);
 // Even white paint reflects at most about 85%.
 return lerp(min(albedo, 0.85), float3(0.028, 0.024, 0.02), grime);
 """
 
 
 def make_part():
-    material, path = new_material('M_Part')
+    material, path = emptied_material('M_Part')
+    shade = node(material, unreal.MaterialExpressionVertexColor, -1600, -500)
+    wear = scalar(material, 'Wear', 1.0, -1600, -350)
     uv = node(material, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
     tile = scalar(material, 'TileScale', 0.5, -1600, 120)
     tiled = multiply(material, uv, '', tile, '', -1400, 60)
@@ -1059,7 +1529,7 @@ def make_part():
     inputs = [('Tint', tint, ''), ('Map', base_map, 'RGB'), ('UV', uv, ''), ('MeanLum', scalar(material, 'MeanLum', 0.83, -900, -260), ''),
               ('Contrast', scalar(material, 'Contrast', 0.3, -900, -180), ''), ('Seams', scalar(material, 'Seams', 0.0, -900, -100), ''),
               ('SeamU', scalar(material, 'SeamU', 2.0, -900, -20), ''), ('SeamV', scalar(material, 'SeamV', 2.5, -900, 60), ''),
-              ('Char', char, '')]
+              ('Char', char, ''), ('Shade', shade, ''), ('Wear', wear, '')]
     base = custom_node(material, PART_COLOR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -500, -300, 'Part colour')
     to_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
 
@@ -1080,8 +1550,11 @@ def make_part():
     metal = node(material, unreal.MaterialExpressionAdd, -700, 800)
     link(multiply(material, orm_map, 'B', scalar(material, 'MetalScale', 0.0, -1000, 820), '', -850, 800), '', metal, 'A')
     link(scalar(material, 'MetalBias', 0.0, -1000, 900), '', metal, 'B')
+    bared = node(material, unreal.MaterialExpressionAdd, -620, 800)
+    link(metal, '', bared, 'A')
+    link(multiply(material, shade, 'G', wear, '', -800, 960), '', bared, 'B')
     metal_clamped = node(material, unreal.MaterialExpressionSaturate, -550, 800)
-    link(metal, '', metal_clamped, '')
+    link(bared, '', metal_clamped, '')
     unsooted = node(material, unreal.MaterialExpressionOneMinus, -550, 900)
     link(soot, '', unsooted, '')
     to_property(multiply(material, metal_clamped, '', unsooted, '', -400, 800), '', unreal.MaterialProperty.MP_METALLIC)
@@ -1097,20 +1570,38 @@ def make_part():
     link(node(material, unreal.MaterialExpressionConstant, -600, 1200, r=1.0), '', ao, 'A')
     link(orm_map, 'R', ao, 'B')
     link(node(material, unreal.MaterialExpressionConstant, -600, 1280, r=0.6), '', ao, 'Alpha')
-    to_property(ao, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
-    to_property(vector(material, 'Emissive', unreal.LinearColor(0.0, 0.0, 0.0, 1.0), -400, 1400), '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_property(multiply(material, ao, '', shade, 'R', -250, 1200), '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    # The skin's black-body glow, and a nozzle's own while it burns (where the heat collects).
+    heat = node(material, unreal.MaterialExpressionPower, -700, 1500, const_exponent=2.0)
+    link(shade, 'B', heat, 'Base')
+    glow = node(material, unreal.MaterialExpressionAdd, -250, 1400)
+    link(vector(material, 'Emissive', unreal.LinearColor(0.0, 0.0, 0.0, 1.0), -700, 1400), '', glow, 'A')
+    link(multiply(material, vector(material, 'HotGlow', unreal.LinearColor(0.0, 0.0, 0.0, 1.0), -700, 1650), '', heat, '', -450, 1550), '', glow, 'B')
+    to_property(glow, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(material, path)
     return material
 
 
 PART_FINISHES = {
-    # finish: texture set, tiles per metre, contrast, roughness scale/bias, metal scale/bias, normal strength, seams
+    # finish: texture set, tiles per metre, contrast, roughness scale/bias, metal scale/bias, normal strength, seams, then for
+    # the models' own finishes the colour and how much bare metal their worn edges show
     'Paint': ('Styrofoam004', 0.5, 0.25, 0.5, 0.25, 0.0, 0.0, 0.3, 1.0),
-    'Foam': ('Styrofoam004', 1.0, 0.7, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0),
-    'Metal': ('Metal009', 1.0, 0.35, 1.0, 0.0, 1.0, 0.0, 0.5, 0.0),
-    'Ablator': ('Rock030', 0.75, 0.6, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0),
-    'Tiles': ('Tiles140', 1.0, 1.0, 0.6, 0.35, 0.0, 0.0, 0.8, 0.0),
+    'Foam': ('Styrofoam004', 1.0, 0.7, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, (0.7, 0.4, 0.18), 0.0),
+    'Metal': ('Metal009', 1.0, 0.35, 1.0, 0.0, 1.0, 0.0, 0.5, 0.0, (0.52, 0.52, 0.54), 0.0),
+    'Ablator': ('Rock030', 0.75, 0.6, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.35, 0.22, 0.15), 0.0),
+    'Tiles': ('Tiles140', 1.0, 1.0, 0.6, 0.35, 0.0, 0.0, 0.8, 0.0, (0.075, 0.075, 0.08), 0.0),
     'Concrete': ('Concrete034', 0.25, 0.6, 0.4, 0.55, 0.0, 0.0, 0.7, 0.0),
+    'Skin': ('Styrofoam004', 0.5, 0.15, 0.45, 0.25, 0.0, 0.0, 0.2, 0.0, (0.85, 0.85, 0.85), 0.25),
+    'White': ('Styrofoam004', 1.0, 0.1, 0.4, 0.3, 0.0, 0.0, 0.2, 0.0, (0.78, 0.78, 0.77), 0.2),
+    'Dark': ('Styrofoam004', 1.0, 0.2, 0.4, 0.25, 0.0, 0.0, 0.3, 0.0, (0.045, 0.045, 0.05), 0.25),
+    'Red': ('Styrofoam004', 1.0, 0.1, 0.4, 0.25, 0.0, 0.0, 0.2, 0.0, (0.45, 0.03, 0.02), 0.2),
+    'Rubber': ('Styrofoam004', 2.0, 0.3, 0.4, 0.5, 0.0, 0.0, 0.5, 0.0, (0.022, 0.022, 0.023), 0.0),
+    'Fabric': ('Styrofoam004', 4.0, 0.8, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.75, 0.3, 0.08), 0.0),
+    'Blanket': ('Styrofoam004', 2.0, 0.6, 0.4, 0.55, 0.0, 0.0, 1.0, 0.0, (0.62, 0.61, 0.58), 0.0),
+    'Glass': ('Styrofoam004', 1.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, (0.012, 0.015, 0.018), 0.0),
+    'Nozzle': ('Metal009', 1.0, 0.5, 0.9, 0.08, 1.0, 0.0, 0.4, 0.0, (0.36, 0.32, 0.29), 0.0),
+    'Copper': ('Metal009', 2.0, 0.4, 0.8, 0.05, 1.0, 0.0, 0.3, 0.0, (0.72, 0.36, 0.2), 0.0),
+    'Gold': ('Metal009', 1.0, 0.15, 0.35, 0.12, 1.0, 0.0, 0.2, 0.0, (0.85, 0.56, 0.18), 0.0),
 }
 
 
@@ -1119,12 +1610,14 @@ def make_part_instances(parent):
     if not assets.does_directory_exist(folder):
         assets.make_directory(folder)
     luminance = surface_luminance()
-    for finish_name, (texture_set, tiles, contrast, rough_scale, rough_bias, metal_scale, metal_bias, normal_strength, seams) in PART_FINISHES.items():
+    for finish_name, numbers in PART_FINISHES.items():
+        texture_set, tiles, contrast, rough_scale, rough_bias, metal_scale, metal_bias, normal_strength, seams = numbers[:9]
         name = 'MI_Part_' + finish_name
         path = folder + '/' + name
-        if assets.does_asset_exist(path):
-            assets.delete_asset(path)
-        instance = tools.create_asset(name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        # Kept if it is there: the part models refer to it.
+        instance = assets.load_asset(path) if assets.does_asset_exist(path) else None
+        if instance is None:
+            instance = tools.create_asset(name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
         mel.set_material_instance_parent(instance, parent)
         for parameter, kind in (('BaseMap', 'Color'), ('NormalMap', 'Normal'), ('OrmMap', 'ORM')):
             texture = assets.load_asset(surface_path(texture_set, kind))
@@ -1134,9 +1627,93 @@ def make_part_instances(parent):
                                  ('MetalScale', metal_scale), ('MetalBias', metal_bias), ('NormalStrength', normal_strength),
                                  ('Seams', seams), ('MeanLum', luminance[texture_set])):
             mel.set_material_instance_scalar_parameter_value(instance, parameter, value)
+        if len(numbers) > 9:
+            mel.set_material_instance_vector_parameter_value(instance, 'Color', unreal.LinearColor(*numbers[9], 1.0))
+            mel.set_material_instance_scalar_parameter_value(instance, 'Wear', numbers[10])
         mel.update_material_instance(instance)
         assets.save_asset(path, only_if_is_dirty=False)
         log('saved ' + path)
+
+
+# --- Part models ------------------------------------------------------------------------
+
+PART_MODELS = '/Game/PlanetSim/Parts'
+MODEL_LODS = ((1.0, 1.0), (0.45, 0.3), (0.16, 0.1), (0.04, 0.03))  # share of the triangles, screen size from which it is used
+
+
+def import_part_models():
+    """The models made by Tools/Blender/build_parts.py: Content/PlanetSim/Parts/SM_<part id>."""
+    source_folder = os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Parts')
+    if not os.path.isdir(source_folder):
+        log('no %s, keeping the part models' % source_folder)
+        return
+    if not assets.does_directory_exist(PART_MODELS):
+        assets.make_directory(PART_MODELS)
+    unreal.SystemLibrary.execute_console_command(None, 'Interchange.FeatureFlags.Import.FBX 0')
+    unreal.load_module('StaticMeshEditor')  # a commandlet doesn't, and then set_lods does nothing without a word
+    meshes = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    for file in sorted(os.listdir(source_folder)):
+        if not file.endswith('.fbx'):
+            continue
+        name = file[:-4]
+        source = os.path.join(source_folder, file)
+        path = PART_MODELS + '/' + name
+        # (An FBX file holds the time it was written: build_parts.py leaves a hash of the model beside it.)
+        with open(source[:-4] + '.txt', encoding='utf-8') as f:
+            key = '%s levels %s' % (f.read().strip(), MODEL_LODS)
+        imports = {}
+        if os.path.exists(IMPORTS_FILE):
+            with open(IMPORTS_FILE, encoding='utf-8') as f:
+                imports = json.load(f)
+        if imports.get(path) == key and assets.does_asset_exist(path):
+            continue
+        options = unreal.FbxImportUI()
+        options.set_editor_property('automated_import_should_detect_type', False)
+        options.set_editor_property('mesh_type_to_import', unreal.FBXImportType.FBXIT_STATIC_MESH)
+        options.set_editor_property('import_mesh', True)
+        options.set_editor_property('import_as_skeletal', False)
+        options.set_editor_property('import_materials', False)
+        options.set_editor_property('import_textures', False)
+        data = options.static_mesh_import_data
+        data.set_editor_property('combine_meshes', True)
+        data.set_editor_property('generate_lightmap_u_vs', False)
+        data.set_editor_property('auto_generate_collision', False)
+        data.set_editor_property('remove_degenerates', True)
+        data.set_editor_property('normal_import_method', unreal.FBXNormalImportMethod.FBXNIM_IMPORT_NORMALS)
+        data.set_editor_property('vertex_color_import_option', unreal.VertexColorImportOption.REPLACE)
+        task = unreal.AssetImportTask()
+        for key_name, value in (('filename', source), ('destination_path', PART_MODELS), ('destination_name', name), ('replace_existing', True),
+                                ('automated', True), ('save', False), ('options', options)):
+            task.set_editor_property(key_name, value)
+        tools.import_asset_tasks([task])
+        mesh = assets.load_asset(path)
+        if mesh is None:
+            raise RuntimeError('could not import ' + source)
+        slots = mesh.get_editor_property('static_materials')
+        for index, slot in enumerate(slots):
+            slot_name = str(slot.get_editor_property('material_slot_name'))
+            look = assets.load_asset('%s/Parts/MI_Part_%s' % (FOLDER, 'Skin' if slot_name == 'Paint' else slot_name))
+            if look is None:
+                raise RuntimeError('%s: no finish called %s' % (name, slot_name))
+            mesh.set_material(index, look)
+        settings = unreal.StaticMeshReductionOptions()
+        settings.set_editor_property('auto_compute_lod_screen_size', False)
+        reductions = []
+        for share, size in MODEL_LODS:
+            reduction = unreal.StaticMeshReductionSettings()
+            reduction.set_editor_property('percent_triangles', share)
+            reduction.set_editor_property('screen_size', size)
+            reductions.append(reduction)
+        settings.set_editor_property('reduction_settings', reductions)
+        if meshes.set_lods(mesh, settings) != len(MODEL_LODS):
+            raise RuntimeError('%s: no detail levels' % name)
+        bounds = mesh.get_bounding_box()
+        assets.save_asset(path, only_if_is_dirty=False)
+        imports[path] = key
+        with open(IMPORTS_FILE, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(imports, f, indent=1, sort_keys=True)
+            f.write('\n')
+        log('imported %s: %s triangles, %s .. %s cm' % (path, [mesh.get_num_triangles(i) for i in range(mesh.get_num_lods())], bounds.min, bounds.max))
 
 
 # --- Volumetric clouds -------------------------------------------------------------------
@@ -1167,7 +1744,10 @@ def import_noise_volumes():
         source = os.path.join(derived, file_name)
         volume_path = NOISE + '/' + name
         if os.path.exists(source):
-            import_texture(source, NOISE, name + 'Tiles', False, unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP, wrap=True)
+            written = import_texture(source, NOISE, name + 'Tiles', False, unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP, wrap=True)
+            if not written and assets.does_asset_exist(volume_path):
+                volumes[name] = assets.load_asset(volume_path)
+                continue
             tiles = assets.load_asset(NOISE + '/' + name + 'Tiles')
             if assets.does_asset_exist(volume_path):
                 assets.delete_asset(volume_path)
@@ -1211,7 +1791,8 @@ def make_parameter_collection():
         assets.delete_asset(path)
     collection = tools.create_asset('MPC_PlanetSim', FOLDER, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
     scalars = []
-    for name, value in (('EarthRadiusKm', 6371.0), ('CloudTime', 0.0), ('CameraTwilight', 1.0), ('CloudShadowExtentKm', 40.0)):
+    for name, value in (('EarthRadiusKm', 6371.0), ('CloudTime', 0.0), ('CameraTwilight', 1.0), ('CloudShadowExtentKm', 40.0), ('CityLights', 1.0),
+                        ('SunRadius', 0.00465), ('EclipseHere', 1.0)):
         parameter = unreal.CollectionScalarParameter()
         parameter.set_editor_property('parameter_name', name)
         parameter.set_editor_property('default_value', value)
@@ -1219,7 +1800,11 @@ def make_parameter_collection():
     vectors = []
     for name, value in (('EarthCentre', (0.0, 0.0, -637100000.0)), ('EarthAxisX', (1.0, 0.0, 0.0)), ('EarthAxisY', (0.0, 1.0, 0.0)),
                         ('EarthAxisZ', (0.0, 0.0, 1.0)), ('CloudDrift', (0.0, 0.0, 0.0)), ('CloudWindDir', (1.0, 0.0, 0.0)),
-                        ('SunDirection', (0.0, 0.0, 1.0)), ('CloudShadowCentre', (0.0, 0.0, 0.0))):
+                        ('SunDirection', (0.0, 0.0, 1.0)), ('CloudShadowCentre', (0.0, 0.0, 0.0)),
+                        # Planets and moons that take the Sun from some place in view, where the Earth is, and the light
+                        # of the body in the sky at night (SunShadow.ush). Their fourth number is the default 0: none.
+                        ('OccluderA', (0.0, 0.0, 0.0)), ('OccluderB', (0.0, 0.0, 0.0)), ('EarthBody', (0.0, 0.0, 0.0)),
+                        ('MoonShine', (0.0, 0.0, 1.0)), ('EarthShine', (0.0, 0.0, 1.0))):
         parameter = unreal.CollectionVectorParameter()
         parameter.set_editor_property('parameter_name', name)
         parameter.set_editor_property('default_value', unreal.LinearColor(value[0], value[1], value[2], 0.0))
@@ -1240,8 +1825,10 @@ def collection_parameter(material, collection, name, x, y, rgb=False):
     return mask
 
 
-CLOUD_CALL = """return PlanetSimCloudDensity(Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Time, Drift, WindDir, SunDir, CameraTwilight, ShadowCentre, ShadowExtentKm, WeatherA, WeatherASampler, WeatherB, WeatherBSampler,
-    ShapeNoise, ShapeNoiseSampler, DetailNoise, DetailNoiseSampler, ShapeTileKm, DetailTileKm, DetailStrength, CameraKm);"""
+CLOUD_SHAPE_CALL = """return PlanetSimCloudShape(Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Drift, WindDir, WeatherA, WeatherASampler, WeatherB, WeatherBSampler,
+    ShapeNoise, ShapeNoiseSampler, PixelKm);"""
+CLOUD_DETAIL_CALL = """return PlanetSimCloudDetail(Bounds, Pos, AxisX, AxisY, AxisZ, EarthRadiusKm, Time, Drift, SunDir, CameraTwilight, ShadowCentre, ShadowExtentKm,
+    ShapeNoise, ShapeNoiseSampler, DetailNoise, DetailNoiseSampler, PixelKm, ShadowKm);"""
 
 
 def make_volumetric_clouds(collection, volumes):
@@ -1259,57 +1846,81 @@ def make_volumetric_clouds(collection, volumes):
     camera_distance = node(material, unreal.MaterialExpressionDistance, -1400, -500)
     link(world, '', camera_distance, 'A')
     link(node(material, unreal.MaterialExpressionCameraPositionWS, -1600, -520), '', camera_distance, 'B')
+    # What a pixel of the cloud pass covers at the point (the director sets the angle).
     camera_km = node(material, unreal.MaterialExpressionMultiply, -1250, -500, const_b=1e-5)
     link(camera_distance, '', camera_km, 'A')
-    inputs = [('Pos', position, ''),
-              ('AxisX', collection_parameter(material, collection, 'EarthAxisX', -1800, -150, rgb=True), ''),
-              ('AxisY', collection_parameter(material, collection, 'EarthAxisY', -1800, -50, rgb=True), ''),
-              ('AxisZ', collection_parameter(material, collection, 'EarthAxisZ', -1800, 50, rgb=True), ''),
-              ('EarthRadiusKm', collection_parameter(material, collection, 'EarthRadiusKm', -1800, 150), ''),
-              ('Time', collection_parameter(material, collection, 'CloudTime', -1800, 250), ''),
-              ('Drift', collection_parameter(material, collection, 'CloudDrift', -2100, 250, rgb=True), ''),
-              ('WindDir', collection_parameter(material, collection, 'CloudWindDir', -2100, 350, rgb=True), ''),
-              ('SunDir', collection_parameter(material, collection, 'SunDirection', -2100, 450, rgb=True), ''),
-              ('CameraTwilight', collection_parameter(material, collection, 'CameraTwilight', -2100, 550), ''),
-              ('ShadowCentre', collection_parameter(material, collection, 'CloudShadowCentre', -2100, 650, rgb=True), ''),
-              ('ShadowExtentKm', collection_parameter(material, collection, 'CloudShadowExtentKm', -2100, 750), ''),
-              ('WeatherA', weather_texture_object(material, 'WeatherA', -1800, 350), ''),
-              ('WeatherB', weather_texture_object(material, 'WeatherB', -1800, 470), ''),
-              ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -1800, 590), ''),
-              ('DetailNoise', volume_texture_object(material, volumes.get('T_CloudDetail'), -1800, 710), ''),
-              ('ShapeTileKm', scalar(material, 'ShapeTileKm', 18.0, -1500, 590), ''),
-              ('DetailTileKm', scalar(material, 'DetailTileKm', 2.4, -1500, 690), ''),
-              ('DetailStrength', scalar(material, 'DetailStrength', 0.35, -1500, 790), ''),
-              ('CameraKm', camera_km, '')]
-    cloud = custom_node(material, CLOUD_CALL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs, -1000, 0, 'Cloud density')
+    pixel_km = multiply(material, camera_km, '', scalar(material, 'PixelAngle', 0.002, -1400, -620), '', -1100, -550)
+    where = [('Pos', position, ''),
+             ('AxisX', collection_parameter(material, collection, 'EarthAxisX', -1800, -150, rgb=True), ''),
+             ('AxisY', collection_parameter(material, collection, 'EarthAxisY', -1800, -50, rgb=True), ''),
+             ('AxisZ', collection_parameter(material, collection, 'EarthAxisZ', -1800, 50, rgb=True), ''),
+             ('EarthRadiusKm', collection_parameter(material, collection, 'EarthRadiusKm', -1800, 150), ''),
+             ('Drift', collection_parameter(material, collection, 'CloudDrift', -2100, 250, rgb=True), ''),
+             ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -1800, 590), ''),
+             ('PixelKm', pixel_km, '')]
+    # First whether there may be cloud here: the renderer evaluates this output by itself and
+    # passes it on (all four channels) to the rest of the material where it isn't zero.
+    shape = custom_node(material, CLOUD_SHAPE_CALL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, where + [
+        ('WindDir', collection_parameter(material, collection, 'CloudWindDir', -2100, 350, rgb=True), ''),
+        ('WeatherA', weather_texture_object(material, 'WeatherA', -1800, 350), ''),
+        ('WeatherB', weather_texture_object(material, 'WeatherB', -1800, 470), '')], -1000, 300, 'Cloud shape')
+    shape.set_editor_property('include_file_paths', ['/PlanetSim/Public/Clouds.ush'])
+    passed_on = node(material, unreal.MaterialExpressionVolumetricAdvancedMaterialInput, -1400, 850)
+    bounds = node(material, unreal.MaterialExpressionComponentMask, -1200, 850, r=True, g=True, b=True, a=False)
+    link(passed_on, '', bounds, '')
+    sample = node(material, unreal.MaterialExpressionCloudSampleAttribute, -1400, 950)
+    shadow_km = node(material, unreal.MaterialExpressionMultiply, -1200, 950, const_b=1e-5)
+    link(sample, 'ShadowSampleDistance', shadow_km, 'A')
+    cloud = custom_node(material, CLOUD_DETAIL_CALL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, where + [
+        ('Bounds', bounds, ''),
+        ('Time', collection_parameter(material, collection, 'CloudTime', -1800, 250), ''),
+        ('SunDir', collection_parameter(material, collection, 'SunDirection', -2100, 450, rgb=True), ''),
+        ('CameraTwilight', collection_parameter(material, collection, 'CameraTwilight', -2100, 550), ''),
+        ('ShadowCentre', collection_parameter(material, collection, 'CloudShadowCentre', -2100, 650, rgb=True), ''),
+        ('ShadowExtentKm', collection_parameter(material, collection, 'CloudShadowExtentKm', -2100, 750), ''),
+        ('DetailNoise', volume_texture_object(material, volumes.get('T_CloudDetail'), -1800, 710), ''),
+        ('ShadowKm', shadow_km, '')], -1000, 0, 'Cloud detail')
     cloud.set_editor_property('include_file_paths', ['/PlanetSim/Public/Clouds.ush'])
 
     def channel(index, y):
-        mask = node(material, unreal.MaterialExpressionComponentMask, -750, y, r=index == 0, g=index == 1, b=index == 2, a=False)
+        mask = node(material, unreal.MaterialExpressionComponentMask, -750, y, r=index == 0, g=index == 1, b=index == 2, a=index == 3)
         link(cloud, '', mask, '')
         return mask
 
-    density, conservative, lightning = channel(0, -100), channel(1, 50), channel(2, 200)
-    twilight = node(material, unreal.MaterialExpressionComponentMask, -750, -450, r=False, g=False, b=False, a=True)
-    link(cloud, '', twilight, '')
+    density, sky_light, lightning, twilight = channel(0, -100), channel(1, 50), channel(2, 200), channel(3, -450)
     extinction = multiply(material, density, '', scalar(material, 'Extinction', 0.05, -750, -250), '', -550, -150)
     extinction = multiply(material, extinction, '', scalar(material, 'Fade', 1.0, -750, -330), '', -400, -150)
     to_property(extinction, '', unreal.MaterialProperty.MP_SUBSURFACE_COLOR)  # extinction, in the volume domain
-    albedo = multiply(material, vector(material, 'Albedo', unreal.LinearColor(0.95, 0.95, 0.96, 1.0), -600, -500), '', twilight, '', -400, -450)
+    sunlit = custom_node(material, SUNLIT_CALL, unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                         sun_shadow_inputs(material, collection, -1300, -1300), -750, -1100, 'Sunlit')
+    sunlit.set_editor_property('include_file_paths', ['/PlanetSim/Public/SunShadow.ush'])
+    albedo = multiply(material, scalar(material, 'Albedo', 0.95, -600, -500), '', twilight, '', -400, -450)
+    albedo = multiply(material, albedo, '', sunlit, '', -300, -500)
     to_property(albedo, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    # With this connected the renderer uses it for the sky light, instead of fading that with height.
+    to_property(sky_light, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     flash = multiply(material, lightning, '', vector(material, 'LightningColor', unreal.LinearColor(4.0, 4.5, 6.0, 1.0), -750, 300), '', -400, 250)
-    to_property(flash, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # Moonlight, as if every side of a cloud got it that sees the sky.
+    moonlit = custom_node(material, 'return Extinction * SkyLight * MoonShine.w * saturate(0.15 + dot(normalize(Pos), MoonShine.xyz)) * float3(0.16, 0.19, 0.23);',
+                          unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                          [('Extinction', extinction, ''), ('SkyLight', sky_light, ''), ('Pos', position, ''),
+                           ('MoonShine', collection_parameter(material, collection, 'MoonShine', -800, 500), '')], -400, 400, 'Moonlight')
+    emissive = node(material, unreal.MaterialExpressionAdd, -250, 300)
+    link(flash, '', emissive, 'A')
+    link(moonlit, '', emissive, 'B')
+    to_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     # Clouds scatter mostly forward with some back-scatter; multiple scattering
     # (approximated in octaves) brightens their insides.
     advanced = node(material, unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -200, 150,
                     const_phase_g=0.6, const_phase_g2=-0.3, const_phase_blend=0.5,
                     multi_scattering_approximation_octave_count=2, const_multi_scattering_contribution=0.5,
-                    const_multi_scattering_occlusion=0.5, const_multi_scattering_eccentricity=0.6)
-    link(conservative, '', advanced, 'ConservativeDensity')
+                    const_multi_scattering_occlusion=0.5, const_multi_scattering_eccentricity=0.6,
+                    gray_scale_material=True)
+    link(shape, '', advanced, 'ConservativeDensity')
     # Light scattered many times inside the cloud: what makes its shaded side grey instead
     # of the sky's blue. Parameters, so PsCloudParam can tune them live.
     link(scalar(material, 'MultiScattering', 0.5, -500, 420), '', advanced, 'MultiScatteringContribution')
-    link(scalar(material, 'MultiScatteringOcclusion', 0.25, -500, 520), '', advanced, 'MultiScatteringOcclusion')
+    link(scalar(material, 'MultiScatteringOcclusion', 0.5, -500, 520), '', advanced, 'MultiScatteringOcclusion')
     link(scalar(material, 'MultiScatteringEccentricity', 0.5, -500, 620), '', advanced, 'MultiScatteringEccentricity')
     finish(material, path)
 
@@ -1317,6 +1928,10 @@ def make_volumetric_clouds(collection, volumes):
 def make_sky():
     material, path = new_material('M_Sky')
     material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE)
+    # Stars go behind clouds, and dim near the horizon.
+    material.set_editor_property('use_translucency_vertex_fog', True)
+    material.set_editor_property('compute_fog_per_pixel', True)
+    material.set_editor_property('apply_cloud_fogging', True)
     material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
     material.set_editor_property('two_sided', True)
     vertex = node(material, unreal.MaterialExpressionVertexColor, -900, -250)
@@ -1332,25 +1947,282 @@ def make_sky():
     finish(material, path)
 
 
+def make_sun_glare():
+    """The Sun's starburst: the baked lens pattern, additive, over everything."""
+    folder = '/Game/PlanetSim/Sky'
+    import_texture(os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Sky', 'sun_glare.png'), folder, 'T_SunGlare', False,
+                   unreal.TextureCompressionSettings.TC_BC7)
+    material, path = new_material('M_SunGlare')
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE)
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property('two_sided', True)
+    material.set_editor_property('disable_depth_test', True)
+    pattern = texture_parameter(material, 'Pattern', folder + '/T_SunGlare', unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR, -900, 0)
+    vertex = node(material, unreal.MaterialExpressionVertexColor, -900, 250)
+    strength = node(material, unreal.MaterialExpressionTextureCoordinate, -900, 400, coordinate_index=1)
+    mask = node(material, unreal.MaterialExpressionComponentMask, -750, 400, r=True, g=False, b=False, a=False)
+    link(strength, '', mask, '')
+    squared = multiply(material, pattern, 'RGB', pattern, 'RGB', -700, 0)  # stored as a square root
+    tinted = multiply(material, squared, '', vertex, '', -550, 50)
+    tinted = multiply(material, tinted, '', mask, '', -400, 100)
+    emissive = multiply(material, tinted, '', scalar(material, 'Intensity', 6.0, -550, 300), '', -200, 100)
+    to_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+
+MILKY_WAY_HLSL = r"""
+// Which way this pixel looks, ecliptic J2000 (Unreal's y is mirrored), then equatorial J2000: the
+// map has right ascension 0 in its middle, growing to the left.
+float3 d = -normalize(ToCamera);
+d.y = -d.y;
+const float tilt = 0.4090928;
+float3 q = float3(d.x, cos(tilt) * d.y - sin(tilt) * d.z, sin(tilt) * d.y + cos(tilt) * d.z);
+float2 uv = float2(0.5 - atan2(q.y, q.x) / 6.2831853, 0.5 - asin(clamp(q.z, -1.0, 1.0)) / 3.14159265);
+float2 dx = ddx(uv), dy = ddy(uv);
+dx.x -= round(dx.x);  // where the map closes
+dy.x -= round(dy.x);
+float3 c = Map.SampleGrad(MapSampler, uv, dx, dy).rgb;
+c *= c * Intensity;  // stored as a square root
+// In a total eclipse: the sunlit air beyond the shadow, a sunset all along the horizon.
+float h = max(dot(-normalize(ToCamera), Glow), 0.0);
+c += GlowAmount * GlowBright * (float3(1.0, 0.42, 0.12) * exp(-h / 0.06) + float3(0.35, 0.3, 0.3) * exp(-h / 0.16));
+return c;
+"""
+
+
+def make_milky_way():
+    """The Milky Way on a sphere behind the stars (Tools/Content/make_milkyway.py)."""
+    folder = '/Game/PlanetSim/Sky'
+    import_texture(os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Sky', 'milky_way.png'), folder, 'T_MilkyWay', False,
+                   unreal.TextureCompressionSettings.TC_BC7, wrap=True)
+    material, path = new_material('M_MilkyWay')
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE)
+    material.set_editor_property('use_translucency_vertex_fog', True)
+    material.set_editor_property('compute_fog_per_pixel', True)
+    material.set_editor_property('apply_cloud_fogging', True)
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property('two_sided', True)
+    sky = node(material, unreal.MaterialExpressionTextureObjectParameter, -900, -300, parameter_name='Map',
+               sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    texture = assets.load_asset(folder + '/T_MilkyWay')
+    if texture:
+        sky.set_editor_property('texture', texture)
+    towards = node(material, unreal.MaterialExpressionTransform, -700, -100,
+                   transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD,
+                   transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_LOCAL)
+    link_input(node(material, unreal.MaterialExpressionCameraVectorWS, -900, -100), '', towards, ['', 'Input'])
+    inputs = [('Map', sky, ''), ('ToCamera', towards, ''), ('Intensity', scalar(material, 'Intensity', 0.1, -900, 100), ''),
+              ('Glow', vector(material, 'Glow', unreal.LinearColor(0.0, 0.0, 1.0, 0.0), -900, 200), ''), ('GlowAmount', scalar(material, 'GlowAmount', 0.0, -900, 270), ''), ('GlowBright', scalar(material, 'GlowBright', 0.18, -900, 350), '')]
+    view = custom_node(material, MILKY_WAY_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Milky Way')
+    to_property(view, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+
+CORONA_HLSL = r"""
+// The Sun's corona: light scattered by thin gas, brightest at the limb, drawn out into streamers
+// near its equator (across) and fine plumes at its poles.
+float2 p = (2.0 * UV - 1.0) * Size;  // solar radii
+float r = length(p);
+float a = atan2(p.y, p.x);
+float bends = 0.5 * sin(3.0 * a + 0.7) + 0.3 * sin(7.0 * a + 2.1) + 0.2 * sin(13.0 * a + 4.4);
+float fine = 0.5 * sin(41.0 * a + 1.3) + 0.5 * sin(67.0 * a + 5.0 + 0.5 * r);
+float equator = pow(abs(cos(a)), 1.5);
+float reach = lerp(1.15, 2.6, equator) * (1.0 + 0.35 * bends);  // how far out streamers stay bright
+float inner = exp(-6.0 * max(r - 1.0, 0.0));
+float outer = 0.22 * exp(-max(r - 1.0, 0.0) / max(0.45 * reach, 0.1)) * (1.0 + 0.25 * fine * saturate(r - 1.0));
+float edge = saturate(1.0 - r / Size);
+float3 rim = float3(1.0, 0.35, 0.3) * 0.5 * exp(-60.0 * max(r - 1.0, 0.0));  // the chromosphere
+return (float3(0.92, 0.96, 1.0) * (inner + outer) + rim) * edge * Strength * Bright;
+"""
+
+
+ECLIPSE_AIR_HLSL = r"""
+// The Moon's shadow on the Earth from above. The ground and the clouds have their own share of
+// sunlight already (M_SunShadow), but the engine's air is lit as if there were no Moon.
+float3 color = SceneTextureLookup(GetDefaultSceneTextureUV(Parameters, 14), 14, false).rgb;
+float radius = EarthBody.w;
+[branch] if (radius <= 0.0 || OccluderA.w + OccluderB.w <= 0.0) return color;
+float3 d = -normalize(ToCamera);
+float along = dot(EarthBody.xyz, d);
+[branch] if (along <= 0.0) return color;
+float far = Depth * 1e-5 / max(dot(d, ResolvedView.ViewForward), 1e-3);
+float miss = length(cross(EarthBody.xyz, d));
+float top = radius + 8.0;
+float3 place = d * (along - sqrt(max(top * top - miss * miss, 0.0)));
+float amount = exp(-max(miss - top, 0.0) / 12.0) * smoothstep(0.3, 0.9, far / max(length(place), 1.0));  // not the vessel
+float share = PSSunlit(place, ToSun, SunRadius, OccluderA, OccluderB, Here);
+// About half the light from below is the air's: with the ground's share put on already, this makes both right.
+float both = max(share / (0.5 * share + 0.5), 0.015);
+return color * lerp(1.0, both, amount);
+"""
+
+
+def make_eclipse_air(collection):
+    material, path = new_material('M_EclipseAir')
+    material.set_editor_property('material_domain', unreal.MaterialDomain.MD_POST_PROCESS)
+    material.set_editor_property('blendable_location', unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_DOF)
+    inputs = [i for i in sun_shadow_inputs(material, collection, -900, 0) if i[0] != 'FromCamera']
+    inputs += [('EarthBody', collection_parameter(material, collection, 'EarthBody', -900, 700), ''),
+               ('ToCamera', node(material, unreal.MaterialExpressionCameraVectorWS, -900, 800), ''),
+               ('Depth', node(material, unreal.MaterialExpressionSceneDepth, -900, 900), '')]
+    # (The custom code reads it: this makes the engine bind it.)
+    scene = node(material, unreal.MaterialExpressionSceneTexture, -900, 1000, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    inputs += [('Bound', scene, 'Color')]
+    shaded = custom_node(material, ECLIPSE_AIR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Eclipse air')
+    shaded.set_editor_property('include_file_paths', ['/PlanetSim/Public/SunShadow.ush'])
+    to_property(shaded, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+
+def make_corona():
+    material, path = new_material('M_Corona')
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE)
+    material.set_editor_property('use_translucency_vertex_fog', True)
+    material.set_editor_property('compute_fog_per_pixel', True)
+    material.set_editor_property('apply_cloud_fogging', True)
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property('two_sided', True)
+    strength = node(material, unreal.MaterialExpressionTextureCoordinate, -900, 150, coordinate_index=1)
+    mask = node(material, unreal.MaterialExpressionComponentMask, -750, 150, r=True, g=False, b=False, a=False)
+    link(strength, '', mask, '')
+    inputs = [('UV', node(material, unreal.MaterialExpressionTextureCoordinate, -900, 0), ''), ('Strength', mask, ''),
+              ('Size', scalar(material, 'Size', 12.0, -900, 300), ''), ('Bright', scalar(material, 'Bright', 4.0, -900, 400), '')]
+    view = custom_node(material, CORONA_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Corona')
+    to_property(view, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+
+AURORA_TRACE_HLSL = r"""
+// Which way this texel looks (the director sets the camera; Right and Up are as long as the
+// tangents of half the fields of view).
+float3 middle = normalize(Forward + Right * (2.0 * UV.x - 1.0) + Up * (1.0 - 2.0 * UV.y));
+// Each frame through another place in the texel: rays finer than it would come out as rows of dots.
+float2 texel = float2(abs(ddx(UV.x)), abs(ddy(UV.y)));
+float2 within = UV + texel * (frac(Frame * float2(0.7548777, 0.5698403) + 0.5) - 0.5);
+float3 d = normalize(Forward + Right * (2.0 * within.x - 1.0) + Up * (1.0 - 2.0 * within.y));
+float2 pixel = Parameters.SvPosition.xy + 5.588238 * Frame;
+float jitter = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+float3 light = PlanetSimAurora(CameraKm, d, 1e6, EarthRadiusKm, Pole, Sun, AuroraTime, Activity, Steps, jitter, 2.0 * texel.x * length(Right), ShapeNoise, ShapeNoiseSampler);
+if (Airglow > 0.0)
+{
+    float2 ground = PSASphere(CameraKm, d, EarthRadiusKm);
+    light += Airglow * AirglowBright * PSAAirglow(CameraKm, d, ground.x <= ground.y && ground.x > 0.0 ? ground.x : 1e6, EarthRadiusKm, Sun);
+}
+light = clamp(light, 0.0, 1000.0);
+// The last picture, turned to this one: what the steps miss in one frame they find in the next.
+if (Kept > 0.0)
+{
+    float forward = dot(middle, LastForward);
+    float2 uv = 0.5 + 0.5 * float2(dot(middle, LastRight), -dot(middle, LastUp)) / max(forward, 0.05);
+    if (forward > 0.05 && all(uv > 0.002) && all(uv < 0.998))
+    {
+        light = lerp(light, clamp(Last.SampleLevel(LastSampler, uv, 0).rgb, 0.0, 1000.0), Kept);
+    }
+}
+return light;
+"""
+
+AURORA_HLSL = r"""
+// Where this direction is in the picture traced for the director's camera; nothing where the
+// scene is in front.
+float3 d = -normalize(ToCamera);
+float forward = dot(d, Forward);
+if (forward < 0.05 || SceneDepth / max(dot(d, View.ViewForward), 0.05) < BehindCm) return float3(0, 0, 0);
+float2 uv = 0.5 + 0.5 * float2(dot(d, Right), -dot(d, Up)) / forward;
+// Four taps between the texels: the neighbours have their steps elsewhere.
+float2 size;
+AuroraMap.GetDimensions(size.x, size.y);
+float2 h = 0.5 / size;
+float3 light = AuroraMap.SampleLevel(AuroraMapSampler, uv + h, 0).rgb + AuroraMap.SampleLevel(AuroraMapSampler, uv - h, 0).rgb +
+    AuroraMap.SampleLevel(AuroraMapSampler, uv + float2(h.x, -h.y), 0).rgb + AuroraMap.SampleLevel(AuroraMapSampler, uv - float2(h.x, -h.y), 0).rgb;
+return 0.25 * light * Bright;
+"""
+
+
+def make_aurora(volumes):
+    """The aurora: M_AuroraTrace is drawn into a small texture, M_Aurora and M_AuroraSpace lay that over the sky."""
+    material, path = new_material('M_AuroraTrace')
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
+    inputs = [('UV', node(material, unreal.MaterialExpressionTextureCoordinate, -900, -300), ''),
+              ('ShapeNoise', volume_texture_object(material, volumes.get('T_CloudShape'), -900, -150), '')]
+    inputs += parameter_inputs(material, [('EarthRadiusKm', 6371.0), ('AuroraTime', 0.0), ('Activity', 0.4), ('Steps', 16.0), ('Frame', 0.0),
+                                          ('Airglow', 0.0), ('AirglowBright', 0.02), ('Kept', 0.0)],
+                               [('CameraKm', (6371.0, 0.0, 0.0)), ('Forward', (0.0, 0.0, 1.0)), ('Right', (0.0, 1.0, 0.0)), ('Up', (1.0, 0.0, 0.0)),
+                                ('Sun', (-1.0, 0.0, 0.0)), ('Pole', (0.048, -0.1543, 0.9869)),
+                                ('LastForward', (1.0, 0.0, 0.0)), ('LastRight', (0.0, 1.0, 0.0)), ('LastUp', (0.0, 0.0, 1.0))], -900, 0)
+    last = node(material, unreal.MaterialExpressionTextureObjectParameter, -1300, 0, parameter_name='Last',
+                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    if assets.load_asset(NOISE + '/T_WeatherBlank'):
+        last.set_editor_property('texture', assets.load_asset(NOISE + '/T_WeatherBlank'))
+    inputs.append(('Last', last, ''))
+    trace = custom_node(material, AURORA_TRACE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Aurora')
+    trace.set_editor_property('include_file_paths', ['/PlanetSim/Public/Aurora.ush'])
+    to_property(trace, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(material, path)
+
+    for name, below in (('M_Aurora', True), ('M_AuroraSpace', False)):
+        material, path = new_volume_material(name)
+        # From below, the volumetric clouds cover it (and the air dims it near the horizon).
+        material.set_editor_property('use_translucency_vertex_fog', below)
+        if below:
+            material.set_editor_property('compute_fog_per_pixel', True)
+            material.set_editor_property('apply_cloud_fogging', True)
+        picture = node(material, unreal.MaterialExpressionTextureObjectParameter, -900, -300, parameter_name='AuroraMap',
+                       sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+        blank = assets.load_asset(NOISE + '/T_WeatherBlank')
+        if blank:
+            picture.set_editor_property('texture', blank)
+        inputs = [('AuroraMap', picture, ''), ('ToCamera', node(material, unreal.MaterialExpressionCameraVectorWS, -900, -150), ''),
+                  ('SceneDepth', node(material, unreal.MaterialExpressionSceneDepth, -900, -50), '')]
+        inputs += parameter_inputs(material, [('Bright', 1.0), ('BehindCm', 1e12)],
+                                   [('Forward', (1.0, 0.0, 0.0)), ('Right', (0.0, 1.0, 0.0)), ('Up', (0.0, 0.0, 1.0))], -900, 100)
+        view = custom_node(material, AURORA_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -300, 0, 'Aurora over the sky')
+        to_property(view, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        finish(material, path)
+
+
+# PLANETSIM_ASSETS: only some of it, e.g. parts,fx (parts, fx, sky). Remaking M_VolumetricClouds means compiling its shaders
+# again, about 25 minutes, so leave it alone when only something else changed.
+ONLY = [name for name in os.environ.get('PLANETSIM_ASSETS', '').split(',') if name]
+
 try:
     if not assets.does_directory_exist(FOLDER):
         assets.make_directory(FOLDER)
-    import_planet_textures()
-    import_surface_textures()
-    make_sky()
-    make_rings()
-    make_part_instances(make_part())
-    make_fx_mesh()
-    make_particle_additive()
-    make_plume()
-    make_plasma()
-    make_vapor()
-    make_particle_translucent()
-    collection = make_parameter_collection()
-    make_terrain(collection)
-    volumes = import_noise_volumes()
-    make_clouds(volumes)
-    make_volumetric_clouds(collection, volumes)
+    if not ONLY or 'parts' in ONLY:
+        import_surface_textures()
+        make_part_instances(make_part())
+        import_part_models()
+    if not ONLY or 'fx' in ONLY:
+        make_fx_mesh()
+        make_particle_additive()
+        make_plume()
+        make_plasma()
+        if assets.does_asset_exist(FOLDER + '/MPC_PlanetSim'):
+            make_vapor(assets.load_asset(FOLDER + '/MPC_PlanetSim'))
+        make_haze()
+        make_shock()
+        make_particle_translucent()
+    if not ONLY or 'sky' in ONLY:
+        make_sky()
+        make_sun_glare()
+        make_milky_way()
+        make_corona()
+        if assets.does_asset_exist(FOLDER + '/MPC_PlanetSim'):
+            make_eclipse_air(assets.load_asset(FOLDER + '/MPC_PlanetSim'))
+        volumes = import_noise_volumes()
+        make_aurora(volumes)
+    if not ONLY:
+        import_planet_textures()
+        make_rings()
+        collection = make_parameter_collection()
+        import_texture(os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Sea', 'T_SeaWaves.png'), SEA, 'T_SeaWaves', False,
+                       unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP, wrap=True)
+        make_sun_shadow(collection)
+        make_eclipse_air(collection)
+        make_vapor(collection)
+        make_terrain(collection, volumes)
+        make_clouds(collection, volumes)
+        make_volumetric_clouds(collection, volumes)
     log('done')
 except Exception as error:  # report clearly in the log; ue.ps1 looks for "done"
     unreal.log_error('PlanetSimAssets: failed: %s' % error)

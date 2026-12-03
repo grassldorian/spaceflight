@@ -24,7 +24,10 @@ struct FAtmosphereState;
 //  - the reentry plasma, ray-marched by M_Plasma: the white-hot shock layer ahead
 //    of the vessel, flame tongues off its shoulder and a long streaky wake,
 //    orange at orbital speed and violet near 11 km/s, with an orange light;
-//  - a condensation collar (lit, noise-eroded) through the sound barrier in dense air;
+//  - condensation collars (lit, noise-eroded) behind each shoulder of the vessel through the
+//    sound barrier in dense air;
+//  - on High and Epic, refraction: heat haze behind engines and reentry, and the shock waves
+//    off nose and tail (M_HeatHaze, M_ShockWave);
 //  - particles (through AFxManager): exhaust smoke and steam, ground clouds at
 //    liftoff, reentry sparks, explosions, separation puffs, splashes;
 //  - camera shake from dynamic pressure, engines and reentry;
@@ -54,6 +57,9 @@ public:
 	double GetPlumeLength() const { return PlumeLength; }
 	double GetPlasmaIntensity() const { return PlasmaLevel; }
 	double GetVaporConeIntensity() const { return VaporLevel; }
+	int32 GetCollarCount() const { return VaporLevel > 0.02 ? ShownCollars : 0; }
+	bool IsHazeShown() const;
+	double GetShockWaveIntensity() const { return ShockLevel; }
 	float GetShake() const { return Shake; }
 	int32 GetBurningEngineCount() const { return BurningEngines; }
 	// Current sound levels (0..1), for tests and debugging.
@@ -61,19 +67,34 @@ public:
 	float GetWindSoundLevel() const { return WindSoundLevel; }
 
 private:
+	// Hot air that bends light (M_HeatHaze), in a cone.
+	struct FHaze
+	{
+		TObjectPtr<UProceduralMeshComponent> Mesh;
+		TObjectPtr<UMaterialInstanceDynamic> Material;
+	};
+
 	struct FPlume
 	{
 		TObjectPtr<UProceduralMeshComponent> Mesh;
 		TObjectPtr<UMaterialInstanceDynamic> Material;
 		float SmokeCarry = 0.0f;
 		float Seed = 0.0f;
+		FHaze Haze;
 	};
 
 	UProceduralMeshComponent* NewFxMesh(AVessel& Vessel, UMaterialInstanceDynamic*& OutMaterial, const TCHAR* MaterialPath);
-	void UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const PlanetSimFx::FPlumeShape& Shape,
-		PlanetSimFx::EPropellantKind Kind);
+	// Side: the engine's own x axis (where the first nozzle of a cluster's ring is).
+	void UpdatePlume(FPlume& Plume, const FVector& Nozzle, const FVector& Exhaust, const FVector& Side, const PlanetSimFx::FPlumeShape& Shape,
+		PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine);
 	void UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt);
 	void UpdateVaporCone(AVessel& Vessel, const FAtmosphereState& Air);
+	void UpdateShockWave(AVessel& Vessel, const FAtmosphereState& Air);
+	// Strength: how far it bends light, radians; 0 hides it. Radii, length and Size (of its swirls): m.
+	void UpdateHaze(AVessel& Vessel, FHaze& Haze, const FVector& Start, const FVector& Direction, double Radius0, double Radius1, double Length,
+		double Size, double FlowSpeed, double Strength);
+	// The stack's radius every OutlineStep metres from its nose back, remade when its parts change.
+	void UpdateOutline(const AVessel& Vessel);
 	AFxManager* Fx(AVessel& Vessel) const;
 	void UpdateAudio(AVessel& Vessel, const FAtmosphereState& Air, double ThrustShare, double SolidShare);
 	UPlanetSimSynth* EnsureSynth(AVessel& Vessel, TObjectPtr<UPlanetSimSynth>& Synth, TObjectPtr<UAudioComponent>& Audio);
@@ -113,8 +134,22 @@ private:
 	TObjectPtr<UMaterialInstanceDynamic> PlasmaMaterial;
 	float PlasmaSeed = 0.0f;
 
-	TObjectPtr<UProceduralMeshComponent> VaporCone;
-	TObjectPtr<UMaterialInstanceDynamic> VaporMaterial;
+	struct FCollarMesh
+	{
+		TObjectPtr<UProceduralMeshComponent> Mesh;
+		TObjectPtr<UMaterialInstanceDynamic> Material;
+	};
+	TArray<FCollarMesh> Collars;
+	int32 ShownCollars = 0;
+	TArray<double> Outline;
+	double OutlineStep = 0.25;
+	double OutlineTop = 0.0;  // z of its first point, vessel frame
+	uint32 OutlineKey = 0;
+
+	TObjectPtr<UProceduralMeshComponent> ShockWave;
+	TObjectPtr<UMaterialInstanceDynamic> ShockMaterial;
+	double ShockLevel = 0.0;
+	FHaze WakeHaze;
 
 	double PlumeEndRadius = 0.0;
 	double PlumeLength = 0.0;

@@ -88,4 +88,22 @@ namespace PlanetSimFx
 	PLANETSIM_API double PlasmaIntensity(double HeatFlux);
 	// Vapour cone strength (0..1): a transonic effect in dense air.
 	PLANETSIM_API double VaporConeIntensity(double Mach, double AirDensity);
+
+	// Where the air speeds up around a body near the speed of sound, and its moisture condenses: behind
+	// each shoulder (a nose meeting a tank, a wider stage's end).
+	struct FCollar
+	{
+		double X = 0.0;         // m behind the front
+		double Radius = 0.0;    // m, of the body there
+		double Strength = 0.0;  // 0..1: how sharply the body turns away
+	};
+	// Outline: the body's radius every Step metres from the front back. The strongest first, at most
+	// MaxCount, none where the body ends (the exhaust is there).
+	PLANETSIM_API TArray<FCollar> CollarStations(const TArray<double>& Outline, double Step, int32 MaxCount);
+
+	// Slope (radius per length) of the shock waves off a supersonic body: the Mach cone, whose half
+	// angle is asin(1 / M). 0 at or below the speed of sound.
+	PLANETSIM_API double MachConeSlope(double Mach);
+	// How much those waves show (0..1): they need dense air, and stand out from about Mach 1.1.
+	PLANETSIM_API double ShockWaveIntensity(double Mach, double AirDensity);
 }

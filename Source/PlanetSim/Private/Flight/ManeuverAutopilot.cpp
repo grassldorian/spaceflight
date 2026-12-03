@@ -130,6 +130,7 @@ bool FManeuverAutopilot::Tick(AVessel& Vessel, AUniverseDirector& Director, floa
 		Throttle *= FMath::Clamp(1.0 - (Error - FullThrottleAngle) / (CutoffAngle - FullThrottleAngle), 0.0, 1.0);
 	}
 	Vessel.SetThrottle(static_cast<float>(Throttle));
+	Vessel.LimitNextBurn(RemainingDeltaV);
 	Status = FString::Printf(TEXT("Burning: %.1f m/s to go"), RemainingDeltaV);
 	return true;
 }

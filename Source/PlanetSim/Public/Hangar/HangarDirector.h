@@ -13,6 +13,7 @@ class APlayerController;
 class SHangarPanel;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UMeshComponent;
 class UProceduralMeshComponent;
 
 // The vehicle editor. Owns the craft being built and everything the hangar UI
@@ -101,6 +102,7 @@ private:
 	void RebuildPartMeshes();
 	void UpdateGhost();
 	void ClearHover();
+	void ClearGhosts();
 	UMaterialInstanceDynamic* MakeMaterial(const FLinearColor& Color);
 	FVector CraftToWorld(const astro::Vec3d& CraftPosition) const;
 	astro::Vec3d WorldToCraft(const FVector& World) const;
@@ -113,10 +115,25 @@ private:
 	TArray<TObjectPtr<UProceduralMeshComponent>> PartMeshes;
 
 	UPROPERTY()
-	TArray<TObjectPtr<UProceduralMeshComponent>> GhostMeshes;
+	TArray<TObjectPtr<UMeshComponent>> GhostMeshes;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMeshComponent>> GhostPieces;  // attached to those
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> PartMaterials;
+	// Each material's part and its own colour (a modelled part has several).
+	TArray<int32> MaterialParts;
+	TArray<FLinearColor> MaterialColors;
+	// The models of fixed parts and the interstages: only looked at.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMeshComponent>> Dressing;
+	struct FShroud
+	{
+		UMeshComponent* Mesh = nullptr;
+		int32 Carrier = INDEX_NONE;
+		int32 Engine = INDEX_NONE;
+	};
+	TArray<FShroud> Shrouds;  // meshes are kept alive by Dressing
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> BaseMaterial;

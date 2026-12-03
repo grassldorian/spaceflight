@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
@@ -22,6 +23,7 @@
 #include "Universe/AstroConversions.h"
 #include "Vessel/CraftEditing.h"
 #include "Vessels/PartMeshBuilder.h"
+#include "Vessels/PartModels.h"
 #include "Vessels/VesselData.h"
 
 namespace HangarDirectorPrivate
@@ -123,7 +125,7 @@ void AHangarDirector::BuildScene()
 	Sun->SetupAttachment(Root);
 	Sun->SetMobility(EComponentMobility::Movable);
 	Sun->bAtmosphereSunLight = true;
-	Sun->SetRelativeRotation(FRotator(-38.0, -55.0, 0.0));
+	Sun->SetRelativeRotation(FRotator(-38.0, 42.0, 0.0));  // from over the left shoulder of the default camera
 	Sun->LightSourceAngle = 0.5357f;
 	Sun->ContactShadowLength = 0.03f;
 	Sun->RegisterComponent();
@@ -137,6 +139,7 @@ void AHangarDirector::BuildScene()
 	Ambient->SetMobility(EComponentMobility::Movable);
 	Ambient->bRealTimeCapture = true;
 	Ambient->SourceType = ESkyLightSourceType::SLS_CapturedScene;
+	Ambient->SetLightColor(FLinearColor(1.0f, 0.88f, 0.74f));  // a greyer shade than the blue sky alone gives
 	Ambient->RegisterComponent();
 }
 
@@ -276,41 +279,104 @@ void AHangarDirector::RebuildPartMeshes()
 			Mesh->DestroyComponent();
 		}
 	}
+	for (UMeshComponent* Mesh : Dressing)
+	{
+		if (Mesh)
+		{
+			Mesh->DestroyComponent();
+		}
+	}
 	PartMeshes.Reset();
+	Dressing.Reset();
+	Shrouds.Reset();
 	PartMaterials.Reset();
+	MaterialParts.Reset();
+	MaterialColors.Reset();
 	ComponentToPart.Reset();
+	vessel::RebuildShrouds(Craft, GetCatalog());
+	auto AddMaterial = [this](UMaterialInstanceDynamic* Material, int32 Index) {
+		PartMaterials.Add(Material);
+		MaterialParts.Add(Index);
+		MaterialColors.Add(Material->K2_GetVectorParameterValue(TEXT("Color")));
+	};
+	auto Paint = [this, &AddMaterial](UMeshComponent* Mesh, const vessel::PartDefinition& Look, int32 Index) {
+		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlanetSim::PartMaterial(Look), this);
+		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Look.color[0], Look.color[1], Look.color[2]));
+		Mesh->SetMaterial(0, Material);
+		AddMaterial(Material, Index);
+	};
 
 	for (int32 Index = 0; Index < static_cast<int32>(Craft.parts.size()); ++Index)
 	{
 		const vessel::CraftPart& Part = Craft.parts[Index];
 		const vessel::PartDefinition Def = GetPartDefinition(Index);
-		const PlanetSim::FPartMesh Built = PlanetSim::BuildPartMesh(Def, astro::Vec3d(), astro::Quatd());
+		const FVector Location = CraftToWorld(Part.position);
+		const FQuat Rotation = PlanetSim::RotationToUnreal(Part.rotation.ToMatrix());
+		TArray<UMaterialInstanceDynamic*> ModelMaterials;
+		UStaticMeshComponent* PartModel = PlanetSim::AddPartModel(*this, *Root, Def, FVector::ZeroVector, FQuat::Identity, ModelMaterials);
+		const PlanetSim::FPartMesh Built = PlanetSim::BuildPartMesh(Def, astro::Vec3d(), astro::Quatd(), PartModel ? 12 : 0);
 
 		UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this);
 		Mesh->SetupAttachment(Root);
 		Mesh->bUseComplexAsSimpleCollision = false;
 		Mesh->bUseAsyncCooking = false;
 		Mesh->RegisterComponent();
-		Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, TArray<FColor>(), Built.Tangents, false);
+		Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, Built.Colors, Built.Tangents, false);
 		Mesh->SetCollisionConvexMeshes({Built.HullPoints});
 		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		Mesh->SetCollisionResponseToAllChannels(ECR_Block);
-		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlanetSim::PartMaterial(Def), this);
-		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Def.color[0], Def.color[1], Def.color[2]));
-		Mesh->SetMaterial(0, Material);
-		Mesh->SetWorldLocationAndRotation(CraftToWorld(Part.position), PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()));
-
+		Mesh->SetWorldLocationAndRotation(Location, Rotation);
+		if (PartModel)
+		{
+			if (Def.leg)
+			{
+				if (UStaticMeshComponent* Foot = PlanetSim::AddPartModel(*this, *PartModel, Def, FVector::ZeroVector, FQuat::Identity, ModelMaterials, TEXT("_foot")))
+				{
+					Dressing.Add(Foot);
+				}
+			}
+			Mesh->SetMeshSectionVisible(0, false);  // only there to be clicked on
+			PartModel->SetWorldLocationAndRotation(Location, Rotation);
+			Dressing.Add(PartModel);
+			for (UMaterialInstanceDynamic* Material : ModelMaterials)
+			{
+				AddMaterial(Material, Index);
+			}
+		}
+		else
+		{
+			Paint(Mesh, Def, Index);
+		}
 		PartMeshes.Add(Mesh);
-		PartMaterials.Add(Material);
 		ComponentToPart.Add(Mesh, Index);
+
+		if (Part.shroudLength > 0.0)
+		{
+			const PlanetSim::FPartMesh Shape = PlanetSim::BuildShroudMesh(Def, Part, astro::Vec3d(), astro::Quatd());
+			UProceduralMeshComponent* Shroud = NewObject<UProceduralMeshComponent>(this);
+			Shroud->SetupAttachment(Root);
+			Shroud->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Shroud->RegisterComponent();
+			Shroud->CreateMeshSection(0, Shape.Vertices, Shape.Triangles, Shape.Normals, Shape.UVs, Shape.Colors, Shape.Tangents, false);
+			Shroud->SetWorldLocationAndRotation(Location, Rotation);
+			Paint(Shroud, PlanetSim::ShroudLook(), INDEX_NONE);
+			Dressing.Add(Shroud);
+			int32 Engine = INDEX_NONE;
+			for (int32 Other = 0; Other < static_cast<int32>(Craft.parts.size()); ++Other)
+			{
+				const vessel::CraftPart& There = Craft.parts[Other];
+				const bool bStandsOnIt = There.parent == Index && !There.surfaceAttached && There.parentNode == Part.shroudNode;
+				const bool bCarriesIt = Part.parent == Other && !Part.surfaceAttached && Part.node == Part.shroudNode;
+				Engine = bStandsOnIt || bCarriesIt ? Other : Engine;
+			}
+			Shrouds.Add({Shroud, Index, Engine});
+		}
 	}
 }
 
-void AHangarDirector::ClearHover()
+void AHangarDirector::ClearGhosts()
 {
-	Placement = EPlacement::None;
-	TrialFirstNewPart = INDEX_NONE;
-	for (UProceduralMeshComponent* Mesh : GhostMeshes)
+	for (UMeshComponent* Mesh : GhostMeshes)
 	{
 		if (Mesh)
 		{
@@ -318,6 +384,21 @@ void AHangarDirector::ClearHover()
 		}
 	}
 	GhostMeshes.Reset();
+	for (UMeshComponent* Piece : GhostPieces)
+	{
+		if (Piece)
+		{
+			Piece->DestroyComponent();
+		}
+	}
+	GhostPieces.Reset();
+}
+
+void AHangarDirector::ClearHover()
+{
+	Placement = EPlacement::None;
+	TrialFirstNewPart = INDEX_NONE;
+	ClearGhosts();
 	GhostSignature.Reset();
 }
 
@@ -490,22 +571,33 @@ void AHangarDirector::UpdateGhost()
 
 	if (Signature != GhostSignature)
 	{
-		for (UProceduralMeshComponent* Mesh : GhostMeshes)
-		{
-			if (Mesh)
-			{
-				Mesh->DestroyComponent();
-			}
-		}
-		GhostMeshes.Reset();
+		ClearGhosts();
 		for (const FGhostPart& Part : Parts)
 		{
+			TArray<UMaterialInstanceDynamic*> Unused;
+			if (UStaticMeshComponent* PartModel = PlanetSim::AddPartModel(*this, *Root, Part.Def, FVector::ZeroVector, FQuat::Identity, Unused))
+			{
+				UStaticMeshComponent* Foot = Part.Def.leg ? PlanetSim::AddPartModel(*this, *PartModel, Part.Def, FVector::ZeroVector, FQuat::Identity, Unused, TEXT("_foot")) : nullptr;
+				for (UStaticMeshComponent* Piece : {PartModel, Foot})
+				{
+					for (int32 Slot = 0; Piece && Slot < Piece->GetNumMaterials(); ++Slot)
+					{
+						Piece->SetMaterial(Slot, GhostMaterial);
+					}
+				}
+				if (Foot)
+				{
+					GhostPieces.Add(Foot);
+				}
+				GhostMeshes.Add(PartModel);
+				continue;
+			}
 			const PlanetSim::FPartMesh Built = PlanetSim::BuildPartMesh(Part.Def, astro::Vec3d(), astro::Quatd());
 			UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this);
 			Mesh->SetupAttachment(Root);
 			Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Mesh->RegisterComponent();
-			Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, TArray<FColor>(), Built.Tangents, false);
+			Mesh->CreateMeshSection(0, Built.Vertices, Built.Triangles, Built.Normals, Built.UVs, Built.Colors, Built.Tangents, false);
 			Mesh->SetMaterial(0, GhostMaterial);
 			GhostMeshes.Add(Mesh);
 		}
@@ -839,21 +931,28 @@ void AHangarDirector::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	for (int32 Index = 0; Index < PartMaterials.Num(); ++Index)
 	{
-		if (!PartMaterials[Index] || Index >= static_cast<int32>(Craft.parts.size()))
+		const int32 Part = MaterialParts[Index];
+		if (!PartMaterials[Index] || Part == INDEX_NONE)
 		{
 			continue;
 		}
-		const vessel::PartDefinition Def = GetPartDefinition(Index);
-		FLinearColor Color(Def.color[0], Def.color[1], Def.color[2]);
-		if (Index == SelectedPart)
+		FLinearColor Color = MaterialColors[Index];
+		if (Part == SelectedPart)
 		{
 			Color = FMath::Lerp(Color, FLinearColor(1.0f, 0.85f, 0.2f), 0.6f);
 		}
-		else if (Index == HoverPart && !Held)
+		else if (Part == HoverPart && !Held)
 		{
 			Color = FMath::Lerp(Color, FLinearColor::White, 0.35f);
 		}
 		PartMaterials[Index]->SetVectorParameterValue(TEXT("Color"), Color);
+	}
+	// Interstages open up while something is being built, or when pointing at what is in them.
+	for (const FShroud& Shroud : Shrouds)
+	{
+		const bool bOpen = Held || (HoverPart != INDEX_NONE && (HoverPart == Shroud.Carrier || HoverPart == Shroud.Engine)) ||
+			(SelectedPart != INDEX_NONE && SelectedPart == Shroud.Engine);
+		Shroud.Mesh->SetVisibility(!bOpen);
 	}
 
 	if (Craft.parts.empty())

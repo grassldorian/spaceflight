@@ -57,6 +57,11 @@ TerrainSettings EarthTerrainSettings(double radius) {
     s.ridges.persistence = 0.5;
     s.ridges.seed = 13;
     s.ridgeStartHeight = 800.0;
+    s.coast.wavelength = 5000.0;
+    s.coast.amplitude = 420.0;
+    s.coast.octaves = 11;
+    s.coast.persistence = 0.47;
+    s.coast.seed = 17;
     s.finestFeature = 1.0;
     return s;
 }
@@ -95,8 +100,11 @@ TerrainSettings GenericTerrainSettings(double radius, bool cratered) {
     return s;
 }
 
-TerrainModel::TerrainModel(TerrainSettings settings, std::shared_ptr<const HeightMap> heights)
+TerrainModel::TerrainModel(TerrainSettings settings, std::shared_ptr<const HeightMap> heights, std::shared_ptr<const CoastMap> coast)
     : settings_(std::move(settings)), heights_(std::move(heights)) {
+    if (coast && !coast->Empty()) {
+        coast_ = std::move(coast);
+    }
     const double dataMin = HasData() ? heights_->MinHeight() : 0.0;
     const double dataMax = HasData() ? heights_->MaxHeight() : 0.0;
     const double detail = FractalBound(settings_.detail) * (settings_.hasOcean ? 2.0 : 1.0);
@@ -118,7 +126,30 @@ double TerrainModel::DataHeight(const astro::Vec3d& direction) const {
     return HasData() ? heights_->Sample(direction) : 0.0;
 }
 
+double TerrainModel::CoastDistance(const astro::Vec3d& direction, double featureSize) const {
+    // The roughness (at most ~800 m) only shows at the shore: it fades out 2 to 4 km away, where
+    // it could no longer move the line, and costs nothing beyond.
+    const double distance = coast_->Sample(direction);
+    const double weight = 1.0 - SmoothStep(2000.0, 4000.0, std::fabs(distance));
+    if (weight <= 0.0 || settings_.coast.amplitude <= 0.0) {
+        return distance;
+    }
+    return distance + weight * FractalNoise(direction * settings_.radius, settings_.coast, featureSize);
+}
+
 double TerrainModel::Height(const astro::Vec3d& direction, double featureSize) const {
+    double coast = 0.0;
+    return HeightAndCoast(direction, featureSize, coast);
+}
+
+double TerrainModel::HeightAndShore(const astro::Vec3d& direction, double featureSize, double& outShore) const {
+    double coast = 0.0;
+    const double height = HeightAndCoast(direction, featureSize, coast);
+    outShore = ShoreDistance(direction, coast, height);
+    return height;
+}
+
+double TerrainModel::HeightAndCoast(const astro::Vec3d& direction, double featureSize, double& outCoast) const {
     double height = DataHeight(direction);
     const astro::Vec3d position = direction * settings_.radius;
     if (settings_.detail.amplitude > 0.0) {
@@ -138,7 +169,33 @@ double TerrainModel::Height(const astro::Vec3d& direction, double featureSize) c
     if (settings_.craters.maxRadius > 0.0) {
         height += CraterHeight(position, settings_.radius, settings_.craters, featureSize);
     }
+    if (coast_) {
+        const double shore = CoastDistance(direction, featureSize);
+        outCoast = shore;
+        if (shore > 0.0) {
+            // Land: low ground by the sea whatever the (coarser) height data says, and above it.
+            const double slope = 0.6 * shore;
+            const double eased = height > 0.0 ? height * slope / (slope + height) : height;
+            height = eased + (height - eased) * SmoothStep(4000.0, 12000.0, shore);
+            height = std::max(height, 0.2 + std::min(0.01 * shore, 5.0));
+        } else {
+            height = std::min(height, -0.2 + std::max(0.01 * shore, -5.0));
+        }
+    }
     return ApplyFlatSites(direction, height);
+}
+
+double TerrainModel::ShoreDistance(const astro::Vec3d& direction, double coastDistance, double height) const {
+    if (!coast_) {
+        return height >= 0.0 ? std::max(height * 50.0, 1.0) : height * 50.0;  // as if the shore rose 1 in 50
+    }
+    for (const FlatSite& site : settings_.flatSites) {
+        const double distance = astro::Distance(direction, site.direction) * settings_.radius;
+        if (distance < site.blendRadius && site.height >= 0.0) {
+            return std::max(coastDistance, 0.5 * (site.radius + site.blendRadius) - distance);  // a launch site is land
+        }
+    }
+    return coastDistance;
 }
 
 double TerrainModel::ApplyFlatSites(const astro::Vec3d& direction, double height) const {
@@ -158,7 +215,8 @@ double TerrainModel::SurfaceHeight(const astro::Vec3d& direction, double feature
 }
 
 bool TerrainModel::IsWater(const astro::Vec3d& direction) const {
-    return settings_.hasOcean && Height(direction, 1e9) < 0.0;
+    // With a coast map the shoreline has fine detail of its own.
+    return settings_.hasOcean && Height(direction, coast_ ? 0.0 : 1e9) < 0.0;
 }
 
 astro::Vec3d TerrainModel::Normal(const astro::Vec3d& direction, double step, double featureSize) const {

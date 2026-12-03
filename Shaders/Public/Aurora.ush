@@ -1,0 +1,308 @@
+// PlanetSim aurora: the light of the aurora borealis and australis along a view ray, for M_Aurora
+// and for the offline viewer (Tools/CloudLab/aurora.hlsl), plus the airglow line on the limb.
+//
+// Aurora hangs along the magnetic field's lines in thin curtains a few hundred km long, 1-5 km
+// thick and from 100 km up to 250 km and more high, in an oval around each magnetic pole that
+// leans towards the night side. Green (oxygen, 100-150 km, with a sharp lower edge), red above
+// (oxygen, 200 km and up), violet in tall rays and a pink hem below when it is strong.
+//
+// A curtain is far thinner than a step of any ray we can afford. So each step doesn't sample the
+// glow: it takes the distance to the curtain at both its ends and adds up the glow between them
+// exactly (the distance being about linear in between), where the ray crosses it.
+#pragma once
+
+static const float PSA_PI = 3.14159265;
+
+struct FPSAurora
+{
+    float EarthRadiusKm;
+    float3 Pole, East, North;  // magnetic frame, body-fixed: the pole this is about, and two axes across it
+    float2 Midnight;           // in that frame, across: away from the Sun
+    float Time;                // s, wraps every 14400
+    float Activity;            // 0 quiet .. 1 a great storm
+    Texture3D Noise;
+    SamplerState NoiseSampler;
+
+    float4 Sample(float2 p, float tileKm, float turns, float offset, float mip)
+    {
+        return Noise.SampleLevel(NoiseSampler, float3(p / tileKm, Time * turns / 14400.0 + offset), mip);
+    }
+
+    // Where the field line through a point comes down to 110 km: across the pole's axis, km.
+    float2 Foot(float3 p, out float sinColatitude)
+    {
+        float r = length(p), foot = EarthRadiusKm + 110.0;
+        float2 across = float2(dot(p, East), dot(p, North)) / r;
+        float s = length(across);
+        sinColatitude = min(s * sqrt(foot / r), 1.0);
+        return across * (sinColatitude / max(s, 1e-4) * foot);
+    }
+
+    // The oval at a point: (distance of its field line from the middle of the oval, km towards the
+    // equator, with the folds of the curtains in it; how rayed the curtains are there, -0.5..0.5;
+    // two more of the kind for the arcs on either side).
+    //   reach: how far from the middle anything can be
+    float4 Oval(float2 foot, float sinColatitude, float stepKm, float reach, out float patches)
+    {
+        float night = dot(foot, Midnight) / max(length(foot), 1.0);
+        float middle = radians(17.0 + 3.2 * night + 10.0 * Activity * Activity);
+        float v = (asin(sinColatitude) - middle) * (EarthRadiusKm + 110.0);
+        patches = 0.0;
+        [branch] if (abs(v) > reach + 250.0)
+        {
+            return float4(v, 0.0, 0.0, 0.0);
+        }
+        float4 large = Sample(foot, 2400.0, 2.0, 0.1, 2.0) - 0.5;
+        v += large.r * 260.0;
+        [branch] if (abs(v) < reach + 100.0)
+        {
+            float4 medium = Sample(foot, 520.0, 8.0, 0.4, 2.0) - 0.5;
+            v += medium.r * 150.0;
+            patches = medium.b;
+            [branch] if (stepKm < 90.0 && abs(v) < reach)
+            {
+                v += (Sample(foot, 120.0, 40.0, 0.7, 1.0).r - 0.5) * 32.0;
+            }
+        }
+        return float4(v, large.gba);
+    }
+
+    // Colour and brightness at a height (km) of a curtain that is this strong (0..1).
+    float3 Colour(float h, float strength)
+    {
+        float green = smoothstep(96.0, 107.0, h) * exp(-max(h - 107.0, 0.0) / (14.0 + 32.0 * strength));
+        float red = smoothstep(140.0, 230.0, h) * exp(-max(h - 240.0, 0.0) / 45.0) * smoothstep(320.0, 260.0, h) * (0.03 + 0.15 * Activity * Activity);
+        float violet = smoothstep(110.0, 150.0, h) * exp(-max(h - 150.0, 0.0) / 50.0) * 0.16 * strength;
+        float hem = (h - 97.5) / 4.0;
+        float pink = exp(-hem * hem) * saturate(Activity * 1.5 - 0.5) * strength * strength;
+        return green * float3(0.1, 1.0, 0.28) + red * float3(1.0, 0.04, 0.1) + violet * float3(0.45, 0.12, 1.0) + pink * float3(1.0, 0.12, 0.45);
+    }
+};
+
+// Distances along a ray to a sphere around the Earth's centre (x > y: missed).
+float2 PSASphere(float3 o, float3 d, float r)
+{
+    float b = dot(o, d);
+    float3 nearest = o - d * b;  // steadier than b * b - dot(o, o) far out
+    float h = r * r - dot(nearest, nearest);
+    if (h < 0.0)
+    {
+        return float2(1e9, -1e9);
+    }
+    h = sqrt(h);
+    return float2(-b - h, -b + h);
+}
+
+// About erf(x).
+float PSAErf(float x)
+{
+    x = clamp(x, -3.0, 3.0);
+    return tanh(1.12838 * x + 0.10277 * x * x * x);
+}
+
+// How much of a ray (from t0 to t1) is inside a sphere.
+float PSAInside(float3 o, float3 d, float t0, float t1, float r)
+{
+    float2 s = PSASphere(o, d, r);
+    return max(min(s.y, t1) - max(s.x, t0), 0.0);
+}
+
+// The airglow: a faint green layer around 95 km on the whole night side. From above it is the
+// line along the limb.
+float3 PSAAirglow(float3 o, float3 d, float tEnd, float EarthRadiusKm, float3 SunBF)
+{
+    float tNearest = max(-dot(o, d), 0.0);
+    float3 nearest = o + d * min(tNearest, tEnd);
+    float path = 0.0;
+    // The half behind the limb only shows past the dense air, so that no edge is drawn there.
+    float behind = smoothstep(5.0, 70.0, length(nearest) - EarthRadiusKm);
+    float4 radii = EarthRadiusKm + float4(86.0, 91.0, 97.0, 106.0);
+    float4 part = float4(-0.5, -0.5, 0.8, 0.2);
+    for (int i = 0; i < 4; ++i)
+    {
+        path += part[i] * (PSAInside(o, d, 0.0, min(tNearest, tEnd), radii[i]) + behind * PSAInside(o, d, min(tNearest, tEnd), tEnd, radii[i]));
+    }
+    float night = smoothstep(0.02, -0.18, dot(normalize(nearest), SunBF));
+    return float3(0.5, 1.0, 0.45) * (path * night / 1000.0);
+}
+
+// The aurora's light along a ray.
+//   o, d: body-fixed (right-handed), km; tScene: km to whatever the ray hits (or far)
+//   Axis: the north geomagnetic pole, body-fixed; SunBF: towards the Sun
+//   Time: s, wrapped every 14400; Activity: 0 quiet .. 1 a great storm; Jitter: 0..1
+//   PixelAngle: radians a pixel covers
+float3 PlanetSimAurora(float3 o, float3 d, float tScene, float EarthRadiusKm, float3 Axis, float3 SunBF, float Time, float Activity,
+    float Steps, float Jitter, float PixelAngle, Texture3D Noise, SamplerState NoiseSampler)
+{
+    const float lowest = 90.0, highest = 320.0;
+    float2 shell = PSASphere(o, d, EarthRadiusKm + highest);
+    float ta = max(shell.x, 0.0), tb = min(shell.y, tScene);
+    float2 ground = PSASphere(o, d, EarthRadiusKm);
+    if (ground.x <= ground.y && ground.x > 0.0)
+    {
+        tb = min(tb, ground.x);
+    }
+    if (tb <= ta)
+    {
+        return 0.0;
+    }
+    float3 sum = 0.0;
+
+    // Only around the poles: north or south of a plane across the axis, whichever the ray reaches.
+    float za = dot(o + d * ta, Axis), zb = dot(o + d * tb, Axis);
+    float side = abs(za) > abs(zb) ? sign(za) : sign(zb);
+    za *= side;
+    zb *= side;
+    float zMin = cos(radians(26.0 + 10.0 * Activity * Activity)) * (EarthRadiusKm + lowest);
+    if (max(za, zb) <= zMin)
+    {
+        return sum;
+    }
+    float tPlane = ta + (tb - ta) * saturate((zMin - za) / (abs(zb - za) < 1e-3 ? 1e-3 : zb - za));
+    if (za < zMin)
+    {
+        ta = tPlane;
+    }
+    else if (zb < zMin)
+    {
+        tb = tPlane;
+    }
+    // Below the aurora there is nothing to march through.
+    float2 hole = PSASphere(o, d, EarthRadiusKm + lowest);
+    float holeStart = clamp(hole.x <= hole.y ? hole.x : tb, ta, tb), holeEnd = clamp(hole.x <= hole.y ? hole.y : tb, ta, tb);
+    float total = (holeStart - ta) + (tb - holeEnd);
+    if (total <= 0.0)
+    {
+        return sum;
+    }
+
+    FPSAurora a;
+    a.EarthRadiusKm = EarthRadiusKm;
+    a.Pole = Axis * side;
+    a.East = normalize(cross(float3(0.0, 0.0, 1.0), a.Pole));
+    a.North = cross(a.Pole, a.East);
+    a.Midnight = -normalize(float2(dot(SunBF, a.East), dot(SunBF, a.North)) + 1e-5);
+    a.Time = Time;
+    a.Activity = Activity;
+    a.Noise = Noise;
+    a.NoiseSampler = NoiseSampler;
+
+    int steps = max((int)Steps, 4);
+    float spacing = 45.0 + 70.0 * Activity;
+    float reach = spacing + 200.0;
+    // Nothing is further than this from the middle of the oval, folds and all: so far off, a step
+    // can be that much longer, and the steps saved are spent where the curtains are.
+    const float folds = 250.0;
+    float t0 = 0.0, v0 = 0.0, t1 = holeStart <= ta ? holeEnd : ta, stepKm = total / steps;
+    bool first = true;
+    float2 turn;
+    sincos(2.0 * PSA_PI * Time / 14400.0, turn.y, turn.x);
+    [loop]
+    for (int i = 0; i <= steps + 4; ++i)
+    {
+        float sinColatitude, patches;
+        float2 foot = a.Foot(o + d * t1, sinColatitude);
+        float4 oval = a.Oval(foot, sinColatitude, stepKm, reach, patches);
+        float v1 = oval.x;
+        float span = t1 - t0;
+        float3 middle = o + d * (0.5 * (t0 + t1));
+        float night = smoothstep(-0.04, -0.2, dot(normalize(middle), SunBF));
+        [branch]
+        if (!first && span > 1e-3 && night > 0.0 && min(abs(v0), abs(v1)) < reach)
+        {
+            // The oval is brightest around midnight.
+            float midnight = 0.5 + 0.5 * dot(foot, a.Midnight) / max(length(foot), 1.0);
+            float power = night * (0.35 + 0.65 * midnight) * (0.35 + 1.3 * Activity);
+            float rayed = saturate(0.55 + 2.5 * oval.y);
+
+            // The curtains: three arcs.
+            [loop]
+            for (int k = -1; k <= 1; ++k)
+            {
+                float there = k == 0 ? saturate(0.8 + 2.0 * oval.y) : saturate(0.1 + 0.5 * Activity + 3.0 * (k < 0 ? oval.z : oval.w));
+                float centre = k * spacing;
+                float w = k == 0 ? 2.5 : 4.0;
+                float e0 = (v0 - centre) / w, e1 = (v1 - centre) / w;
+                [branch]
+                if (there > 0.0 && (e0 * e1 < 0.0 || min(abs(e0), abs(e1)) < 2.5))
+                {
+                    // Where the ray crosses it, closing in from both ends, as the folds bend inside a step.
+                    float sa = 0.0, sb = 1.0, ea = e0, eb = e1, sinHere, unused;
+                    float s = saturate(e0 / (abs(e0 - e1) < 1e-3 ? 1e-3 : e0 - e1));
+                    float steep = abs(e1 - e0) / span;
+                    [branch] if (e0 * e1 < 0.0)
+                    {
+                        [loop] for (int n = 0; n < 3; ++n)
+                        {
+                            float3 q = o + d * lerp(t0, t1, s);
+                            float2 there2 = a.Foot(q, sinHere);
+                            float e = (a.Oval(there2, sinHere, stepKm, reach, unused).x - centre) / w;
+                            if (e * ea > 0.0)
+                            {
+                                sa = s;
+                                ea = e;
+                            }
+                            else
+                            {
+                                sb = s;
+                                eb = e;
+                            }
+                            s = lerp(sa, sb, clamp(ea / (abs(ea - eb) < 1e-3 ? 1e-3 : ea - eb), 0.05, 0.95));
+                        }
+                        // How steeply it crosses there counts, not across the whole step.
+                        steep = lerp(steep, clamp(abs(eb - ea) / max((sb - sa) * span, 1e-3), 0.3 * steep, 4.0 * steep), saturate(min(abs(e0), abs(e1)) - 0.5));
+                    }
+                    float share = abs(e1 - e0) < 0.02 ? exp(-e0 * e0) * span : 0.886227 * abs(PSAErf(e1) - PSAErf(e0)) / steep;
+                    float3 p = o + d * lerp(t0, t1, s);
+                    float2 here = a.Foot(p, sinHere);
+                    // Rays: streaks along the field, running along the curtain; none finer than half a
+                    // pixel (3.2 texels a km), or they break into rows of dots.
+                    float pixelKm = PixelAngle * lerp(t0, t1, s);
+                    float2 moving = float2(here.x * turn.x - here.y * turn.y, here.x * turn.y + here.y * turn.x);
+                    float4 fine = a.Sample(moving, 40.0, 400.0, 0.0, log2(max(max(stepKm * 0.02, 1.6 * pixelKm), 1.0)));
+                    float4 wide = a.Sample(moving, 170.0, 80.0, 0.5, log2(max(0.4 * pixelKm, 2.0)));
+                    float rays = saturate(0.5 + (1.7 * (fine.g - 0.5) + 1.3 * (fine.b - 0.5)) * rayed + 2.4 * (wide.r - 0.5));
+                    float strength = saturate(rays * rays * (0.5 + 0.7 * Activity) + 0.8 * oval.y);
+                    float h = length(p) - EarthRadiusKm;
+                    sum += a.Colour(h, strength) * (there * power * share * lerp(0.75 * rays + 0.15, 0.15 + 1.6 * rays * rays, rayed));
+                }
+            }
+
+            // The glow around and between them, in patches.
+            float v = 0.5 * (v0 + v1) + 15.0;
+            float band = exp(-v * v / (90.0 * 90.0 * (0.6 + Activity)));
+            sum += a.Colour(length(middle) - EarthRadiusKm, 0.1) * (band * saturate(0.5 + 2.0 * patches + 1.5 * oval.z) * power * span * 0.06);
+        }
+        if (t1 >= tb)
+        {
+            break;
+        }
+        if (t1 >= holeStart && t1 < holeEnd)
+        {
+            t1 = holeEnd;  // across the air below, where a new stretch begins
+            first = true;
+            if (t1 >= tb)
+            {
+                break;
+            }
+            continue;
+        }
+        t0 = t1;
+        v0 = v1;
+        // Equal steps, each pixel's elsewhere; after a gap there are more left per km.
+        float gap = max(0.9 * (abs(v1) - reach - folds), 0.0);
+        if (first || gap > stepKm)
+        {
+            float left = tb - t1 - (t1 < holeStart ? holeEnd - holeStart : 0.0) - gap;
+            stepKm = max(left, 1.0) / max(steps - i, 2);
+            t1 += gap + stepKm * Jitter;
+        }
+        else
+        {
+            t1 += stepKm;
+        }
+        t1 = min(t1, t0 < holeStart ? holeStart : tb);
+        first = false;
+    }
+    return sum / 20.0;
+}
