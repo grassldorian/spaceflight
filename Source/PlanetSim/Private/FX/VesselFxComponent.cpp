@@ -11,6 +11,7 @@
 #include "Flight/QualitySettings.h"
 #include "FX/FxManager.h"
 #include "FX/ProceduralSound.h"
+#include "Planets/SiteActor.h"
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
@@ -20,6 +21,8 @@ namespace VesselFxPrivate
 	constexpr int32 VolumeSegments = 24;
 	constexpr float PlumeGlow = 2.4f;    // emissive scale of a full-throttle kerolox plume
 	constexpr float PlasmaGlow = 1.6f;
+	constexpr float SmokeGlow = 6.0f;    // how much brighter the flames light the smoke than EngineLight lights the vessel
+	constexpr float DelugeSeconds = 14.0f;
 	const TCHAR* PlumeMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plume.M_Plume");
 	const TCHAR* PlasmaMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plasma.M_Plasma");
 	const TCHAR* VaporMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Vapor.M_Vapor");
@@ -122,7 +125,8 @@ void UVesselFxComponent::HideAll()
 		}
 	}
 	PlumeEndRadius = PlumeLength = PlasmaLevel = VaporLevel = ShockLevel = 0.0;
-	BurningEngines = 0;
+	BurningEngines = VentingTanks = 0;
+	DelugeLeft = 0.0f;
 	Shake = 0.0f;
 	EngineSoundLevel = WindSoundLevel = 0.0f;
 	for (UPlanetSimSynth* Synth : {EngineSynth.Get(), WindSynth.Get()})
@@ -145,6 +149,17 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	const FVector AirWorld = Vessel.GetHull()->GetPhysicsLinearVelocity() - Air.AirVelocityWorld * PlanetSim::UnrealUnitsPerMeter;  // cm/s
 	const FVector Up = (Vessel.GetCenterOfMassWorld() - Air.BodyCentreWorld).GetSafeNormal();
 	const double DensityRatio = FMath::Clamp(Air.Density / 1.225, 0.0, 1.5);
+
+	// Over the launch pad the flames go down into its trench, and what they make comes out of its ends.
+	const AUniverseDirector* Director = Vessel.GetDirector();
+	const ASiteActor* Site = Director ? Director->GetSite() : nullptr;
+	double AbovePad = 0.0, AsidePad = 0.0;
+	const bool bOverPad = Site && Director->GetPadClearance(Vessel, AbovePad, AsidePad) && AsidePad < 12.0 && AbovePad > -2.0 && AbovePad < 100.0;
+	FVector Mouths[2], Ways[2];
+	if (bOverPad)
+	{
+		Site->GetTrenchMouths(Mouths, Ways);
+	}
 
 	// --- Engines
 	PlumeEndRadius = 0.0;
@@ -210,6 +225,10 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 			{
 				FFxParticle Puff;
 				const float Along = Random(0.7f, 1.0f) * static_cast<float>(Shape.Length * PlanetSim::UnrealUnitsPerMeter);
+				if (bOverPad && Along > (AbovePad + 4.0) * PlanetSim::UnrealUnitsPerMeter)
+				{
+					continue;  // it ends in the trench: below
+				}
 				Puff.Position = Nozzle + Exhaust * Along + FMath::VRand() * static_cast<float>(Shape.EndRadius * 50.0);
 				Puff.Velocity = AirWorld + Exhaust * Random(500.0f, 1500.0f) + FMath::VRand() * 300.0f;
 				Puff.Life = Random(5.0f, 10.0f) * static_cast<float>(FMath::Max(DensityRatio, 0.3));
@@ -236,8 +255,32 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 	}
 
-	// Ground clouds at liftoff: the exhaust hitting the pad or the sea.
-	if (Particles && BurningEngines > 0 && Air.SurfaceAltitude < 150.0)
+	// Steam and smoke out of both ends of the trench, less as the vessel climbs away from it.
+	if (Particles && BurningEngines > 0 && bOverPad)
+	{
+		const float Share = static_cast<float>(1.0 - FMath::Clamp((AbovePad - 30.0) / 70.0, 0.0, 1.0));
+		const float Force = static_cast<float>(FMath::Clamp(FMath::Sqrt(ThrustShare / 7.0e6), 0.3, 1.6));
+		GroundCarry += 115.0f * Share * FMath::Min(Force, 1.0f) * Dt;
+		for (; GroundCarry >= 1.0f; GroundCarry -= 1.0f)
+		{
+			const int32 End = FMath::RandBool() ? 1 : 0;
+			const FVector Side = FVector::CrossProduct(Ways[End], Up);
+			FFxParticle Cloud;
+			Cloud.Position = Mouths[End] + Side * Random(-600.0f, 600.0f) + Up * Random(-250.0f, 250.0f);
+			Cloud.Velocity = AirWorld + (Ways[End] * Random(3500.0f, 6500.0f) + Side * Random(-900.0f, 900.0f) + Up * Random(100.0f, 1300.0f)) * Force;
+			Cloud.Life = Random(8.0f, 14.0f);
+			Cloud.Size0 = Random(800.0f, 1250.0f);
+			Cloud.Size1 = Cloud.Size0 * Random(4.0f, 6.5f);
+			const float Grey = Random(0.72f, 0.85f);
+			Cloud.Color0 = FLinearColor(Grey, Grey, Grey * 0.98f, 0.6f);
+			Cloud.Color1 = FLinearColor(Grey, Grey, Grey, 0.0f);
+			Cloud.Drag = 0.75f;
+			Cloud.Rise = 160.0f;
+			Particles->Spawn(Cloud);
+		}
+	}
+	// Ground clouds elsewhere: the exhaust hitting the ground or the sea.
+	else if (Particles && BurningEngines > 0 && Air.SurfaceAltitude < 150.0)
 	{
 		GroundCarry += 60.0f * Dt;
 		const FVector Ground = Vessel.GetCenterOfMassWorld() - Up * (Air.SurfaceAltitude * PlanetSim::UnrealUnitsPerMeter);
@@ -278,6 +321,16 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		const float Flicker = 0.85f + 0.1f * FMath::PerlinNoise1D(Time * 11.0f) + 0.05f * FMath::PerlinNoise1D(Time * 37.0f + 3.1f);
 		EngineLight->SetIntensity(static_cast<float>(2.0e3 * LightPower) * Flicker);
 	}
+	if (Particles && Vessel.GetDirector()->GetActiveVesselActor() == &Vessel)
+	{
+		const FLinearColor Glow = BurningEngines > 0 ? EngineLight->GetLightColor() * (SmokeGlow * EngineLight->Intensity) : FLinearColor::Black;
+		if (BurningEngines > 0 || !GlowShown.IsAlmostBlack())
+		{
+			Particles->SetGlow(BurningEngines > 0 ? LightLocation / BurningEngines : FVector::ZeroVector, Glow);
+			GlowShown = Glow;
+		}
+	}
+	UpdatePad(Vessel, Air, AirWorld, Up, bOverPad, Dt);
 
 	UpdatePlasma(Vessel, Air, Dt);
 	UpdateVaporCone(Vessel, Air);
@@ -292,6 +345,124 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	if (UOrbitCameraComponent* Camera = Vessel.GetCamera())
 	{
 		Camera->SetShake(Shake);
+	}
+}
+
+void UVesselFxComponent::UpdatePad(AVessel& Vessel, const FAtmosphereState& Air, const FVector& AirWorld, const FVector& Up, bool bOverPad, float Dt)
+{
+	using namespace VesselFxPrivate;
+	AFxManager* Particles = Fx(Vessel);
+	const ASiteActor* Site = Vessel.GetDirector() ? Vessel.GetDirector()->GetSite() : nullptr;
+	if (bOverPad && BurningEngines > 0)
+	{
+		DelugeLeft = DelugeSeconds;
+	}
+	DelugeLeft = FMath::Max(0.0f, DelugeLeft - Dt);
+	VentingTanks = 0;
+	if (!Particles)
+	{
+		return;
+	}
+	if (DelugeLeft > 0.0f && Site && !Site->IsHidden())
+	{
+		// Water from the launch table's nozzles into the hole in its middle, dwindling at the end.
+		const float Flow = FMath::Min(1.0f, 0.4f * DelugeLeft);
+		DelugeCarry += 300.0f * Dt;
+		for (; DelugeCarry >= 1.0f; DelugeCarry -= 1.0f)
+		{
+			FVector Place, Way;
+			Site->GetDelugeNozzle(FMath::RandRange(0, ASiteActor::DelugeNozzles - 1), Place, Way);
+			FFxParticle Water;
+			Water.Velocity = AirWorld + Way * (Random(800.0f, 1250.0f) * Flow) + Up * Random(50.0f, 260.0f) + FMath::VRand() * 110.0f;
+			Water.Position = Place + (Water.Velocity - AirWorld) * Random(0.0f, Dt);
+			Water.Life = Random(0.6f, 0.95f);
+			Water.Size0 = Random(30.0f, 45.0f);
+			Water.Size1 = Random(120.0f, 200.0f);
+			Water.Color0 = FLinearColor(0.9f, 0.95f, 1.0f, 0.75f);
+			Water.Color1 = FLinearColor(0.9f, 0.95f, 1.0f, 0.0f);
+			Water.Rise = -980.0f;
+			Particles->Spawn(Water);
+		}
+	}
+
+	// Cold tanks, near the ground: their oxygen (or hydrogen, or methane) boils off until the engines
+	// start, then the ice on them comes off.
+	const double Speed = AirWorld.Size() / PlanetSim::UnrealUnitsPerMeter;
+	const FVector HullVelocity = Vessel.GetHull()->GetPhysicsLinearVelocity();
+	const double ShipSpeed = (HullVelocity - AirWorld).Size() / PlanetSim::UnrealUnitsPerMeter;
+	if (Air.Density < 0.2 || Air.SurfaceAltitude > 600.0 || ShipSpeed > 120.0 || Speed > 1.0e4)
+	{
+		return;
+	}
+	struct FColdTank
+	{
+		FVector Place;  // vessel frame, m: its middle
+		double Radius, Low, High;
+	};
+	TArray<FColdTank, TInlineAllocator<8>> Tanks;
+	const vessel::VesselModel& Model = Vessel.GetModel();
+	for (int32 Index = 0; Index < Model.PartCount() && Tanks.Num() < 8; ++Index)
+	{
+		const vessel::CraftPart& Part = Model.GetCraft().parts[Index];
+		const vessel::PartDefinition& Definition = Model.Definition(Index);
+		const double Cold = Part.resources[static_cast<int32>(vessel::Resource::LOX)] + Part.resources[static_cast<int32>(vessel::Resource::LH2)]
+			+ Part.resources[static_cast<int32>(vessel::Resource::LCH4)];
+		if (Definition.tank && Cold > 1.0 && Definition.Height() > 1.0)
+		{
+			Tanks.Add({FVector(Part.position.x, Part.position.y, Part.position.z), Definition.MaxRadius(), Definition.MinZ(), Definition.MaxZ()});
+		}
+	}
+	if (Tanks.IsEmpty())
+	{
+		return;
+	}
+	const FTransform& Hull = Vessel.GetHull()->GetComponentTransform();
+	auto OnSkin = [&Hull](const FColdTank& Tank, double Angle, double Height, FVector& OutWay) {
+		const astro::Vec3d Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+		OutWay = Hull.TransformVectorNoScale(PlanetSim::DirectionToUnreal(Out));
+		return Hull.TransformPosition(PlanetSim::ToUnreal(astro::Vec3d(Tank.Place.X + Tank.Radius * Out.x, Tank.Place.Y + Tank.Radius * Out.y, Tank.Place.Z + Height)));
+	};
+	if (BurningEngines == 0 && ShipSpeed < 5.0)
+	{
+		VentingTanks = Tanks.Num();
+		VentCarry += 14.0f * Tanks.Num() * Dt;
+		for (; VentCarry >= 1.0f; VentCarry -= 1.0f)
+		{
+			const int32 Chosen = FMath::RandRange(0, Tanks.Num() - 1);
+			const FColdTank& Tank = Tanks[Chosen];
+			FVector Way;
+			FFxParticle Wisp;
+			// One vent on each tank, below its top, on the side away from the service tower.
+			Wisp.Position = OnSkin(Tank, 0.9 - 1.1 * Chosen, Tank.High - FMath::Min(1.2, 0.2 * (Tank.High - Tank.Low)), Way) + Way * 10.0;
+			Wisp.Velocity = AirWorld + Way * Random(120.0f, 480.0f) + FMath::VRand() * 40.0f;
+			Wisp.Life = Random(2.0f, 5.5f);
+			Wisp.Size0 = Random(25.0f, 40.0f);
+			Wisp.Size1 = Random(260.0f, 420.0f);
+			Wisp.Color0 = FLinearColor(0.95f, 0.97f, 1.0f, 0.42f);
+			Wisp.Color1 = FLinearColor(0.95f, 0.97f, 1.0f, 0.0f);
+			Wisp.Drag = 0.9f;
+			Wisp.Rise = -45.0f;  // cold, so it sinks
+			Particles->Spawn(Wisp);
+		}
+	}
+	else if (BurningEngines > 0)
+	{
+		IceCarry += 60.0f * Tanks.Num() * Dt;
+		for (; IceCarry >= 1.0f; IceCarry -= 1.0f)
+		{
+			const FColdTank& Tank = Tanks[FMath::RandRange(0, Tanks.Num() - 1)];
+			FVector Way;
+			FFxParticle Flake;
+			Flake.Position = OnSkin(Tank, Random(0.0f, UE_TWO_PI), FMath::Lerp(Tank.Low, Tank.High, FMath::FRand()), Way) + Way * 8.0;
+			Flake.Velocity = HullVelocity + Way * Random(20.0f, 160.0f) + FMath::VRand() * 60.0f;
+			Flake.Life = Random(2.0f, 3.5f);
+			Flake.Size0 = Flake.Size1 = Random(12.0f, 48.0f);
+			Flake.Color0 = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+			Flake.Color1 = FLinearColor(1.0f, 1.0f, 1.0f, 0.6f);
+			Flake.Drag = 0.35f;
+			Flake.Rise = -980.0f;
+			Particles->Spawn(Flake);
+		}
 	}
 }
 

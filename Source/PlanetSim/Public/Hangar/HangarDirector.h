@@ -97,6 +97,8 @@ private:
 	enum class EPlacement : uint8 { None, Root, Node, Surface };
 
 	void BuildScene();
+	bool BuildBay();
+	void UpdateBay();
 	void PushUndo();
 	void OnCraftChanged();
 	void RebuildPartMeshes();
@@ -110,6 +112,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Hangar")
 	TObjectPtr<USceneComponent> Root;
+
+	// The high bay's walls: those between the camera and the craft aren't drawn.
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> BayWalls;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UProceduralMeshComponent>> PartMeshes;

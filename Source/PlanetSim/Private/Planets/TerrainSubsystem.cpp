@@ -2,6 +2,7 @@
 
 #include "Misc/Paths.h"
 
+#include "Astro/ReferenceFrame.h"
 #include "Flight/PlanetSimGameMode.h"
 #include "PlanetSim.h"
 #include "Terrain/CoastMap.h"
@@ -60,12 +61,20 @@ void UTerrainSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	if (std::shared_ptr<terrain::HeightMap> EarthHeights = LoadHeights(astro::BodyId::Earth))
 	{
 		terrain::TerrainSettings Settings = terrain::EarthTerrainSettings(astro::GetBody(astro::BodyId::Earth).meanRadius);
-		// The launch pad stands on a flat disc at sea level.
+		// The launch pad stands on a flat disc at sea level, and so does the space center west of it.
+		const double Latitude = FMath::DegreesToRadians(APlanetSimGameMode::LaunchLatitudeDeg);
+		const double Longitude = FMath::DegreesToRadians(APlanetSimGameMode::LaunchLongitudeDeg);
 		terrain::FlatSite Pad;
-		Pad.direction = astro::LatLonAltToBodyFixed(FMath::DegreesToRadians(APlanetSimGameMode::LaunchLatitudeDeg),
-			FMath::DegreesToRadians(APlanetSimGameMode::LaunchLongitudeDeg), 0.0, 1.0);
+		Pad.direction = astro::LatLonAltToBodyFixed(Latitude, Longitude, 0.0, 1.0);
 		Pad.height = 0.0;
+		Pad.radius = 900.0;
+		Pad.blendRadius = 2200.0;
 		Settings.flatSites.push_back(Pad);
+		terrain::FlatSite Center = Pad;
+		Center.direction = (Pad.direction + astro::EastNorthUp(Latitude, Longitude) * astro::Vec3d(-1900.0, 400.0, 0.0) / Settings.radius).Normalized();
+		Center.radius = 2300.0;
+		Center.blendRadius = 4200.0;
+		Settings.flatSites.push_back(Center);
 		auto Coast = std::make_shared<terrain::CoastMap>();
 		std::string Error;
 		if (!Coast->Load(TCHAR_TO_UTF8(*FPaths::Combine(TerrainDataDir(astro::BodyId::Earth), TEXT("coast.bin"))), &Error))

@@ -3,6 +3,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
@@ -19,6 +20,7 @@
 #include "Astro/SolarSystem.h"
 #include "Flight/PlanetSimGameMode.h"
 #include "Hangar/SHangarPanel.h"
+#include "Planets/SiteActor.h"
 #include "PlanetSim.h"
 #include "Universe/AstroConversions.h"
 #include "Vessel/CraftEditing.h"
@@ -100,8 +102,104 @@ UMaterialInstanceDynamic* AHangarDirector::MakeMaterial(const FLinearColor& Colo
 	return Material;
 }
 
+// The assembly building's high bay (Tools/Blender/launch_site.py), its door open towards the pad.
+bool AHangarDirector::BuildBay()
+{
+	constexpr double Half = 30.0, High = 120.0;
+	auto Add = [this](const TCHAR* Model, const FVector& Place, double Yaw) -> UStaticMeshComponent* {
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/PlanetSim/Site/SM_Site_%s.SM_Site_%s"), Model, Model), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!Mesh)
+		{
+			return nullptr;
+		}
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+		Component->SetStaticMesh(Mesh);
+		Component->SetupAttachment(Root);
+		Component->SetRelativeTransform(ASiteActor::PieceTransform(Place, Yaw));
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->bCastShadowAsTwoSided = true;  // the walls only have an inside
+		Component->bCastHiddenShadow = true;
+		Component->RegisterComponent();
+		return Component;
+	};
+	// Seen from the default camera (at Unreal's -y, site north) the door is behind the craft.
+	UStaticMeshComponent* Walls[] = {Add(TEXT("BayWall"), FVector(0.0, Half, 0.0), 0.0), Add(TEXT("BayWall"), FVector(-Half, 0.0, 0.0), 90.0),
+		Add(TEXT("BayDoorWall"), FVector(0.0, -Half, 0.0), 180.0), Add(TEXT("BayWall"), FVector(Half, 0.0, 0.0), 270.0)};
+	for (UStaticMeshComponent* Wall : Walls)
+	{
+		if (!Wall)
+		{
+			return false;
+		}
+		BayWalls.Add(Wall);
+	}
+	Add(TEXT("BayFloor"), FVector::ZeroVector, 0.0);
+	if (UStaticMeshComponent* Ground = Add(TEXT("BayGround"), FVector::ZeroVector, 0.0))
+	{
+		Ground->SetCastShadow(false);
+	}
+	if (UStaticMeshComponent* Roof = Add(TEXT("BayRoof"), FVector::ZeroVector, 0.0))
+	{
+		BayWalls.Add(Roof);
+	}
+
+	// Floodlights on the galleries: two in front that cast shadows, two behind for the edges, one from the roof.
+	auto Lamp = [this](const FVector& Place, const FVector& Target, float Candelas, float Cone, const FLinearColor& Color, bool bShadows) {
+		USpotLightComponent* Light = NewObject<USpotLightComponent>(this);
+		Light->SetupAttachment(Root);
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetRelativeLocation(Place * 100.0);
+		Light->SetRelativeRotation((Target - Place).Rotation());
+		Light->SetIntensityUnits(ELightUnits::Candelas);
+		Light->SetIntensity(Candelas);
+		Light->SetLightColor(Color);
+		Light->SetAttenuationRadius(16000.0f);
+		Light->SetInnerConeAngle(0.5f * Cone);
+		Light->SetOuterConeAngle(Cone);
+		Light->SetSourceRadius(80.0f);
+		Light->SetCastShadows(bShadows);
+		Light->RegisterComponent();
+	};
+	const FLinearColor Warm(1.0f, 0.93f, 0.82f), Cool(0.86f, 0.93f, 1.0f);
+	Lamp(FVector(-26.0, -26.0, 62.0), FVector(0.0, 0.0, 22.0), 14000.0f, 58.0f, Warm, true);
+	Lamp(FVector(26.0, -26.0, 38.0), FVector(0.0, 0.0, 25.0), 7000.0f, 58.0f, Cool, true);
+	Lamp(FVector(-26.0, 25.0, 86.0), FVector(0.0, 0.0, 25.0), 9000.0f, 50.0f, Cool, false);
+	Lamp(FVector(26.0, 25.0, 62.0), FVector(0.0, 0.0, 20.0), 9000.0f, 50.0f, Warm, false);
+	Lamp(FVector(0.0, 0.0, High - 6.0), FVector(0.1, 0.0, 0.0), 26000.0f, 40.0f, Warm, false);
+
+	// Outside the door: the pad, 2.6 km off, where the site's east is the door's way (Unreal's +y).
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	if (ASiteActor* Site = GetWorld()->SpawnActor<ASiteActor>(Params))
+	{
+		Site->Setup(astro::BodyId::Earth, FMath::DegreesToRadians(APlanetSimGameMode::LaunchLatitudeDeg), FMath::DegreesToRadians(APlanetSimGameMode::LaunchLongitudeDeg));
+		Site->HideModel(TEXT("Vab"));
+		Site->SetActorLocationAndRotation(GetActorLocation() + FVector(0.0, 2630.0, 0.0) * 100.0, FRotator(0.0, 90.0, 0.0));
+	}
+	return true;
+}
+
+void AHangarDirector::UpdateBay()
+{
+	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
+	if (BayWalls.IsEmpty() || !PlayerController || !PlayerController->PlayerCameraManager)
+	{
+		return;
+	}
+	const FVector Camera = PlayerController->PlayerCameraManager->GetCameraLocation();
+	for (UStaticMeshComponent* Wall : BayWalls)
+	{
+		// Each wall looks along its site -y, Unreal's +y; the roof looks down.
+		const bool bRoof = Wall == BayWalls.Last();
+		const FVector Inwards = bRoof ? FVector(0.0, 0.0, -1.0) : Wall->GetComponentTransform().GetUnitAxis(EAxis::Y);
+		const FVector On = Wall->GetComponentLocation() + (bRoof ? FVector(0.0, 0.0, 11000.0) : Inwards * 250.0);
+		Wall->SetVisibility(FVector::DotProduct(Camera - On, Inwards) > 0.0);
+	}
+}
+
 void AHangarDirector::BuildScene()
 {
+	const bool bBay = BuildBay();
 	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	auto AddBox = [&](const FVector& CentreMeters, const FVector& SizeMeters, const FLinearColor& Color) {
 		UStaticMeshComponent* Box = NewObject<UStaticMeshComponent>(this);
@@ -113,19 +211,27 @@ void AHangarDirector::BuildScene()
 		Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Box->RegisterComponent();
 	};
-	// Apron large enough to reach the horizon from any camera distance.
-	AddBox(FVector(0.0, 0.0, -0.5), FVector(4000.0, 4000.0, 1.0), FLinearColor(0.10f, 0.10f, 0.11f));
-	AddBox(FVector(0.0, 0.0, 0.02), FVector(30.0, 30.0, 0.05), FLinearColor(0.30f, 0.28f, 0.16f));   // assembly pad marking
-	// Service towers behind the craft as seen from the default camera (which sits at -y).
-	AddBox(FVector(-24.0, 26.0, 45.0), FVector(5.0, 5.0, 90.0), FLinearColor(0.35f, 0.12f, 0.08f));
-	AddBox(FVector(24.0, 26.0, 45.0), FVector(5.0, 5.0, 90.0), FLinearColor(0.35f, 0.12f, 0.08f));
-	AddBox(FVector(0.0, 26.0, 88.0), FVector(53.0, 4.0, 4.0), FLinearColor(0.35f, 0.12f, 0.08f));
+	if (!bBay)
+	{
+		// Apron large enough to reach the horizon from any camera distance.
+		AddBox(FVector(0.0, 0.0, -0.5), FVector(4000.0, 4000.0, 1.0), FLinearColor(0.10f, 0.10f, 0.11f));
+		AddBox(FVector(0.0, 0.0, 0.02), FVector(30.0, 30.0, 0.05), FLinearColor(0.30f, 0.28f, 0.16f));   // assembly pad marking
+		// Service towers behind the craft as seen from the default camera (which sits at -y).
+		AddBox(FVector(-24.0, 26.0, 45.0), FVector(5.0, 5.0, 90.0), FLinearColor(0.35f, 0.12f, 0.08f));
+		AddBox(FVector(24.0, 26.0, 45.0), FVector(5.0, 5.0, 90.0), FLinearColor(0.35f, 0.12f, 0.08f));
+		AddBox(FVector(0.0, 26.0, 88.0), FVector(53.0, 4.0, 4.0), FLinearColor(0.35f, 0.12f, 0.08f));
+	}
 
 	UDirectionalLightComponent* Sun = NewObject<UDirectionalLightComponent>(this);
 	Sun->SetupAttachment(Root);
 	Sun->SetMobility(EComponentMobility::Movable);
 	Sun->bAtmosphereSunLight = true;
-	Sun->SetRelativeRotation(FRotator(-38.0, 42.0, 0.0));  // from over the left shoulder of the default camera
+	// In the bay: in through the door, across the floor. Without it, from over the left shoulder of the default camera.
+	Sun->SetRelativeRotation(bBay ? FRotator(-34.0, -118.0, 0.0) : FRotator(-38.0, 42.0, 0.0));
+	if (bBay)
+	{
+		Sun->SetDynamicShadowDistanceMovableLight(25000.0f);
+	}
 	Sun->LightSourceAngle = 0.5357f;
 	Sun->ContactShadowLength = 0.03f;
 	Sun->RegisterComponent();
@@ -140,6 +246,7 @@ void AHangarDirector::BuildScene()
 	Ambient->bRealTimeCapture = true;
 	Ambient->SourceType = ESkyLightSourceType::SLS_CapturedScene;
 	Ambient->SetLightColor(FLinearColor(1.0f, 0.88f, 0.74f));  // a greyer shade than the blue sky alone gives
+	Ambient->SetIntensity(bBay ? 0.4f : 1.0f);
 	Ambient->RegisterComponent();
 }
 
@@ -929,6 +1036,7 @@ FString AHangarDirector::DescribeHover() const
 void AHangarDirector::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateBay();
 	for (int32 Index = 0; Index < PartMaterials.Num(); ++Index)
 	{
 		const int32 Part = MaterialParts[Index];

@@ -24,6 +24,7 @@
 #include "Flight/QualitySettings.h"
 #include "Planets/AuroraActor.h"
 #include "Planets/PlanetWeather.h"
+#include "Planets/SiteActor.h"
 #include "FX/FxMath.h"
 #include "FX/VesselFxComponent.h"
 #include "PlanetSim.h"
@@ -1760,6 +1761,48 @@ void AVessel::PsEclipse(const FString& Kind, float HeightMeters, float MinutesLa
 		Director->GetWeather()->Rebuild(Universe->GetUniversalTime());
 	}
 	Director->PlaceActiveVesselAboveSurface(Target, Latitude, Longitude, FMath::Max(HeightMeters, 50.0f));
+}
+
+void AVessel::PsPadTime(float SunElevationDeg, float Morning, float MaxCover)
+{
+	UUniverseSubsystem* Universe = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUniverseSubsystem>() : nullptr;
+	const ASiteActor* Site = Director ? Director->GetSite() : nullptr;
+	if (!Universe || !Site)
+	{
+		return;
+	}
+	const double Now = Universe->GetUniversalTime();
+	const weather::WeatherModel* Weather = Director->GetWeather() ? Director->GetWeather()->GetModel() : nullptr;
+	const astro::LatLonAlt Place = astro::BodyFixedToLatLonAlt(Site->GetBodyFixedPosition(), 1.0);
+	double Last = Site->SunElevation(Now);
+	for (double Ahead = 120.0; Ahead < 60.0 * 86400.0; Ahead += 120.0)
+	{
+		const double Next = Site->SunElevation(Now + Ahead);
+		if ((Last - SunElevationDeg) * (Next - SunElevationDeg) <= 0.0 && (Next > Last) == (Morning > 0.0f) &&
+			(MaxCover <= 0.0f || !Weather || Weather->Sample(FMath::RadiansToDegrees(Place.latitude), FMath::RadiansToDegrees(Place.longitude), Now + Ahead).TotalCover() < MaxCover))
+		{
+			StopAutopilot();
+			Universe->AdvanceTime(Ahead);
+			if (Director->GetWeather())
+			{
+				Director->GetWeather()->Rebuild(Universe->GetUniversalTime());
+			}
+			Director->RelaunchCraft();
+			return;
+		}
+		Last = Next;
+	}
+	UE_LOG(LogPlanetSim, Warning, TEXT("PsPadTime: the Sun doesn't get to %.1f degrees there, or not on a clear enough day"), SunElevationDeg);
+}
+
+void AVessel::PsSite(float East, float North, float Up)
+{
+	if (const ASiteActor* Site = Director ? Director->GetSite() : nullptr)
+	{
+		const astro::Vec3d Place = Site->GetBodyFixedPosition() + Site->GetBodyFixedAxes() * astro::Vec3d(East, North, 0.0);
+		const astro::LatLonAlt At = astro::BodyFixedToLatLonAlt(Place, astro::GetBody(Site->GetBody()).meanRadius);
+		PsLandOn(PlanetSim::BodyName(Site->GetBody()), static_cast<float>(FMath::RadiansToDegrees(At.latitude)), static_cast<float>(FMath::RadiansToDegrees(At.longitude)), Up);
+	}
 }
 
 void AVessel::PsAurora(float Activity)

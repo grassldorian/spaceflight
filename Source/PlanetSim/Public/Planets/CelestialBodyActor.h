@@ -53,6 +53,8 @@ public:
 	bool HasClouds() const { return Clouds != nullptr; }
 	// The weather map (WeatherCore map A) the far cloud shell draws.
 	void SetWeatherMap(class UTexture2D* Map, class UTexture2D* WindMap);
+	// Paints the launch site's roads and aprons on the ground (M_Terrain).
+	void SetSite(const class ASiteActor& Site);
 	float GetCloudFade() const { return CloudFade; }
 	// How much of Earth's clouds the far shell draws for a camera this high (0..1): the
 	// volumetric clouds draw the rest.

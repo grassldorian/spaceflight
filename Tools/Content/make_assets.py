@@ -19,7 +19,7 @@
 #                        between "bright where facing the camera" and "rim glow" by RimMix
 #   M_ParticleAdditive   additive sprites (fire, sparks, glow) for instanced quads:
 #                        per-instance custom data 0-2 = colour, 3 = brightness
-#   M_ParticleTranslucent  translucent sprites (smoke, steam): custom data 0-2 = colour, 3 = opacity
+#   M_ParticleTranslucent  translucent sprites (smoke, steam): custom data 0-2 = colour, 3 = opacity, 4 = seed
 #   M_Terrain            lit planet surface: ColorMap (face texture, alpha = water on
 #                        Earth), Tint, WaterAmount, LandRoughness;
 #                        ReliefMap (normal deviations, see make_tiles.py) for relief
@@ -234,6 +234,12 @@ float3 normal = normalize(float3(uv * 0.85 + (n - 0.5) * 0.5, sqrt(1.0 - d2) + 0
 float3 sun = normalize(LightDir);
 float diffuse = saturate(dot(normal, sun) * 0.6 + 0.4);
 float3 light = LightColor / 3.14159 * (0.22 + 0.9 * diffuse) + 0.02;
+// The flames light what comes off them (candelas; less and less of it through the thick of the cloud).
+float3 toGlow = (World - GlowPlace) * 0.01;
+light += GlowColor / (3.14159 * (dot(toGlow, toGlow) + 60.0)) * (0.5 + 0.5 * n);
+// The softness where it meets something: 4 m for clouds, less for what is smaller.
+float size = 100.0 * length(ddx(World)) / max(length(ddx(Local)), 1e-6);
+Fade = clamp(0.6 * size, 5.0, 400.0);
 return float4(light, shape);
 """
 
@@ -252,11 +258,17 @@ def make_particle_translucent():
                        transform_type=unreal.MaterialVectorCoordTransform.TRANSFORM_INSTANCE)
     link_input(light_world, '', light_local, ['', 'Input'])
     inputs = [('Local', to_local(material, world, -1150, 300, unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_INSTANCE), ''),
+              ('World', world, ''), ('GlowPlace', vector(material, 'GlowPlace', unreal.LinearColor(0.0, 0.0, 0.0, 0.0), -1400, 950), ''),
+              ('GlowColor', vector(material, 'GlowColor', unreal.LinearColor(0.0, 0.0, 0.0, 0.0), -1400, 1100), ''),
               ('LightDir', light_local, ''),
               ('LightColor', node(material, unreal.MaterialExpressionAtmosphericLightColor, -1400, 600), ''),
-              ('Random', node(material, unreal.MaterialExpressionPerInstanceRandom, -1400, 700), ''),
+              ('Random', node(material, unreal.MaterialExpressionPerInstanceCustomData, -1400, 700, data_index=4), ''),
               ('Time', node(material, unreal.MaterialExpressionTime, -1400, 800), '')]
     smoke = custom_node(material, SMOKE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs, -800, 400, 'Lit smoke puff')
+    softness = unreal.CustomOutput()
+    softness.set_editor_property('output_name', 'Fade')
+    softness.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    smoke.set_editor_property('additional_outputs', [softness])
     light = node(material, unreal.MaterialExpressionComponentMask, -550, 300, r=True, g=True, b=True, a=False)
     link(smoke, '', light, '')
     shape = node(material, unreal.MaterialExpressionComponentMask, -550, 450, r=False, g=False, b=False, a=True)
@@ -265,6 +277,7 @@ def make_particle_translucent():
     alpha = multiply(material, opacity, '', shape, '', -350, 300)
     fade = node(material, unreal.MaterialExpressionDepthFade, -200, 300, fade_distance_default=400.0)
     link_input(alpha, '', fade, ['Opacity', 'InOpacity'])
+    link_input(smoke, 'Fade', fade, ['FadeDistance', 'Fade Distance'])
     to_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     to_property(fade, '', unreal.MaterialProperty.MP_OPACITY)
     finish(material, path)
@@ -338,7 +351,12 @@ def import_planet_textures():
 
 SURFACES = '/Game/PlanetSim/Surfaces'
 SURFACE_SETS = ['Ground091', 'Rock030', 'Ground097', 'Rock029', 'Grass004', 'Ground054', 'Snow006',
-                'MetalPlates017A', 'Metal009', 'Styrofoam004', 'Tiles140', 'Concrete034']
+                'MetalPlates017A', 'Metal009', 'Styrofoam004', 'Tiles140', 'Concrete034',
+                'CorrugatedSteel005', 'PaintedMetal012', 'Asphalt031', 'Gravel043', 'Concrete031', 'MetalWalkway010', 'MetalPlates006', 'Bricks105']
+
+
+# What the launch site's ground is made of.
+SITE_GRAVEL, SITE_CONCRETE, SITE_ASPHALT = 'Gravel043', 'Concrete034', 'Asphalt031'
 
 
 def surface_path(name, kind):
@@ -362,7 +380,8 @@ def surface_luminance():
     """Mean linear luminance of each surface set (from make_textures.py), with fallbacks."""
     stats = {'Ground091': 0.384, 'Rock030': 0.0747, 'Ground097': 0.3833, 'Rock029': 0.1086, 'Grass004': 0.1367,
              'Ground054': 0.2658, 'Snow006': 0.5813, 'MetalPlates017A': 0.1791, 'Metal009': 0.2978, 'Styrofoam004': 0.829,
-             'Tiles140': 0.0748, 'Concrete034': 0.4819}
+             'Tiles140': 0.0748, 'Concrete034': 0.4819, 'CorrugatedSteel005': 0.3286, 'PaintedMetal012': 0.6746, 'Asphalt031': 0.1889,
+             'Gravel043': 0.149, 'Concrete031': 0.12, 'MetalWalkway010': 0.0292, 'MetalPlates006': 0.0652, 'Bricks105': 0.3271}
     path = os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Surfaces', 'stats.json')
     if os.path.exists(path):
         with open(path) as f:
@@ -544,6 +563,20 @@ if (Waves > 0.5 && Water > 0.0)
     albedo = lerp(albedo, float3(0.7, 0.73, 0.75), saturate(foam) * Water * 0.8);
     SeaRough = lerp(SeaRough, 0.9, saturate(foam));
 }
+// Seen from low over it, land is paler than in the photo (whose pixels average grass, trees, water and
+// shade), with drier stretches and darker scrub.
+float3 wide = ddx(P), tall = ddy(P);
+float3 lawn = albedo;
+[branch] if (Waves > 0.5 && dist < 30000.0 && Water < 1.0)
+{
+    float open = (1.0 - smoothstep(4000.0, 30000.0, dist)) * (1.0 - Water) * (1.0 - snow) * (1.0 - rockW);
+    float3 big = WindNoise.SampleGrad(WindNoiseSampler, P / 1024.0, wide / 1024.0, tall / 1024.0).rgb;
+    float3 small_ = WindNoise.SampleGrad(WindNoiseSampler, P / 128.0, wide / 128.0, tall / 128.0).rgb;
+    albedo *= 1.0 + 0.5 * open;
+    albedo *= lerp(1.0, float3(1.4, 1.14, 0.9), open * 0.8 * smoothstep(0.42, 0.62, 0.6 * big.r + 0.4 * small_.g));
+    lawn = albedo;
+    albedo *= 1.0 - 0.45 * open * smoothstep(0.48, 0.62, 0.55 * big.g + 0.45 * small_.r);
+}
 // A strip of sand where the land meets the sea, darker where it is wet.
 [branch] if (Waves > 0.5 && Coast > 0.02 && Near > 0.0 && Water < 1.0)
 {
@@ -555,12 +588,98 @@ if (Waves > 0.5 && Water > 0.0)
     float wet = 1.0 - smoothstep(3.0, 9.0, in_);
     albedo = lerp(albedo, float3(0.4, 0.335, 0.245) * lerp(1.0, lumG, 0.4 * wNear) * lerp(1.0, 0.5, wet), sand * (1.0 - Water));
 }
+// The launch site's ground (Tools/Content/make_site_ground.py): roads, crawlerway, aprons, lawns.
+LandRough = LandRoughness;
+SiteLight = 0.0;
+[branch] if (SiteSize > 1.0 && dist < 40000.0 && Near > 0.0)
+{
+    // Metres from the pad. A float can only say to half a metre where on the Earth this is, but that
+    // is enough to pick the right one of the detail position's 4096 m steps.
+    float3 off = P - SiteOrigin;
+    off += 4096.0 * round((Radial * 0.01 - SitePlace - off) / 4096.0);
+    float2 at = float2(dot(off, SiteEast), dot(off, SiteNorth));
+    float2 map = (at - SiteCentre.xy) / SiteSize;
+    float2 atX = ddx(at), atY = ddy(at);
+    [branch] if (max(abs(map.x), abs(map.y)) < 0.499 && abs(dot(off, r)) < 200.0)
+    {
+        // How far inside each surface (m): asphalt, gravel, concrete, mown grass.
+        float4 inside = (SiteGround.SampleGrad(GroundColorSampler, float2(map.x + 0.5, 0.5 - map.y), atX * float2(1, -1) / SiteSize, atY * float2(1, -1) / SiteSize) - 0.5) * (2.0 * SiteReach);
+        float px = clamp(max(length(atX), length(atY)), 0.02, SiteReach);  // the map says no more than "that far in or out"
+        float rag = (lumG - 1.0) * wNear;
+        float4 cover = saturate((inside + rag * float4(0.15, 0.8, 0.03, 2.5)) / max(px, float4(0.06, 0.35, 0.05, 9.0)) + 0.5);
+        // Lawns: shorter and paler, with the mower's stripes.
+        float stripe = saturate((frac(at.x / 14.0) < 0.5 ? 1.0 : 0.0) * 0.5 + 0.25);
+        float stripes = (1.0 - smoothstep(400.0, 2500.0, dist)) * 0.16;
+        albedo = lerp(albedo, (lawn * 0.95 + float3(0.006, 0.008, 0.002)) * (1.0 + stripes * (stripe - 0.5)), cover.a);
+        // The street lamps' light: the map holds its root.
+        float lamps = SiteLamps.SampleGrad(GroundColorSampler, float2(map.x + 0.5, 0.5 - map.y), atX * float2(1, -1) / SiteSize, atY * float2(1, -1) / SiteSize).r;
+        SiteLight = 2.0 * lamps * lamps;
+        outN = normalize(lerp(outN, r, 0.45 * cover.a));
+        // One hard surface over another: gravel, concrete, asphalt.
+        [unroll] for (int s = 0; s < 3; s++)
+        {
+            float share = s == 0 ? cover.g : s == 1 ? cover.b : cover.r;
+            [branch] if (share > 0.003)
+            {
+                float size = s == 0 ? 3.0 : s == 1 ? 4.0 : 3.2;
+                float2 uvS = at / size, uvX_ = atX / size, uvY_ = atY / size;
+                float3 c; float2 n; float mean; float rough;
+                if (s == 0)
+                {
+                    c = GravelColor.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rgb;
+                    n = GravelNormal.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rg;
+                    mean = SiteMeans.x; rough = 0.95;
+                }
+                else if (s == 1)
+                {
+                    c = ConcreteColor.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rgb;
+                    n = ConcreteNormal.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rg;
+                    mean = SiteMeans.y; rough = 0.82;
+                }
+                else
+                {
+                    c = AsphaltColor.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rgb;
+                    n = AsphaltNormal.SampleGrad(GroundColorSampler, uvS, uvX_, uvY_).rg;
+                    mean = SiteMeans.z; rough = 0.86;
+                }
+                float3 tone = lerp(dot(c, float3(0.2126, 0.7152, 0.0722)), c, 0.3) / max(mean, 0.01);
+                // Blotches over tens of metres, so that no two stretches look the same.
+                float blotch = WindNoise.SampleGrad(WindNoiseSampler, float3(at / 190.0, 0.3 + 0.2 * s), float3(atX / 190.0, 0), float3(atY / 190.0, 0)).r;
+                float3 hard;
+                if (s == 0)
+                {
+                    hard = float3(0.225, 0.208, 0.18) * tone * (0.5 + blotch);
+                }
+                else if (s == 1)
+                {
+                    // Slabs of 6 m, each its own shade, and the joints between them.
+                    float2 slab = at / 6.0;
+                    float shade = frac(sin(dot(floor(slab), float2(12.9898, 78.233))) * 43758.5453);
+                    float2 edge = (0.5 - abs(frac(slab) - 0.5)) * 6.0;
+                    float joint = saturate((0.02 - min(edge.x, edge.y)) / px + 0.5) * saturate(0.06 / px);
+                    hard = float3(0.27, 0.262, 0.245) * tone * (0.82 + 0.16 * shade * saturate(3.0 / px) + 0.3 * blotch) * (1.0 - 0.6 * joint);
+                }
+                else
+                {
+                    hard = float3(0.06, 0.06, 0.062) * tone * (0.75 + 0.5 * blotch);
+                    // White lines along the edges.
+                    float line_ = saturate((0.06 - abs(inside.r - 0.45)) / px + 0.5) * saturate(0.12 / px);
+                    hard = lerp(hard, float3(0.6, 0.6, 0.58), line_ * 0.8 * saturate(tone.g * 1.5));
+                }
+                albedo = lerp(albedo, hard, share);
+                n = (n * 2.0 - 1.0) * wNear;
+                outN = normalize(lerp(outN, normalize(r + SiteEast * n.x + SiteNorth * n.y), share));
+                LandRough = lerp(LandRough, rough, share);
+            }
+        }
+    }
+}
 NormalOut = outN;
 return albedo;
 """
 
 
-def terrain_surface(material, macro, water, vertex, wind_noise, uv):
+def terrain_surface(material, macro, water, vertex, wind_noise, uv, land_rough):
     """The custom node that adds relief, ground detail and waves to M_Terrain."""
     world = node(material, unreal.MaterialExpressionWorldPosition, -2600, 1200)
     actor = node(material, unreal.MaterialExpressionActorPositionWS, -2600, 1320)
@@ -627,7 +746,28 @@ def terrain_surface(material, macro, water, vertex, wind_noise, uv):
               ('SeaWaves', sea_waves, ''),
               ('SeaWind', weather_texture_object(material, 'SeaWind', -2400, 2750), ''),
               ('WindNoise', volume_texture_object(material, wind_noise, -2400, 2900), ''),
-              ('SeaWindScale', scalar(material, 'SeaWindScale', 1.0, -2000, 3100), '')]
+              ('SeaWindScale', scalar(material, 'SeaWindScale', 1.0, -2000, 3100), ''),
+              ('LandRoughness', land_rough, '')]
+    # The launch site (ACelestialBodyActor::SetSite): where it is, its ground map and what that shows.
+    ground_map = node(material, unreal.MaterialExpressionTextureObjectParameter, -2400, 3300, parameter_name='SiteGround',
+                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    if assets.does_asset_exist(SITE_MODELS + '/T_SiteGround'):
+        ground_map.set_editor_property('texture', assets.load_asset(SITE_MODELS + '/T_SiteGround'))
+    inputs.append(('SiteGround', ground_map, ''))
+    lamp_map = node(material, unreal.MaterialExpressionTextureObjectParameter, -2400, 3350, parameter_name='SiteLamps',
+                    sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_GRAYSCALE)
+    if assets.does_asset_exist(SITE_MODELS + '/T_SiteLamps'):
+        lamp_map.set_editor_property('texture', assets.load_asset(SITE_MODELS + '/T_SiteLamps'))
+    inputs.append(('SiteLamps', lamp_map, ''))
+    for index, (name, set_name) in enumerate((('Gravel', SITE_GRAVEL), ('Concrete', SITE_CONCRETE), ('Asphalt', SITE_ASPHALT))):
+        inputs.append((name + 'Color', texture_object(name + 'Color', set_name, 'Color', unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, 3400 + 200 * index), ''))
+        inputs.append((name + 'Normal', texture_object(name + 'Normal', set_name, 'Normal', unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, 3500 + 200 * index), ''))
+    inputs.append(('SiteMeans', node(material, unreal.MaterialExpressionConstant3Vector, -2000, 3300, constant=unreal.LinearColor(
+        luminance[SITE_GRAVEL], luminance[SITE_CONCRETE], luminance[SITE_ASPHALT], 1.0)), ''))
+    for index, name in enumerate(('SitePlace', 'SiteOrigin', 'SiteEast', 'SiteNorth', 'SiteCentre')):
+        inputs.append((name, vector(material, name, unreal.LinearColor(0.0, 0.0, 0.0, 0.0), -2000, 3400 + 200 * index), ''))
+    inputs.append(('SiteSize', scalar(material, 'SiteSize', 0.0, -2000, 4400), ''))
+    inputs.append(('SiteReach', scalar(material, 'SiteReach', 8.0, -2000, 4500), ''))
     surface = custom_node(material, TERRAIN_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [], -1200, 1500, 'Terrain surface')
     output = unreal.CustomOutput()
     output.set_editor_property('output_name', 'NormalOut')
@@ -635,7 +775,13 @@ def terrain_surface(material, macro, water, vertex, wind_noise, uv):
     rough = unreal.CustomOutput()
     rough.set_editor_property('output_name', 'SeaRough')
     rough.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT1)
-    surface.set_editor_property('additional_outputs', [output, rough])
+    land = unreal.CustomOutput()
+    land.set_editor_property('output_name', 'LandRough')
+    land.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    lamplight = unreal.CustomOutput()
+    lamplight.set_editor_property('output_name', 'SiteLight')
+    lamplight.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    surface.set_editor_property('additional_outputs', [output, rough, land, lamplight])
     custom_inputs = []
     for name, _, _ in inputs:
         custom_input = unreal.CustomInput()
@@ -695,11 +841,20 @@ return saturate(t / max(CameraTwilight, 0.02));
 
 LIGHTS_HLSL = r"""
 // City lights: on as the Sun goes 1-6 degrees below the horizon, sodium orange in the
-// dim outskirts to warm white in bright centres. CityLights (PsWorldParam) scales them.
+// dim outskirts to warm white in bright centres. CityLights (PsWorldParam) scales them. The map's
+// pixels are 3 km wide: from near by that is a glow of the ground, so it fades out there.
 float e = asin(clamp(dot(normalize(N), normalize(S)), -1.0, 1.0)) * 57.29578;
 float night = 1.0 - smoothstep(-6.0, -1.0, e);
 float l = Lights * Lights;
-return lerp(float3(1.0, 0.55, 0.22), float3(1.0, 0.86, 0.66), l) * l * night * Amount * CityLights;
+return lerp(float3(1.0, 0.55, 0.22), float3(1.0, 0.86, 0.66), l) * l * night * Amount * CityLights * smoothstep(3.0, 25.0, length(FromCamera));
+"""
+
+
+LAMPLIGHT_HLSL = r"""
+// The launch site's street lamps on the ground, on when ASiteActor::UpdateLights turns them on.
+float e = asin(clamp(dot(normalize(N), normalize(S)), -1.0, 1.0)) * 57.29578;
+Albedo = lerp(Albedo, dot(Albedo, 0.3333), 0.55);  // sodium light shows little colour
+return Albedo * 0.3183 * float3(1.0, 0.8, 0.54) * (LampLux * SiteLight * (1.0 - smoothstep(-1.0, 6.0, e)));
 """
 
 
@@ -837,7 +992,7 @@ def make_terrain(collection, volumes):
     link(water, '', final, 'Alpha')
 
     # Relief, ground detail, waves: see TERRAIN_HLSL.
-    surface = terrain_surface(material, final, water, vertex, volumes.get('T_CloudShape'), uv)
+    surface = terrain_surface(material, final, water, vertex, volumes.get('T_CloudShape'), uv, land_rough)
     to_property(surface, '', unreal.MaterialProperty.MP_BASE_COLOR)
     normal_world = node(material, unreal.MaterialExpressionTransform, 200, 200,
                         transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_LOCAL,
@@ -859,7 +1014,8 @@ def make_terrain(collection, volumes):
     glow = custom_node(material, LIGHTS_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
                        [('N', up_world, ''), ('S', collection_parameter(material, collection, 'SunDirection', 0, 1000, rgb=True), ''),
                         ('Lights', lights, 'R'), ('Amount', scalar(material, 'LightsAmount', 0.0, 0, 1150), ''),
-                        ('CityLights', collection_parameter(material, collection, 'CityLights', 0, 1250), '')], 400, 900, 'City lights')
+                        ('CityLights', collection_parameter(material, collection, 'CityLights', 0, 1250), ''),
+                        ('FromCamera', camera_relative_km(material, 0, 1320), '')], 400, 900, 'City lights')
     shine = custom_node(material, NIGHT_LIGHT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
                         [('Normal', normal_world, ''), ('Albedo', surface, ''), ('FromCamera', camera_relative_km(material, 0, 1400), ''),
                          ('ToSun', collection_parameter(material, collection, 'SunDirection', 0, 1500, rgb=True), ''),
@@ -870,13 +1026,19 @@ def make_terrain(collection, volumes):
                          ('Which', scalar(material, 'NightLight', 0.0, 0, 2000), ''), ('Ember', scalar(material, 'Ember', 0.3, 0, 2100), '')],
                         400, 1400, 'Light at night')
     shine.set_editor_property('include_file_paths', ['/PlanetSim/Public/SunShadow.ush'])
-    emissive = node(material, unreal.MaterialExpressionAdd, 600, 1000)
-    link(glow, '', emissive, 'A')
+    lamplight = custom_node(material, LAMPLIGHT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                            [('N', up_world, ''), ('S', collection_parameter(material, collection, 'SunDirection', 0, 2200, rgb=True), ''), ('Albedo', surface, ''),
+                             ('SiteLight', surface, 'SiteLight'), ('LampLux', scalar(material, 'LampLux', 8.0, 0, 2300), '')], 400, 1800, 'Street lamps')
+    first = node(material, unreal.MaterialExpressionAdd, 600, 1000)
+    link(glow, '', first, 'A')
+    link(lamplight, '', first, 'B')
+    emissive = node(material, unreal.MaterialExpressionAdd, 750, 1000)
+    link(first, '', emissive, 'A')
     link(shine, '', emissive, 'B')
     to_property(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     roughness = node(material, unreal.MaterialExpressionLinearInterpolate, -300, 350)
-    link(land_rough, '', roughness, 'A')
+    link(surface, 'LandRough', roughness, 'A')
     link(surface, 'SeaRough', roughness, 'B')
     link(water, '', roughness, 'Alpha')
     specular = node(material, unreal.MaterialExpressionLinearInterpolate, -300, 550)
@@ -934,6 +1096,13 @@ def make_clouds(collection, volumes):
     to_property(node(material, unreal.MaterialExpressionConstant, -500, 300, r=1.0), '', unreal.MaterialProperty.MP_ROUGHNESS)
     to_property(node(material, unreal.MaterialExpressionConstant, -500, 400, r=0.0), '', unreal.MaterialProperty.MP_SPECULAR)
     finish(material, path)
+
+
+def import_site_ground():
+    import_texture(os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Site', 'T_SiteLamps.png'), SITE_MODELS, 'T_SiteLamps', False,
+                   unreal.TextureCompressionSettings.TC_GRAYSCALE)
+    import_texture(os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Site', 'T_SiteGround.png'), SITE_MODELS, 'T_SiteGround', False,
+                   unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
 
 
 def make_rings():
@@ -1512,8 +1681,19 @@ return lerp(min(albedo, 0.85), float3(0.028, 0.024, 0.02), grime);
 """
 
 
-def make_part():
-    material, path = emptied_material('M_Part')
+SITE_WEATHER_HLSL = r"""
+// Years in the open: blotches over metres, and streaks of dirt and rust that run down (V is up).
+float blotch = (dot(Blotches, float3(0.3, 0.6, 0.1)) / GrimeMean - 1.0);
+float run = saturate((dot(Streaks, float3(0.3, 0.6, 0.1)) / GrimeMean - 1.02) * 5.0);
+float3 c = Base * clamp(1.0 + Grime * 1.6 * blotch, 0.5, 1.4);
+return lerp(c, RustColor * dot(Base, float3(0.3, 0.6, 0.1)) * 2.2 + 0.2 * RustColor, run * Rust * saturate(1.3 - Shade.r * 0.5));
+"""
+
+
+def make_part(site=False):
+    material, path = emptied_material('M_Site' if site else 'M_Part')
+    if site:
+        material.set_editor_property('used_with_instanced_static_meshes', True)
     shade = node(material, unreal.MaterialExpressionVertexColor, -1600, -500)
     wear = scalar(material, 'Wear', 1.0, -1600, -350)
     uv = node(material, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
@@ -1531,6 +1711,17 @@ def make_part():
               ('SeamU', scalar(material, 'SeamU', 2.0, -900, -20), ''), ('SeamV', scalar(material, 'SeamV', 2.5, -900, 60), ''),
               ('Char', char, ''), ('Shade', shade, ''), ('Wear', wear, '')]
     base = custom_node(material, PART_COLOR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs, -500, -300, 'Part colour')
+    if site:
+        grime = []
+        for name, stretch, y in (('Blotches', (0.045, 0.045), -900), ('Streaks', (0.21, 0.012), -1150)):
+            spread = node(material, unreal.MaterialExpressionConstant2Vector, -1600, y, r=stretch[0], g=stretch[1])
+            sampler = texture_parameter(material, 'GrimeMap', surface_path('Concrete034', 'Color'), unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, -1200, y)
+            link(multiply(material, uv, '', spread, '', -1400, y), '', sampler, 'UVs')
+            grime.append((name, sampler, 'RGB'))
+        base = custom_node(material, SITE_WEATHER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [('Base', base, '')] + grime + [
+            ('GrimeMean', scalar(material, 'GrimeMean', surface_luminance()['Concrete034'], -900, -640), ''), ('Grime', scalar(material, 'Grime', 0.5, -900, -720), ''),
+            ('Rust', scalar(material, 'Rust', 0.0, -900, -800), ''), ('RustColor', vector(material, 'RustColor', unreal.LinearColor(0.16, 0.075, 0.035, 1.0), -900, -900), ''),
+            ('Shade', shade, '')], -250, -500, 'Weathering')
     to_property(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
 
     # Roughness and metalness from the ORM map, tuned per finish; soot is rough and dull.
@@ -1582,6 +1773,103 @@ def make_part():
     return material
 
 
+CHAIN_LINK_HLSL = r"""
+// Wire mesh: 5 cm diamonds of 3.5 mm wire, and from further off the share of the view they cover.
+float2 p = float2(UV.x + UV.y, UV.x - UV.y) / 0.0707;
+float2 wide = max(fwidth(p), 1e-4);
+float2 d = abs(frac(p) - 0.5);
+float2 wire = saturate((d - 0.465) / wide + 0.5);
+float2 seen = lerp(wire, 0.07, saturate(wide * 2.0 - 0.5));
+return saturate(seen.x + seen.y);
+"""
+
+
+def make_chain_link():
+    material, path = emptied_material('M_ChainLink')
+    material.set_editor_property('blend_mode', unreal.BlendMode.BLEND_MASKED)
+    material.set_editor_property('two_sided', True)
+    material.set_editor_property('used_with_instanced_static_meshes', True)
+    uv = node(material, unreal.MaterialExpressionTextureCoordinate, -900, 0)
+    cover = custom_node(material, CHAIN_LINK_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1, [('UV', uv, '')], -600, 0, 'Wire mesh')
+    dither = node(material, unreal.MaterialExpressionMaterialFunctionCall, -350, 0,
+                  material_function=unreal.load_object(None, '/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA.DitherTemporalAA'))
+    link_input(cover, '', dither, ['Alpha Threshold', 'AlphaThreshold'])
+    to_property(dither, '', unreal.MaterialProperty.MP_OPACITY_MASK)
+    to_property(node(material, unreal.MaterialExpressionConstant3Vector, -400, -300, constant=unreal.LinearColor(0.45, 0.46, 0.47, 1.0)), '',
+                unreal.MaterialProperty.MP_BASE_COLOR)
+    to_property(node(material, unreal.MaterialExpressionConstant, -400, 300, r=0.45), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    to_property(node(material, unreal.MaterialExpressionConstant, -400, 400, r=0.9), '', unreal.MaterialProperty.MP_METALLIC)
+    finish(material, path)
+
+
+LEAVES = {  # colour of the leaves, and how much of it shines through them
+    'LeafPalm': ((0.085, 0.115, 0.045), 0.6), 'LeafOak': ((0.05, 0.075, 0.028), 0.5), 'LeafPine': ((0.042, 0.062, 0.02), 0.25), 'LeafCore': ((0.028, 0.042, 0.016), 0.0),
+}
+
+
+def make_leaves():
+    """Plants: two-sided leaves that light shines through, each plant its own shade."""
+    material, path = emptied_material('M_Leaf')
+    material.set_editor_property('two_sided', True)
+    material.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+    material.set_editor_property('used_with_instanced_static_meshes', True)
+    shade = node(material, unreal.MaterialExpressionVertexColor, -900, 300)
+    colour = custom_node(material, 'return Colour * (0.7 + 0.6 * Own) * lerp(1.0, float3(1.25, 1.02, 0.8), frac(Own * 7.3) * 0.6);', unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                         [('Colour', vector(material, 'Color', unreal.LinearColor(0.06, 0.09, 0.03, 1.0), -900, 0), ''),
+                          ('Own', node(material, unreal.MaterialExpressionPerInstanceRandom, -900, 150), '')], -600, 0, 'Leaf colour')
+    to_property(colour, '', unreal.MaterialProperty.MP_BASE_COLOR)
+    to_property(multiply(material, colour, '', scalar(material, 'Through', 0.5, -600, 200), '', -350, 150), '', unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+    to_property(node(material, unreal.MaterialExpressionConstant, -400, 300, r=0.62), '', unreal.MaterialProperty.MP_ROUGHNESS)
+    to_property(node(material, unreal.MaterialExpressionConstant, -400, 400, r=0.08), '', unreal.MaterialProperty.MP_SPECULAR)
+    to_property(shade, 'R', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    finish(material, path)
+    folder = FOLDER + '/Site'
+    if not assets.does_directory_exist(folder):
+        assets.make_directory(folder)
+    for name, (leaf, through) in LEAVES.items():
+        path = folder + '/MI_Site_' + name
+        instance = assets.load_asset(path) if assets.does_asset_exist(path) else tools.create_asset(
+            'MI_Site_' + name, folder, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        mel.set_material_instance_parent(instance, material)
+        mel.set_material_instance_vector_parameter_value(instance, 'Color', unreal.LinearColor(*leaf, 1.0))
+        mel.set_material_instance_scalar_parameter_value(instance, 'Through', through)
+        assets.save_asset(path, only_if_is_dirty=False)
+
+
+# The launch site's finishes: as PART_FINISHES, then blotches and rust (0..1).
+SITE_FINISHES = {
+    'Bark': ('Rock030', 0.8, 0.7, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.13, 0.11, 0.09), 0.0, 0.5, 0.0),
+    'Steel': ('PaintedMetal012', 0.4, 0.45, 0.4, 0.35, 0.0, 0.0, 0.6, 0.0, (0.235, 0.25, 0.26), 0.15, 0.5, 0.5),
+    'Concrete': ('Concrete031', 0.2, 0.7, 0.3, 0.62, 0.0, 0.0, 0.8, 0.0, (0.31, 0.3, 0.28), 0.0, 0.7, 0.12),
+    'Hardstand': ('Concrete034', 0.2, 0.7, 0.3, 0.62, 0.0, 0.0, 0.8, 0.0, (0.27, 0.262, 0.245), 0.0, 1.0, 0.05),
+    'Brick': ('Bricks105', 0.6, 0.7, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.2, 0.175, 0.155), 0.0, 1.0, 0.1),
+    'Firebrick': ('Bricks105', 0.6, 0.7, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.21, 0.165, 0.135), 0.0, 1.0, 0.25),
+    'Refractory': ('Rock030', 0.3, 0.6, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.2, 0.185, 0.175), 0.0, 1.0, 0.2),
+    'Scorched': ('Metal009', 0.8, 0.6, 0.5, 0.4, 0.5, 0.0, 0.6, 0.0, (0.13, 0.105, 0.09), 0.0, 1.0, 0.4),
+    'Slope': ('Concrete031', 0.2, 0.6, 0.3, 0.65, 0.0, 0.0, 0.7, 0.0, (0.3, 0.292, 0.272), 0.0, 1.0, 0.3),
+    'DeckPlate': ('MetalPlates006', 2.0, 0.5, 0.5, 0.35, 0.0, 0.0, 0.8, 0.0, (0.27, 0.285, 0.29), 0.3, 0.8, 0.2),
+    'Grating': ('MetalWalkway010', 1.25, 0.4, 0.5, 0.35, 0.5, 0.0, 1.0, 0.0, (0.26, 0.27, 0.28), 0.0, 0.5, 0.2),
+    'Corrugated': ('CorrugatedSteel005', 0.5, 0.6, 0.4, 0.3, 0.0, 0.0, 1.0, 0.0, (0.38, 0.4, 0.415), 0.1, 0.5, 0.35),
+    'Cladding': ('CorrugatedSteel005', 0.35, 0.35, 0.4, 0.35, 0.0, 0.0, 0.8, 0.0, (0.52, 0.52, 0.505), 0.05, 0.45, 0.12),
+    'DoorPanel': ('Styrofoam004', 0.5, 0.2, 0.4, 0.3, 0.0, 0.0, 0.3, 0.0, (0.33, 0.355, 0.375), 0.1, 0.4, 0.15),
+    'Windows': ('Styrofoam004', 1.0, 0.0, 0.0, 0.08, 0.0, 0.0, 0.0, 0.0, (0.015, 0.022, 0.028), 0.0, 0.0, 0.0),
+    'Yellow': ('PaintedMetal012', 0.5, 0.45, 0.4, 0.3, 0.0, 0.0, 0.6, 0.0, (0.66, 0.4, 0.03), 0.2, 0.4, 0.3),
+    'White': ('PaintedMetal012', 0.3, 0.2, 0.4, 0.35, 0.0, 0.0, 0.3, 0.0, (0.6, 0.6, 0.585), 0.15, 0.4, 0.18),
+    'Metal': ('Metal009', 1.0, 0.35, 0.8, 0.15, 1.0, 0.0, 0.5, 0.0, (0.5, 0.5, 0.52), 0.0, 0.3, 0.1),
+    'Dark': ('Styrofoam004', 1.0, 0.2, 0.4, 0.3, 0.0, 0.0, 0.3, 0.0, (0.05, 0.05, 0.055), 0.2, 0.2, 0.0),
+    'Red': ('Styrofoam004', 1.0, 0.1, 0.4, 0.3, 0.0, 0.0, 0.2, 0.0, (0.42, 0.035, 0.025), 0.2, 0.3, 0.1),
+    'Rubber': ('Styrofoam004', 2.0, 0.3, 0.4, 0.5, 0.0, 0.0, 0.5, 0.0, (0.022, 0.022, 0.023), 0.0, 0.2, 0.0),
+    'Blanket': ('Styrofoam004', 2.0, 0.6, 0.4, 0.55, 0.0, 0.0, 1.0, 0.0, (0.62, 0.61, 0.58), 0.0, 0.4, 0.0),
+    'Glass': ('Styrofoam004', 1.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, (0.012, 0.015, 0.018), 0.0, 0.0, 0.0),
+    'Lamp': ('Styrofoam004', 1.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, (0.8, 0.8, 0.78), 0.0, 0.0, 0.0),
+    'Grass': ('Grass004', 0.25, 1.0, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.062, 0.07, 0.03), 0.0, 0.9, 0.0),
+    'Asphalt': (SITE_ASPHALT, 0.25, 0.8, 0.3, 0.6, 0.0, 0.0, 1.0, 0.0, (0.06, 0.06, 0.062), 0.0, 0.5, 0.0),
+    'Gravel': (SITE_GRAVEL, 0.25, 0.8, 0.3, 0.65, 0.0, 0.0, 1.0, 0.0, (0.215, 0.2, 0.172), 0.0, 0.5, 0.0),
+    'BayFloor': ('Concrete034', 0.2, 0.25, 0.15, 0.28, 0.0, 0.0, 0.5, 0.0, (0.3, 0.315, 0.32), 0.0, 0.7, 0.0),
+    'Beacon': ('Styrofoam004', 1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, (0.5, 0.02, 0.015), 0.0, 0.0, 0.0),
+}
+
+
 PART_FINISHES = {
     # finish: texture set, tiles per metre, contrast, roughness scale/bias, metal scale/bias, normal strength, seams, then for
     # the models' own finishes the colour and how much bare metal their worn edges show
@@ -1605,14 +1893,14 @@ PART_FINISHES = {
 }
 
 
-def make_part_instances(parent):
-    folder = FOLDER + '/Parts'
+def make_part_instances(parent, site=False):
+    folder = FOLDER + ('/Site' if site else '/Parts')
     if not assets.does_directory_exist(folder):
         assets.make_directory(folder)
     luminance = surface_luminance()
-    for finish_name, numbers in PART_FINISHES.items():
+    for finish_name, numbers in (SITE_FINISHES if site else PART_FINISHES).items():
         texture_set, tiles, contrast, rough_scale, rough_bias, metal_scale, metal_bias, normal_strength, seams = numbers[:9]
-        name = 'MI_Part_' + finish_name
+        name = ('MI_Site_' if site else 'MI_Part_') + finish_name
         path = folder + '/' + name
         # Kept if it is there: the part models refer to it.
         instance = assets.load_asset(path) if assets.does_asset_exist(path) else None
@@ -1630,6 +1918,9 @@ def make_part_instances(parent):
         if len(numbers) > 9:
             mel.set_material_instance_vector_parameter_value(instance, 'Color', unreal.LinearColor(*numbers[9], 1.0))
             mel.set_material_instance_scalar_parameter_value(instance, 'Wear', numbers[10])
+        if len(numbers) > 12:
+            mel.set_material_instance_scalar_parameter_value(instance, 'Grime', numbers[11])
+            mel.set_material_instance_scalar_parameter_value(instance, 'Rust', numbers[12])
         mel.update_material_instance(instance)
         assets.save_asset(path, only_if_is_dirty=False)
         log('saved ' + path)
@@ -1638,17 +1929,21 @@ def make_part_instances(parent):
 # --- Part models ------------------------------------------------------------------------
 
 PART_MODELS = '/Game/PlanetSim/Parts'
+SITE_MODELS = '/Game/PlanetSim/Site'
 MODEL_LODS = ((1.0, 1.0), (0.45, 0.3), (0.16, 0.1), (0.04, 0.03))  # share of the triangles, screen size from which it is used
+PLANT_LODS = ((1.0, 1.0), (0.6, 0.022), (0.35, 0.009))  # leaves soon vanish when simplified
 
 
-def import_part_models():
-    """The models made by Tools/Blender/build_parts.py: Content/PlanetSim/Parts/SM_<part id>."""
-    source_folder = os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Parts')
+def import_part_models(site=False):
+    """The models made by Tools/Blender/build_parts.py: Content/PlanetSim/Parts/SM_<part id> (site:
+    build_site.py's, Content/PlanetSim/Site/SM_Site_<model>)."""
+    source_folder = os.path.join(PROJECT, 'Data', 'Raw', 'derived', 'Site' if site else 'Parts')
+    models = SITE_MODELS if site else PART_MODELS
     if not os.path.isdir(source_folder):
         log('no %s, keeping the part models' % source_folder)
         return
-    if not assets.does_directory_exist(PART_MODELS):
-        assets.make_directory(PART_MODELS)
+    if not assets.does_directory_exist(models):
+        assets.make_directory(models)
     unreal.SystemLibrary.execute_console_command(None, 'Interchange.FeatureFlags.Import.FBX 0')
     unreal.load_module('StaticMeshEditor')  # a commandlet doesn't, and then set_lods does nothing without a word
     meshes = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
@@ -1657,10 +1952,11 @@ def import_part_models():
             continue
         name = file[:-4]
         source = os.path.join(source_folder, file)
-        path = PART_MODELS + '/' + name
+        path = models + '/' + name
         # (An FBX file holds the time it was written: build_parts.py leaves a hash of the model beside it.)
         with open(source[:-4] + '.txt', encoding='utf-8') as f:
-            key = '%s levels %s' % (f.read().strip(), MODEL_LODS)
+            lods = PLANT_LODS if name.endswith(('Palmetto', 'ScrubOak', 'CabbagePalm', 'SlashPine')) else MODEL_LODS
+            key = '%s levels %s' % (f.read().strip(), lods)
         imports = {}
         if os.path.exists(IMPORTS_FILE):
             with open(IMPORTS_FILE, encoding='utf-8') as f:
@@ -1682,7 +1978,7 @@ def import_part_models():
         data.set_editor_property('normal_import_method', unreal.FBXNormalImportMethod.FBXNIM_IMPORT_NORMALS)
         data.set_editor_property('vertex_color_import_option', unreal.VertexColorImportOption.REPLACE)
         task = unreal.AssetImportTask()
-        for key_name, value in (('filename', source), ('destination_path', PART_MODELS), ('destination_name', name), ('replace_existing', True),
+        for key_name, value in (('filename', source), ('destination_path', models), ('destination_name', name), ('replace_existing', True),
                                 ('automated', True), ('save', False), ('options', options)):
             task.set_editor_property(key_name, value)
         tools.import_asset_tasks([task])
@@ -1692,20 +1988,23 @@ def import_part_models():
         slots = mesh.get_editor_property('static_materials')
         for index, slot in enumerate(slots):
             slot_name = str(slot.get_editor_property('material_slot_name'))
-            look = assets.load_asset('%s/Parts/MI_Part_%s' % (FOLDER, 'Skin' if slot_name == 'Paint' else slot_name))
+            if site:
+                look = assets.load_asset(FOLDER + '/M_ChainLink' if slot_name == 'ChainLink' else '%s/Site/MI_Site_%s' % (FOLDER, slot_name))
+            else:
+                look = assets.load_asset('%s/Parts/MI_Part_%s' % (FOLDER, 'Skin' if slot_name == 'Paint' else slot_name))
             if look is None:
                 raise RuntimeError('%s: no finish called %s' % (name, slot_name))
             mesh.set_material(index, look)
         settings = unreal.StaticMeshReductionOptions()
         settings.set_editor_property('auto_compute_lod_screen_size', False)
         reductions = []
-        for share, size in MODEL_LODS:
+        for share, size in lods:
             reduction = unreal.StaticMeshReductionSettings()
             reduction.set_editor_property('percent_triangles', share)
             reduction.set_editor_property('screen_size', size)
             reductions.append(reduction)
         settings.set_editor_property('reduction_settings', reductions)
-        if meshes.set_lods(mesh, settings) != len(MODEL_LODS):
+        if meshes.set_lods(mesh, settings) != len(lods):
             raise RuntimeError('%s: no detail levels' % name)
         bounds = mesh.get_bounding_box()
         assets.save_asset(path, only_if_is_dirty=False)
@@ -2181,7 +2480,7 @@ def make_aurora(volumes):
         finish(material, path)
 
 
-# PLANETSIM_ASSETS: only some of it, e.g. parts,fx (parts, fx, sky). Remaking M_VolumetricClouds means compiling its shaders
+# PLANETSIM_ASSETS: only some of it, e.g. parts,fx (parts, site, fx, sky, terrain). Remaking M_VolumetricClouds means compiling its shaders
 # again, about 25 minutes, so leave it alone when only something else changed.
 ONLY = [name for name in os.environ.get('PLANETSIM_ASSETS', '').split(',') if name]
 
@@ -2192,6 +2491,13 @@ try:
         import_surface_textures()
         make_part_instances(make_part())
         import_part_models()
+    if not ONLY or 'site' in ONLY:
+        if ONLY:
+            import_surface_textures()
+        make_chain_link()
+        make_leaves()
+        make_part_instances(make_part(site=True), site=True)
+        import_part_models(site=True)
     if not ONLY or 'fx' in ONLY:
         make_fx_mesh()
         make_particle_additive()
@@ -2211,6 +2517,10 @@ try:
             make_eclipse_air(assets.load_asset(FOLDER + '/MPC_PlanetSim'))
         volumes = import_noise_volumes()
         make_aurora(volumes)
+    import_site_ground()
+    if 'terrain' in ONLY:
+        import_surface_textures()
+        make_terrain(assets.load_asset(FOLDER + '/MPC_PlanetSim'), import_noise_volumes())
     if not ONLY:
         import_planet_textures()
         make_rings()

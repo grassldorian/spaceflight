@@ -6,6 +6,7 @@
 #include "ProceduralMeshComponent.h"
 #include "Tasks/Task.h"
 
+#include "Planets/SiteActor.h"
 #include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
 
@@ -291,6 +292,30 @@ void ACelestialBodyActor::BuildClouds()
 		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
 		Clouds->SetMaterial(Face, Material);
 		CloudMaterials.Add(Material);
+	}
+}
+
+void ACelestialBodyActor::SetSite(const ASiteActor& Site)
+{
+	UTexture* Ground = LoadObject<UTexture>(nullptr, TEXT("/Game/PlanetSim/Site/T_SiteGround.T_SiteGround"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	const FSiteLayout& Layout = Site.GetLayout();
+	if (!Ground || Layout.GroundSize <= 0.0)
+	{
+		return;
+	}
+	// The shader's detail position repeats every 4096 m (see terrain::DetailOrigin); so does this.
+	const astro::Vec3d Place = Site.GetBodyFixedPosition();
+	const astro::Vec3d Origin = Place - terrain::DetailOrigin(Place);
+	const astro::Mat3d Axes = Site.GetBodyFixedAxes();
+	for (UMaterialInstanceDynamic* Material : FaceMaterials)
+	{
+		Material->SetTextureParameterValue(TEXT("SiteGround"), Ground);
+		Material->SetVectorParameterValue(TEXT("SitePlace"), FLinearColor(PlanetSim::DirectionToUnreal(Place)));
+		Material->SetVectorParameterValue(TEXT("SiteOrigin"), FLinearColor(PlanetSim::DirectionToUnreal(Origin)));
+		Material->SetVectorParameterValue(TEXT("SiteEast"), FLinearColor(PlanetSim::DirectionToUnreal(Axes * astro::Vec3d(1.0, 0.0, 0.0))));
+		Material->SetVectorParameterValue(TEXT("SiteNorth"), FLinearColor(PlanetSim::DirectionToUnreal(Axes * astro::Vec3d(0.0, 1.0, 0.0))));
+		Material->SetVectorParameterValue(TEXT("SiteCentre"), FLinearColor(Layout.GroundCentre.X, Layout.GroundCentre.Y, 0.0f));
+		Material->SetScalarParameterValue(TEXT("SiteSize"), static_cast<float>(Layout.GroundSize));
 	}
 }
 

@@ -189,13 +189,14 @@ double TerrainModel::ShoreDistance(const astro::Vec3d& direction, double coastDi
     if (!coast_) {
         return height >= 0.0 ? std::max(height * 50.0, 1.0) : height * 50.0;  // as if the shore rose 1 in 50
     }
+    double shore = coastDistance;
     for (const FlatSite& site : settings_.flatSites) {
         const double distance = astro::Distance(direction, site.direction) * settings_.radius;
         if (distance < site.blendRadius && site.height >= 0.0) {
-            return std::max(coastDistance, 0.5 * (site.radius + site.blendRadius) - distance);  // a launch site is land
+            shore = std::max(shore, 0.5 * (site.radius + site.blendRadius) - distance);  // a launch site is land
         }
     }
-    return coastDistance;
+    return shore;
 }
 
 double TerrainModel::ApplyFlatSites(const astro::Vec3d& direction, double height) const {

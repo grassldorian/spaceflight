@@ -61,6 +61,8 @@ public:
 	bool IsHazeShown() const;
 	double GetShockWaveIntensity() const { return ShockLevel; }
 	float GetShake() const { return Shake; }
+	bool IsDelugeOn() const { return DelugeLeft > 0.0f; }
+	int32 GetVentingTankCount() const { return VentingTanks; }
 	int32 GetBurningEngineCount() const { return BurningEngines; }
 	// Current sound levels (0..1), for tests and debugging.
 	float GetEngineSoundLevel() const { return EngineSoundLevel; }
@@ -158,6 +160,15 @@ private:
 	float Shake = 0.0f;
 	float ShakeKick = 0.0f;
 	int32 BurningEngines = 0;
+	int32 VentingTanks = 0;
 	float SparkCarry = 0.0f;
 	float GroundCarry = 0.0f;
+
+	// Round a vessel on the pad: water, oxygen boiling off, ice shaken from the cold tanks.
+	void UpdatePad(AVessel& Vessel, const FAtmosphereState& Air, const FVector& AirWorld, const FVector& Up, bool bOverPad, float Dt);
+	float DelugeLeft = 0.0f;  // s
+	float DelugeCarry = 0.0f;
+	float VentCarry = 0.0f;
+	float IceCarry = 0.0f;
+	FLinearColor GlowShown = FLinearColor::Black;
 };

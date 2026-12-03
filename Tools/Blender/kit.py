@@ -520,8 +520,10 @@ def _hemisphere(count):
     return out
 
 
-def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40):
-    """One Blender object from all pieces. reach: how far away things darken a point (m)."""
+def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40, inset=0.0):
+    """One Blender object from all pieces. reach: how far away things darken a point (m).
+    inset: trace from this far in from each face's corners towards its middle, not from the corners (a
+    long member's corners all sit in its joints, and would darken the whole of it)."""
     slots = []
     vertices, faces, uvs, indices, smooth, owner = [], [], [], [], [], []
     base = 0
@@ -593,11 +595,11 @@ def build(model, name, soot=None, sharp=32.0, reach=0.6, rays=40):
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
     bpy.ops.object.modifier_apply(modifier='Normals')
-    _colour(mesh, soot, reach, rays)
+    _colour(mesh, soot, reach, rays, inset)
     return obj
 
 
-def _colour(mesh, soot, reach, rays):
+def _colour(mesh, soot, reach, rays, inset):
     n = len(mesh.vertices)
     tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], [tuple(p.vertices) for p in mesh.polygons])
     directions = _hemisphere(rays)
@@ -619,20 +621,38 @@ def _colour(mesh, soot, reach, rays):
         count[a] += 1
         count[b] += 1
     wear = np.clip((bend / np.maximum(count, 1) - 0.12) * 3.0, 0.0, 1.0)
-    occlusion = np.ones(n)
-    for i in range(n):
-        normal = Vector(normals[i])
-        if normal.length < 0.5:
-            continue
+
+    def seen(position, normal):
         turn = Vector((0, 0, 1)).rotation_difference(normal).to_matrix()
-        origin = Vector(positions[i]) + normal * 2e-3
+        origin = Vector(position) + normal * 2e-3
         blocked = 0.0
         for d in directions:
             hit = tree.ray_cast(origin, turn @ d, reach)
             if hit[0] is not None:
                 blocked += 1.0 - hit[3] / reach
-        occlusion[i] = 1.0 - blocked / len(directions)
+        return 1.0 - blocked / len(directions)
+
     dirt = np.array([soot(p) for p in positions]) if soot else np.zeros(n)
+    if inset > 0.0:
+        corners = np.array([tuple(c.vector) for c in mesh.corner_normals])
+        shared = {}
+        for p in mesh.polygons:
+            middle = np.array(tuple(p.center))
+            for loop, v in zip(p.loop_indices, p.vertices):
+                # Corners that share a smooth edge share the shade.
+                key = (v, *np.round(corners[loop], 2))
+                shared.setdefault(key, []).append((loop, seen(positions[v] + inset * (middle - positions[v]), p.normal)))
+        colours = np.ones((len(mesh.loops), 4), dtype=np.float32)
+        for (v, *_), values in shared.items():
+            shade = sum(value for _, value in values) / len(values)
+            for loop, _ in values:
+                colours[loop, :3] = shade, wear[v], min(max(dirt[v], 0.0), 1.0)
+        attribute = mesh.color_attributes.new('Shade', 'FLOAT_COLOR', 'CORNER')
+        attribute.data.foreach_set('color', colours.ravel())
+        mesh.color_attributes.active_color = attribute
+        mesh.color_attributes.render_color_index = 0
+        return
+    occlusion = np.array([seen(positions[i], Vector(normals[i])) if np.linalg.norm(normals[i]) > 0.5 else 1.0 for i in range(n)])
     colours = np.ones((n, 4), dtype=np.float32)
     colours[:, 0] = occlusion
     colours[:, 1] = wear

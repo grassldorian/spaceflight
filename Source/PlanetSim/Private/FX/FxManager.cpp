@@ -5,6 +5,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
 #include "Universe/AstroConversions.h"
@@ -12,6 +13,8 @@
 
 namespace FxManagerPrivate
 {
+	constexpr int32 CustomFloats = 5;  // colour, opacity or brightness, seed
+	constexpr int32 InstanceStep = 256;
 	UInstancedStaticMeshComponent* MakeSpriteMesh(AActor* Owner, const TCHAR* Name, const TCHAR* MaterialPath)
 	{
 		UInstancedStaticMeshComponent* Mesh = Owner->CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
@@ -28,7 +31,7 @@ namespace FxManagerPrivate
 		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Mesh->SetCastShadow(false);
 		Mesh->SetMobility(EComponentMobility::Movable);
-		Mesh->NumCustomDataFloats = 4;
+		Mesh->NumCustomDataFloats = CustomFloats;
 		Mesh->bUseAsOccluder = false;
 		Mesh->SetCanEverAffectNavigation(false);
 		Mesh->SetUsingAbsoluteLocation(true);
@@ -61,13 +64,26 @@ void AFxManager::SetDirector(AUniverseDirector* InDirector)
 	}
 }
 
+void AFxManager::SetGlow(const FVector& Place, const FLinearColor& Candelas)
+{
+	if (!SmokeLook && Translucent && Translucent->GetMaterial(0))
+	{
+		SmokeLook = Translucent->CreateDynamicMaterialInstance(0);
+	}
+	if (SmokeLook)
+	{
+		SmokeLook->SetVectorParameterValue(TEXT("GlowPlace"), FLinearColor(static_cast<float>(Place.X), static_cast<float>(Place.Y), static_cast<float>(Place.Z), 0.0f));
+		SmokeLook->SetVectorParameterValue(TEXT("GlowColor"), Candelas);
+	}
+}
+
 void AFxManager::Spawn(const FFxParticle& Particle)
 {
 	if (Particles.Num() >= MaxParticles)
 	{
 		Particles.RemoveAtSwap(0, EAllowShrinking::No);  // drop one to make room
 	}
-	Particles.Add(Particle);
+	Particles.Add_GetRef(Particle).Seed = FMath::FRand();
 }
 
 void AFxManager::SpawnExplosion(const FVector& Location, const FVector& Velocity, float Scale)
@@ -205,36 +221,62 @@ void AFxManager::UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAddi
 	}
 	TransformScratch.Reset();
 	CustomScratch.Reset();
-	for (const FFxParticle& Particle : Particles)
+	// The furthest first, so that nearer smoke covers it.
+	OrderScratch.Reset();
+	for (int32 Index = 0; Index < Particles.Num(); ++Index)
 	{
-		if (Particle.bAdditive != bAdditiveSet)
+		if (Particles[Index].bAdditive == bAdditiveSet)
 		{
-			continue;
+			OrderScratch.Emplace(static_cast<float>(FVector::DistSquared(Particles[Index].Position, CameraLocation)), Index);
 		}
+	}
+	if (!bAdditiveSet)
+	{
+		OrderScratch.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key > B.Key; });
+	}
+	for (const TPair<float, int32>& Entry : OrderScratch)
+	{
+		const FFxParticle& Particle = Particles[Entry.Value];
 		const float T = Particle.Age / Particle.Life;
 		const float Size = FMath::Lerp(Particle.Size0, Particle.Size1, T) / 100.0f;  // the plane is 1 m across
 		const FLinearColor Color = FMath::Lerp(Particle.Color0, Particle.Color1, T);
 		const FVector ToCamera = (CameraLocation - Particle.Position).GetSafeNormal();
 		TransformScratch.Add(FTransform(FRotationMatrix::MakeFromZ(ToCamera).ToQuat(), Particle.Position, FVector(Size)));
-		CustomScratch.Append({Color.R, Color.G, Color.B, Color.A});
+		CustomScratch.Append({Color.R, Color.G, Color.B, Color.A, Particle.Seed});
 	}
 	const int32 Slot = bAdditiveSet ? 0 : 1;
-	if (TransformScratch.Num() != InstanceCount[Slot])
+	// Adding and removing instances is slow: their number changes in steps, the spare ones being nothing to see.
+	using namespace FxManagerPrivate;
+	const int32 Wanted = FMath::DivideAndRoundUp(TransformScratch.Num(), InstanceStep) * InstanceStep;
+	if (Wanted == 0 && InstanceCount[Slot] == 0)
+	{
+		return;
+	}
+	const bool bRemake = Wanted > InstanceCount[Slot] || Wanted + 2 * InstanceStep < InstanceCount[Slot] || Wanted == 0;
+	const int32 Held = bRemake ? Wanted : InstanceCount[Slot];
+	const FVector Spare = TransformScratch.IsEmpty() ? CameraLocation : TransformScratch.Last().GetLocation();
+	while (TransformScratch.Num() < Held)
+	{
+		TransformScratch.Add(FTransform(FQuat::Identity, Spare, FVector::ZeroVector));
+	}
+	CustomScratch.SetNumZeroed(Held * CustomFloats);
+	if (bRemake)
 	{
 		Mesh->ClearInstances();
-		if (TransformScratch.Num() > 0)
+		if (Held > 0)
 		{
 			Mesh->AddInstances(TransformScratch, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/true);
 		}
-		InstanceCount[Slot] = TransformScratch.Num();
+		InstanceCount[Slot] = Held;
 	}
-	else if (TransformScratch.Num() > 0)
+	else
 	{
 		Mesh->BatchUpdateInstancesTransforms(0, TransformScratch, /*bWorldSpace=*/true, /*bMarkRenderStateDirty=*/false, /*bTeleport=*/true);
 	}
-	for (int32 Index = 0; Index < TransformScratch.Num(); ++Index)
+	if (Held > 0)
 	{
-		Mesh->SetCustomData(Index, TArrayView<const float>(CustomScratch.GetData() + Index * 4, 4), false);
+		Mesh->SetCustomData(0, Held - 1, CustomScratch, false);
 	}
-	Mesh->MarkRenderStateDirty();
+	Mesh->UpdateBounds();
+	Mesh->MarkRenderTransformDirty();
 }

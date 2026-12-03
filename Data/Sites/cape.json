@@ -1,0 +1,107 @@
+{
+  "name": "Cape launch complex",
+  "comment": "Metres east, north, up from the middle of the pad at sea level; yaw in degrees, anticlockwise from above. Models are Content/PlanetSim/Site/SM_Site_<model> (Tools/Blender/launch_site.py).",
+  "models": [
+    {"model": "PadMound", "at": [0, 0]},
+    {"model": "FlameDeflector", "at": [0, 0]},
+    {"model": "LaunchTable", "at": [0, 0]},
+    {"model": "PadFurniture", "at": [0, 0]},
+    {"model": "LightningMast", "at": [-62, 90]},
+    {"model": "LightningMast", "at": [100, 0]},
+    {"model": "LightningMast", "at": [-62, -92]},
+    {"model": "Wires", "at": [0, 0]},
+
+    {"model": "WaterTower", "at": [112, -62], "yaw": 90},
+    {"model": "SphereTank", "at": [-215, 165], "yaw": -40},
+    {"model": "SphereTank", "at": [235, 160], "yaw": 220},
+    {"model": "FuelTank", "at": [-215, -150], "yaw": 90},
+    {"model": "FuelTank", "at": [-203, -150], "yaw": 90},
+    {"model": "FuelTank", "at": [-191, -150], "yaw": 90},
+    {"model": "FuelTank", "at": [-179, -150], "yaw": 90},
+
+    {"model": "Floodlights", "at": [125, 70], "yaw": 209},
+    {"model": "Floodlights", "at": [125, -90], "yaw": 144},
+    {"model": "Floodlights", "at": [-125, 85], "yaw": -34},
+    {"model": "Floodlights", "at": [-125, -110], "yaw": 41},
+    {"model": "Floodlights", "at": [40, 135], "yaw": 253},
+    {"model": "Floodlights", "at": [-45, -145], "yaw": 73},
+
+    {"model": "Vab", "at": [-2600, 60]},
+    {"model": "LaunchControl", "at": [-2395, -230]},
+    {"model": "EngineLab", "at": [-2640, 430]},
+    {"model": "TestStand", "at": [-1500, 1700]}
+  ],
+  "rows": [
+    {"model": "PipeRack", "from": [-200, 150], "to": [-96, 76], "spacing": 12},
+    {"model": "PipeRack", "from": [218, 146], "to": [100, 66], "spacing": 12},
+    {"model": "PipeRack", "from": [-176, -138], "to": [-96, -90], "spacing": 12},
+
+    {"model": "Fence", "from": [-330, -135], "to": [-135, -330], "spacing": 6},
+    {"model": "Fence", "from": [-135, -330], "to": [135, -330], "spacing": 6},
+    {"model": "Fence", "from": [135, -330], "to": [330, -135], "spacing": 6},
+    {"model": "Fence", "from": [330, -135], "to": [330, 135], "spacing": 6},
+    {"model": "Fence", "from": [330, 135], "to": [135, 330], "spacing": 6},
+    {"model": "Fence", "from": [135, 330], "to": [-135, 330], "spacing": 6},
+    {"model": "Fence", "from": [-135, 330], "to": [-330, 135], "spacing": 6},
+    {"model": "Fence", "from": [-330, 135], "to": [-330, -16], "spacing": 6},
+    {"model": "Fence", "from": [-330, -52], "to": [-330, -64], "spacing": 6},
+    {"model": "Fence", "from": [-330, -88], "to": [-330, -135], "spacing": 6},
+
+    {"model": "StreetLamp", "from": [-2480, -60], "to": [-240, -60], "spacing": 60, "yaw": 90},
+    {"model": "StreetLamp", "from": [-2324, -290], "to": [-2324, -60], "spacing": 45, "yaw": 180},
+    {"model": "StreetLamp", "from": [-2324, 45], "to": [-2324, 480], "spacing": 45, "yaw": 180},
+    {"model": "StreetLamp", "from": [-2240, -285], "to": [-2240, -160], "spacing": 25, "yaw": 180},
+    {"model": "StreetLamp", "from": [-2700, -295], "to": [-2700, -120], "spacing": 29, "yaw": 180},
+    {"model": "StreetLamp", "from": [-1494, 60], "to": [-1494, 1600], "spacing": 110, "yaw": 180}
+  ],
+  "ground": {
+    "comment": "Painted on the terrain (Tools/Content/make_site_ground.py): lines with a width, arcs (centre x, y, radius, from, to in degrees) and areas.",
+    "centre": [-1150, 450],
+    "size": 4096,
+    "lamps": [[-2480, 60, 45, 0.7], [-2490, 10, 30, 0.6], [-2490, 110, 30, 0.6], [-2370, -230, 22, 0.8], [-2575, 430, 22, 0.8], [-1500, 1735, 30, 1.0],
+      [-215, 165, 20, 1.0], [235, 160, 20, 1.0], [-197, -150, 20, 1.0]],
+    "asphalt": [
+      {"line": [[-2330, -75], [-330, -75], [-170, -75]], "width": 8},
+      {"arc": [0, 0, 170, 206, 530], "width": 7},
+      {"line": [[-170, 10], [-200, 20], [-250, 120], [-245, 165]], "width": 6},
+      {"line": [[147, 85], [215, 125], [262, 130]], "width": 6},
+      {"line": [[-152, -75], [-160, -110], [-160, -165]], "width": 6},
+      {"line": [[-2330, -330], [-2330, 520]], "width": 8},
+      {"line": [[-2330, 500], [-2590, 500]], "width": 8},
+      {"line": [[-2330, -320], [-2860, -320], [-2860, 260], [-2700, 260]], "width": 8},
+      {"line": [[-1500, -75], [-1500, 1640]], "width": 7},
+      {"line": [[-2330, -330], [-2330, -1580]], "width": 8},
+      {"area": [[-2318, -290], [-2240, -290], [-2240, -170], [-2318, -170]]},
+      {"area": [[-2850, -300], [-2700, -300], [-2700, -130], [-2850, -130]]},
+      {"area": [[-2570, 400], [-2480, 400], [-2480, 470], [-2570, 470]]}
+    ],
+    "gravel": [
+      {"line": [[-190, -27], [-2240, -27], [-2420, 22], [-2545, 29]], "width": 9},
+      {"line": [[-190, -41], [-2240, -41], [-2425, 8], [-2545, 15]], "width": 9},
+      {"line": [[-2420, 22], [-2470, 80], [-2545, 91]], "width": 12},
+      {"area": [[-110, 110], [110, 110], [110, 150], [-110, 150]]},
+      {"area": [[-60, -160], [60, -160], [60, -108], [-60, -108]]},
+      {"area": [[-1540, 1775], [-1460, 1775], [-1440, 1850], [-1560, 1850]]}
+    ],
+    "concrete": [
+      {"area": [[-235, 145], [-195, 145], [-195, 185], [-235, 185]]},
+      {"area": [[215, 140], [255, 140], [255, 180], [215, 180]]},
+      {"area": [[-224, -166], [-170, -166], [-170, -134], [-224, -134]]},
+      {"area": [[-2545, -20], [-2450, -20], [-2450, 140], [-2545, 140]]},
+      {"area": [[-2675, -150], [-2535, -150], [-2535, 135], [-2675, 135]]},
+      {"area": [[-2425, -285], [-2365, -285], [-2365, -175], [-2425, -175]]},
+      {"area": [[-2690, 385], [-2585, 385], [-2585, 475], [-2690, 475]]},
+      {"area": [[-1530, 1660], [-1470, 1660], [-1470, 1775], [-1530, 1775]]}
+    ],
+    "mowed": [
+      {"area": [[-340, -139], [-139, -340], [139, -340], [340, -139], [340, 139], [139, 340], [-139, 340], [-340, 139]]},
+      {"line": [[-330, -50], [-2330, -50]], "width": 90},
+      {"area": [[-2900, -360], [-2200, -360], [-2200, 560], [-2900, 560]]},
+      {"line": [[-1500, -75], [-1500, 1640]], "width": 26},
+      {"area": [[-1620, 1600], [-1380, 1600], [-1380, 1880], [-1620, 1880]]},
+      {"line": [[-2330, -330], [-2330, -1580]], "width": 26}
+    ]
+  },
+  "tower": {"at": [-21, 0, 12], "storey": 8, "clearance": 4, "armLength": 10.5},
+  "holdDowns": {"count": 4, "top": 14}
+}

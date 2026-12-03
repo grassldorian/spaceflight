@@ -187,7 +187,7 @@ void APlanetSimGameMode::StartPlay()
 	struct FFrameAverage
 	{
 		int32 Frames = 0;
-		double Seconds = 0.0, GameThread = 0.0, RenderThread = 0.0, Gpu = 0.0;
+		double Seconds = 0.0, GameThread = 0.0, RenderThread = 0.0, Gpu = 0.0, Worst = 0.0;
 		FTSTicker::FDelegateHandle Handle;
 	};
 	TSharedRef<FFrameAverage> Average = MakeShared<FFrameAverage>();
@@ -195,6 +195,7 @@ void APlanetSimGameMode::StartPlay()
 		Average->Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Average](float DeltaTime) {
 			++Average->Frames;
 			Average->Seconds += FApp::GetDeltaTime();
+			Average->Worst = FMath::Max(Average->Worst, FApp::GetDeltaTime());
 			Average->GameThread += FPlatformTime::ToMilliseconds(GGameThreadTime);
 			Average->RenderThread += FPlatformTime::ToMilliseconds(GRenderThreadTime);
 			Average->Gpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
@@ -246,9 +247,9 @@ void APlanetSimGameMode::StartPlay()
 		// Frame timing before the shot, for performance checks.
 		FTSTicker::GetCoreTicker().RemoveTicker(Average->Handle);
 		const double Frames = FMath::Max(Average->Frames, 1);
-		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms; mean of %d frames)"),
+		UE_LOG(LogPlanetSim, Display, TEXT("Frame %.1f ms (game thread %.1f ms, render thread %.1f ms, GPU %.1f ms; mean of %d frames, slowest %.0f ms)"),
 			Average->Frames > 0 ? Average->Seconds * 1000.0 / Frames : FApp::GetDeltaTime() * 1000.0, Average->GameThread / Frames,
-			Average->RenderThread / Frames, Average->Gpu / Frames, Average->Frames);
+			Average->RenderThread / Frames, Average->Gpu / Frames, Average->Frames, Average->Worst * 1000.0);
 		if (const AVessel* Vessel = GetVessel())
 		{
 			UE_LOG(LogPlanetSim, Display, TEXT("Vessel at Mach %.2f, %.1f kPa, vapour %.2f in %d collars"), Vessel->GetConditions().Mach,

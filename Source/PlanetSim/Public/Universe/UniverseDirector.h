@@ -19,6 +19,7 @@ class AFxManager;
 class AAuroraActor;
 class ASkyActor;
 class ALaunchPadActor;
+class ASiteActor;
 class UPostProcessComponent;
 class AMapView;
 class AVessel;
@@ -257,6 +258,9 @@ public:
 	bool IsMapActive() const { return bMapActive; }
 	AMapView* GetMapView() const { return MapView; }
 	// Particle effects for the world.
+	ASiteActor* GetSite() const { return Site; }
+	// How far a vessel's lowest point is above the pad (m), and how far it is from the pad's middle.
+	bool GetPadClearance(const AVessel& Vessel, double& OutAbove, double& OutAside) const;
 	AFxManager* GetFx() const { return Fx; }
 
 	// --- Saves: Saved/Saves/<Name>.json
@@ -367,6 +371,7 @@ private:
 	// The clouds' drift (body-fixed km, wrapped) and the UT it was last advanced to.
 	FVector CloudDriftKm = FVector::ZeroVector;
 	FVector CloudWindDirection = FVector(1.0, 0.0, 0.0);
+	FVector GroundWindWorld = FVector::ZeroVector;  // cm/s at the ground where the camera is: what smoke drifts with
 	double CloudDriftUt = -1.0;
 	bool bCityLightsSet = false;
 	// How much of the Sun the camera sees, smoothed (bodies, the vessel, air and cloud in the way).
@@ -391,6 +396,12 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<ALaunchPadActor> LaunchPad;
+
+	// The launch complex round it.
+	UPROPERTY()
+	TObjectPtr<ASiteActor> Site;
+	TWeakObjectPtr<AVessel> SiteVessel;  // the one its tower was built for
+	double SiteTime = 0.0;
 
 	UPROPERTY()
 	TObjectPtr<AMapView> MapView;

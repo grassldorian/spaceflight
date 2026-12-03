@@ -32,6 +32,7 @@
 #include "FX/FxManager.h"
 #include "Planets/CelestialBodyActor.h"
 #include "Planets/LaunchPadActor.h"
+#include "Planets/SiteActor.h"
 #include "Planets/PlanetWeather.h"
 #include "Planets/AuroraActor.h"
 #include "Planets/SkyActor.h"
@@ -99,6 +100,7 @@ namespace UniverseDirectorPrivate
 	}
 
 	constexpr double LostAltitude = -200.0;     // m
+	constexpr double SiteVisibleFrom = 60000.0; // m: the launch complex is drawn from this far
 	constexpr double WarpLeadSeconds = 60.0;    // warp-to-node stops this long before the burn starts
 
 	// Below this altitude the frame rotates with the body (pad and ground stand still).
@@ -284,6 +286,10 @@ void AUniverseDirector::InitializeAtLaunchSite(double LatitudeDeg, double Longit
 
 	LaunchPad = GetWorld()->SpawnActor<ALaunchPadActor>(Params);
 	LaunchPad->Setup(astro::BodyId::Earth, Latitude, Longitude);
+
+	Site = GetWorld()->SpawnActor<ASiteActor>(Params);
+	Site->Setup(astro::BodyId::Earth, Latitude, Longitude);
+	EarthActor->SetSite(*Site);
 
 	MapView = GetWorld()->SpawnActor<AMapView>(Params);
 	MapView->SetDirector(this);
@@ -720,6 +726,8 @@ void AUniverseDirector::UpdateClouds(double Ut, bool bAtmosphereVisible)
 				{
 					CloudWindDirection = Wind.GetSafeNormal();
 				}
+				GroundWindWorld = Earth.TransformVectorNoScale(PlanetSim::DirectionToUnreal(astro::Vec3d(CloudWindDirection.X, CloudWindDirection.Y, CloudWindDirection.Z)))
+					* (100.0 * FMath::Max(Air.surfaceWind, 1.5) * (1.0 - FMath::SmoothStep(2.0, 12.0, CameraAltitudeKm)));
 				if (CloudDriftUt >= 0.0)
 				{
 					constexpr double WrapKm = 5400.0;  // where every noise of the clouds repeats (see Clouds.ush)
@@ -1218,7 +1226,8 @@ void AUniverseDirector::PostPhysicsTick(float DeltaSeconds)
 	if (Fx && ActiveVesselActor && !bOnRails && GetActiveVessel()->IsSimulatingPhysics())
 	{
 		const FAtmosphereState Air = GetAtmosphereState(ActiveVesselActor);
-		Fx->SetEnvironment(GetActiveVessel()->GetPhysicsLinearVelocity() - Air.AirVelocityWorld * PlanetSim::UnrealUnitsPerMeter,
+		const FVector Wind = Frame.Body() == astro::BodyId::Earth ? GroundWindWorld : FVector::ZeroVector;
+		Fx->SetEnvironment(GetActiveVessel()->GetPhysicsLinearVelocity() - Air.AirVelocityWorld * PlanetSim::UnrealUnitsPerMeter + Wind,
 			(ActiveVesselActor->GetCenterOfMassWorld() - Air.BodyCentreWorld).GetSafeNormal());
 	}
 }
@@ -1752,6 +1761,22 @@ FAtmosphereState AUniverseDirector::GetAtmosphereState(const AVessel* Vessel) co
 	return Air;
 }
 
+bool AUniverseDirector::GetPadClearance(const AVessel& Vessel, double& OutAbove, double& OutAside) const
+{
+	if (!Site || !LaunchPad || LaunchPad->IsHidden())
+	{
+		return false;
+	}
+	const FTransform Pad = LaunchPad->GetActorTransform();
+	const FVector Middle = Pad.GetLocation();
+	const FVector Up = Pad.GetUnitAxis(EAxis::Z);
+	const FVector Origin = Vessel.GetHull()->GetComponentLocation() - Middle;
+	const double High = FVector::DotProduct(Origin, Up);
+	OutAside = (Origin - Up * High).Size() / PlanetSim::UnrealUnitsPerMeter;
+	OutAbove = High / PlanetSim::UnrealUnitsPerMeter - 0.5 * ALaunchPadActor::TopHeight + Vessel.GetModel().MinZ();
+	return true;
+}
+
 const terrain::TerrainModel* AUniverseDirector::GetTerrain(astro::BodyId Body) const
 {
 	const UTerrainSubsystem* Terrains = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTerrainSubsystem>() : nullptr;
@@ -2098,6 +2123,30 @@ void AUniverseDirector::UpdateScene()
 			LaunchPad->SetActorLocationAndRotation(PlanetSim::ToUnreal(Local), PlanetSim::RotationToUnreal(Rotation), false, nullptr,
 				ETeleportType::TeleportPhysics);
 		}
+	}
+
+	if (Site)
+	{
+		const astro::BodyId SiteBody = Site->GetBody();
+		const astro::Mat3d BodyRotation = astro::BodyFixedToEcliptic(SiteBody, Ut);
+		const astro::Vec3d Local = ToLocal(astro::BodyStateRelativeTo(SiteBody, Frame.Body(), Ut).position + BodyRotation * Site->GetBodyFixedPosition());
+		const bool bFar = astro::Distance(Local, PlanetSim::ToAstro(Camera)) > SiteVisibleFrom;
+		Site->SetActorHiddenInGame(bFar);
+		if (!bFar)
+		{
+			Site->SetActorLocationAndRotation(PlanetSim::ToUnreal(Local), PlanetSim::RotationToUnreal(AxesT * BodyRotation * Site->GetBodyFixedAxes()), false, nullptr,
+				ETeleportType::TeleportPhysics);
+			double Above = 0.0, Aside = 0.0;
+			const bool bKnown = ActiveVesselActor && GetPadClearance(*ActiveVesselActor, Above, Aside);
+			if (bKnown && SiteVessel != ActiveVesselActor && Aside < 3.0 && FMath::Abs(Above) < 0.15)
+			{
+				SiteVessel = ActiveVesselActor;
+				Site->FitTo(&ActiveVesselActor->GetModel());
+			}
+			Site->UpdateArms(bKnown && SiteVessel == ActiveVesselActor ? FMath::Max(Above, Aside - 3.0) : 0.0, FMath::Clamp(Ut - SiteTime, 0.0, 1.0));
+		}
+		SiteTime = Ut;
+		Site->UpdateLights(Site->SunElevation(Ut), GetWorld()->GetTimeSeconds());
 	}
 
 	// Sunlight travels from the Sun towards the frame origin.

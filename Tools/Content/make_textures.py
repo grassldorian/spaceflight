@@ -25,7 +25,8 @@ OUTPUT = os.path.join(ROOT, 'Data', 'Raw', 'derived', 'Surfaces')
 SIZE = 1024
 
 SETS = ['Ground091', 'Rock030', 'Ground097', 'Rock029', 'Grass004', 'Ground054', 'Snow006',
-        'MetalPlates017A', 'Metal009', 'Styrofoam004', 'Tiles140', 'Concrete034']
+        'MetalPlates017A', 'Metal009', 'Styrofoam004', 'Tiles140', 'Concrete034',
+        'CorrugatedSteel005', 'PaintedMetal012', 'Asphalt031', 'Gravel043', 'Concrete031', 'MetalWalkway010', 'MetalPlates006', 'Bricks105']
 
 
 def find(folder, suffix):

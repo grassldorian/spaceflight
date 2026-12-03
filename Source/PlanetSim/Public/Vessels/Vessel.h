@@ -252,6 +252,15 @@ public:
 	UFUNCTION(Exec)
 	void PsWeather(float DayOffset);
 
+	// Moves the clock to when the Sun next stands that high over the launch pad (rising if Morning is above 0, else
+	// setting) and puts the craft back on it. With MaxCover above 0: on a day when less of the sky is clouded than that.
+	UFUNCTION(Exec)
+	void PsPadTime(float SunElevationDeg, float Morning, float MaxCover);
+
+	// Hangs the vessel in the air by the launch site, so many metres east, north and up from the pad.
+	UFUNCTION(Exec)
+	void PsSite(float East, float North, float Up);
+
 	// Aurora from 0 (quiet) to 1 (a great storm); below 0: what the time says.
 	UFUNCTION(Exec)
 	void PsAurora(float Activity);

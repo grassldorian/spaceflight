@@ -36,6 +36,10 @@ $shots = [ordered]@{
     'canopy'         = @{ Commands = 'PsCraft Capsule;PsLandSunlit Earth 40 2500;PsStage;PsCameraFocus 24;PsCamera 75 -14 30;PsHud 0'; Delay = 16 }
     'lander'         = @{ Commands = 'PsCraft Lander;PsOrbit 300;PsCamera 16 -10 30;PsHud 0'; Delay = 8 }
     'liftoff'        = @{ Commands = 'PsAscent 200;PsCamera 120 -4 40;PsHud 0'; Delay = 9 }
+    'ignition'       = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -25;PsCamera 75 6 35;PsHud 0'; Delay = 5 }
+    'padfire'        = @{ Commands = 'PsPadTime 25 1 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 7 }
+    'padfirenight'   = @{ Commands = 'PsPadTime -12 0 0.5;PsAscent 200;PsCameraFocus -20;PsCamera 160 8 20;PsHud 0'; Delay = 7 }
+    'vents'          = @{ Commands = 'PsPadTime 25 1 0.5;PsCameraFocus 12;PsCamera 34 4 20;PsHud 0'; Delay = 10 }
     'ascent'         = @{ Commands = 'PsAscent 200;PsWarp 3'; Delay = 150 }
     'plumeclose'     = @{ Commands = 'PsAscent 200;PsCameraFocus -45;PsCamera 55 -4 70;PsHud 0'; Delay = 7 }
     'maxq'           = @{ Commands = 'PsAscent 200;PsWarp 2;PsCameraFocus -10;PsCamera 70 -4 60'; Delay = 44 }
@@ -85,6 +89,19 @@ $shots = [ordered]@{
     'earthhigh'      = @{ Commands = 'PsOrbit 12000;PsCamera 80 0 0;PsLook Earth 26;PsHud 0'; Delay = 8 }
     'earthfar'       = @{ Commands = 'PsOrbit 45000;PsCamera 80 0 0;PsLook Earth 12;PsHud 0'; Delay = 8 }
     'cloudtops'      = @{ Commands = 'ps.HoverVessel 1;PsGoToWeather cumulus 35000 0;PsCamera 60 30 0;PsHud 0'; Delay = 10 }
+    'complex'        = @{ Commands = 'PsCameraFocus -10;PsCamera 210 14 50;PsHud 0'; Delay = 25 }
+    'complexlow'     = @{ Commands = 'PsCameraFocus -18;PsCamera 95 3 130;PsHud 0'; Delay = 25 }
+    'table'          = @{ Commands = 'PsCameraFocus -26;PsCamera 34 18 60;PsHud 0'; Delay = 25 }
+    'crewarm'        = @{ Commands = 'PsCameraFocus 22;PsCamera 34 12 60;PsHud 0'; Delay = 25 }
+    'complexhigh'    = @{ Commands = 'PsCamera 900 28 60;PsHud 0'; Delay = 25 }
+    'complexday'     = @{ Commands = 'PsPadTime 35 1 0.5;PsCameraFocus -10;PsCamera 210 14 130;PsHud 0'; Delay = 25 }
+    'spacenight'     = @{ Commands = 'PsPadTime -8 0 0.6;PsCraft Capsule;ps.HoverVessel 1;PsSite -1980 -330 120;PsCamera 40 6 0;PsCameraBearing 300;PsHud 0'; Delay = 25 }
+    'scrub'          = @{ Commands = 'PsPadTime 35 0 0.5;PsCraft Capsule;ps.HoverVessel 1;PsSite -830 -285 9;PsCamera 26 9 0;PsCameraBearing 165;PsHud 0'; Delay = 25 }
+    'complexnight'   = @{ Commands = 'PsPadTime -8 0 0.6;PsCameraFocus -10;PsCamera 210 8 50;PsHud 0'; Delay = 25 }
+    'complexdusk'    = @{ Commands = 'PsPadTime 2 0 0.6;PsCameraFocus -10;PsCamera 230 6 100;PsHud 0'; Delay = 25 }
+    'spacecenter'    = @{ Commands = 'PsPadTime 40 1 0.5;PsCraft Capsule;ps.HoverVessel 1;PsSite -1980 -330 120;PsCamera 40 6 0;PsCameraBearing 300;PsHud 0'; Delay = 25 }
+    'spacecenterup'  = @{ Commands = 'PsPadTime 40 1 0.5;PsCraft Capsule;ps.HoverVessel 1;PsSite -3500 1100 450;PsCamera 40 16 0;PsCameraBearing 112;PsHud 0'; Delay = 25 }
+    'teststand'      = @{ Commands = 'PsPadTime 30 0 0.5;PsCraft Capsule;ps.HoverVessel 1;PsSite -1420 1790 30;PsCamera 30 4 0;PsCameraBearing 222;PsHud 0'; Delay = 25 }
     'padterrain'     = @{ Commands = 'PsCamera 2500 25 90;PsHud 0'; Delay = 8 }
     'moonlanding'    = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 4;PsCamera 30 12 60;PsHud 0'; Delay = 10 }
     'moonsun'        = @{ Commands = 'PsCraft Lander;PsLand -3.0128 -23.4219 4;PsCamera 30 5 0;PsLook Sun 0;PsHud 0'; Delay = 10 }
