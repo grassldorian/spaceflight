@@ -1,10 +1,10 @@
-# Runs the game until the volumetric cloud shaders have compiled, then closes it.
+# Runs the game until the clouds are drawn (their shaders have compiled), then closes it.
 #
 #   powershell -ExecutionPolicy Bypass -File Tools\warm_shaders.ps1
 #
-# Needed after editing Shaders\Public\Clouds.ush or running `ue.ps1 content`: the first
-# compile takes 10-20 minutes and shots taken before it finishes show no clouds. Prints the
-# material's compile errors if there are any.
+# Useful after editing Shaders\Private\Cloud*.us? or running `ue.ps1 content`: shots taken before
+# they have compiled show no clouds. Prints compile errors if there are any. (The old volumetric
+# clouds, ps.NewClouds 0, took 10-20 minutes; ours take a few.)
 param([int]$TimeoutMinutes = 55)
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -21,7 +21,7 @@ $log = Join-Path $root 'Saved\Logs\PlanetSim.log'
 $started = Get-Date
 $process = Start-Process -FilePath $editor -PassThru -ArgumentList @("`"$root\PlanetSim.uproject`"", '/Engine/Maps/Entry?mode=flight?craft=Orbiter2',
     '-game', '-windowed', '-ResX=960', '-ResY=540', '-unattended', '-PsCommands="PsQuality 1"')
-$pattern = 'Clouds: shaders ready|M_VolumetricClouds:|Failed to compile Material'
+$pattern = 'Clouds near the camera: ready 1|Clouds: shaders ready|M_VolumetricClouds:|Failed to compile'
 $found = $false
 while (-not $process.HasExited -and ((Get-Date) - $started).TotalMinutes -lt $TimeoutMinutes) {
     Start-Sleep -Seconds 15

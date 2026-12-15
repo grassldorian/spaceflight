@@ -38,11 +38,69 @@ VIEWS = {
     'cirrus': dict(alt=40, pitch=40, bearing=200, fov=80),
 }
 
+# The cloud layer (--lab layer.hlsl, CloudLayer.ush) on the home planet, at 1/5 scale.
+HOME = dict(radius=1274.2, frames=4)
+LAYER_VIEWS = {
+    'low': dict(lat=-2, lon=-62, alt=150000, pitch=-40, bearing=90, fov=60, sunel=40, sunaz=150),   # low orbit, horizon (reference 1)
+    'nadir': dict(lat=-2, lon=-62, alt=150000, pitch=-80, bearing=90, fov=60, sunel=40, sunaz=150),
+    'high': dict(lat=-25, lon=0, alt=900000, pitch=-62, bearing=0, fov=55, sunel=30, sunaz=250),   # higher up (reference 2)
+    'terminator': dict(lat=-25, lon=0, alt=900000, pitch=-62, bearing=0, fov=55, sunel=6, sunaz=260),
+    'dusk': dict(lat=-2, lon=-62, alt=150000, pitch=-36, bearing=250, fov=60, sunel=6, sunaz=250),
+    'globe': dict(lat=-10, lon=-30, alt=4000000, pitch=-90, bearing=0, fov=40, sunel=50, sunaz=200),
+    'climb': dict(lat=28.6, lon=-80.6, alt=30000, pitch=-10, bearing=90, fov=60, sunel=35, sunaz=150),
+    'storms': dict(cyclone=1, lat=-6, lon=0, alt=500000, pitch=-45, bearing=0, fov=55, sunel=40, sunaz=70),
+    # The volumetric clouds on the same field (--lab lab.hlsl with CloudVolume.ush after CloudLayer.ush).
+    'vground': dict(lat=-2, lon=-62, alt=40, pitch=12, bearing=120, fov=70, sunel=40, sunaz=150),
+    'vabove': dict(lat=-2, lon=-62, alt=6000, pitch=-18, bearing=120, fov=60, sunel=40, sunaz=150),
+    'vclimb': dict(lat=-2, lon=-62, alt=30000, pitch=-40, bearing=90, fov=60, sunel=40, sunaz=150, trace=200),
+}
+for k, v in LAYER_VIEWS.items():
+    VIEWS['home' + k] = dict(HOME, **v)
+
 
 def untile(path, tiles_x, tiles_y, n):
     image = np.asarray(Image.open(path).convert('RGBA'))
     z = [image[(k // tiles_x) * n:(k // tiles_x + 1) * n, (k % tiles_x) * n:(k % tiles_x + 1) * n] for k in range(n)]
     return np.stack(z)  # z, y, x, channel
+
+
+def ground_map(path):
+    """The home planet's colour faces as one equirectangular map (4096 x 2048 RGBA8, sRGB), for the layer views."""
+    faces = [os.path.join(ROOT, 'Data', 'Raw', 'derived', 'Earth', f'color_f{i}.png') for i in range(6)]
+    if not all(os.path.exists(f) for f in faces):
+        return
+    if os.path.exists(path) and os.path.getmtime(path) > max(os.path.getmtime(f) for f in faces):
+        return
+    Image.MAX_IMAGE_PIXELS = None
+    w, h = 4096, 2048
+    lon = ((np.arange(w) + 0.5) / w * 2 - 1) * np.pi
+    lat = (0.5 - (np.arange(h) + 0.5) / h) * np.pi
+    lon, lat = np.meshgrid(lon, lat)
+    d = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+    # TerrainCore/CubeSphere.cpp: normal, axisU, axisV of each face.
+    axes = [((1, 0, 0), (0, 1, 0), (0, 0, 1)), ((-1, 0, 0), (0, -1, 0), (0, 0, 1)), ((0, 1, 0), (-1, 0, 0), (0, 0, 1)),
+            ((0, -1, 0), (1, 0, 0), (0, 0, 1)), ((0, 0, 1), (0, 1, 0), (-1, 0, 0)), ((0, 0, -1), (0, 1, 0), (1, 0, 0))]
+    a = np.abs(d)
+    face = np.where((a[..., 0] >= a[..., 1]) & (a[..., 0] >= a[..., 2]), np.where(d[..., 0] >= 0, 0, 1),
+                    np.where(a[..., 1] >= a[..., 2], np.where(d[..., 1] >= 0, 2, 3), np.where(d[..., 2] >= 0, 4, 5)))
+    out = np.zeros((h, w, 4), np.uint8)
+    out[..., 3] = 255
+    for i, (n, u, v) in enumerate(axes):
+        m = face == i
+        if not m.any():
+            continue
+        im = Image.open(faces[i]).convert('RGB')
+        im = im.reduce(max(1, im.size[0] // 2048))
+        img = np.asarray(im)
+        size = img.shape[0]
+        dm = d[m]
+        along = dm @ np.array(n, float)
+        fu = np.arctan(dm @ np.array(u, float) / along) / (np.pi / 4)
+        fv = np.arctan(dm @ np.array(v, float) / along) / (np.pi / 4)
+        x = np.clip(((fu + 1) * 0.5 * size).astype(int), 0, size - 1)
+        y = np.clip(((1 - fv) * 0.5 * size).astype(int), 0, size - 1)
+        out[..., :3][m] = img[y, x]
+    out.tofile(path)
 
 
 def build():
@@ -57,7 +115,7 @@ def build():
     if os.path.exists(exe) and os.path.getmtime(exe) > max(os.path.getmtime(f) for f in files + [source]):
         return exe
     with open(os.path.join(OUT, 'build.rsp'), 'w') as f:
-        f.write('\n'.join(['/nologo', '/std:c++20', '/EHsc', '/O2', '/MD', f'/I"{src}/WeatherCore/Public"',
+        f.write('\n'.join(['/nologo', '/std:c++20', '/EHsc', '/O2', '/MD', '/MP', f'/I"{src}/WeatherCore/Public"',
                            f'/I"{src}/TerrainCore/Public"', f'/I"{src}/AstroCore/Public"',
                            '/Fecloudlab.exe', f'"{source}"'] + [f'"{x}"' for x in files]))
     bat = os.path.join(OUT, 'build.bat')
@@ -86,6 +144,11 @@ def main():
     size = Image.open(detail).size
     n = {256: 32, 512: 64, 1024: 64}[size[0]]
     untile(detail, size[0] // n, size[1] // n, n).tofile(os.path.join(OUT, 'detail.raw'))
+    patterns = os.path.join(args.noise, 'cloud_patterns.png')
+    if os.path.exists(patterns):
+        untile(patterns, 16, 8, 128).tofile(os.path.join(OUT, 'patterns.raw'))
+    if any(v.startswith('home') for v in args.views):
+        ground_map(os.path.join(OUT, 'ground.raw'))
     pictures = []
     for spec in args.views:
         view, _, extra = spec.partition(':')

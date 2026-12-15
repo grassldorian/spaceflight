@@ -79,9 +79,9 @@ ASTRO_TEST("Frame/ToBci and FromBci round-trip in both modes") {
 
 ASTRO_TEST("Frame/rotating frame keeps the launch site still and gives ~9.79 m/s^2 down") {
     const ReferenceFrame frame = CapeRotatingFrame();
-    // The origin (pad) moves with the ground at ~408 m/s in BCI but stays at rest in the frame.
+    // The origin (pad) moves with the ground at ~183 m/s in BCI but stays at rest in the frame.
     const StateVector pad = frame.ToBci({}, kStartUt);
-    ASTRO_CHECK_NEAR(pad.velocity.Length(), 408.3, 0.5);
+    ASTRO_CHECK_NEAR(pad.velocity.Length(), 408.3 * kTimeScale, 0.3);
     const FrameState later = frame.FromBci(frame.ToBci({}, kStartUt + 3600.0), kStartUt + 3600.0);
     ASTRO_CHECK_NEAR(later.position.Length(), 0.0, 1e-6);
 
@@ -116,8 +116,8 @@ ASTRO_TEST("Frame/free-fall frame: origin feels nothing, nearby bodies follow Ke
     const Orbit exact = Orbit::FromStateVector(frame.ToBci(start, kStartUt), GetBody(BodyId::Earth).mu, kStartUt);
     ASTRO_CHECK_NEAR(Distance(frame.ToBci(end, kStartUt + duration).position, exact.StateAt(kStartUt + duration).position),
                      0.0, 1e-3);
-    // Tidal accelerations are tiny: ~1e-6 s^-2 per metre of offset.
-    ASTRO_CHECK(frame.Acceleration(start, kStartUt).Length() < 2e-3);
+    // Tidal accelerations are tiny: ~5e-6 s^-2 per metre of offset.
+    ASTRO_CHECK(frame.Acceleration(start, kStartUt).Length() < 1e-2);
 }
 
 ASTRO_TEST("Frame/re-centring keeps every object's true state") {
@@ -182,16 +182,16 @@ ASTRO_TEST("Frame/switching modes keeps axes and true states continuous") {
 }
 
 ASTRO_TEST("Frame/changing body converts states between Earth and Moon") {
-    const double t = kStartUt + 86400.0;
+    const double t = kStartUt + kSecondsPerDay;
     const StateVector moon = BodyStateRelativeToParent(BodyId::Moon, t);
-    // A vessel 30,000 km from the Moon's centre, moving 300 m/s relative to it.
-    const StateVector vesselGeocentric{moon.position + Vec3d{3.0e7, 0.0, 0.0}, moon.velocity + Vec3d{0.0, 300.0, 0.0}};
+    // A vessel 6,000 km from the Moon's centre, moving 300 m/s relative to it.
+    const StateVector vesselGeocentric{moon.position + Vec3d{6.0e6, 0.0, 0.0}, moon.velocity + Vec3d{0.0, 300.0, 0.0}};
     const ReferenceFrame earthFrame = ReferenceFrame::MakeFreeFall(BodyId::Earth, vesselGeocentric, Mat3d::Identity(), t);
     const ReferenceFrame moonFrame = earthFrame.WithBody(BodyId::Moon, {}, t);
 
     ASTRO_CHECK(moonFrame.Body() == BodyId::Moon);
     const StateVector selenocentric = moonFrame.ToBci({}, t);
-    ASTRO_CHECK_NEAR(Distance(selenocentric.position, {3.0e7, 0.0, 0.0}), 0.0, 1e-4);
+    ASTRO_CHECK_NEAR(Distance(selenocentric.position, {6.0e6, 0.0, 0.0}), 0.0, 1e-4);
     ASTRO_CHECK_NEAR(Distance(selenocentric.velocity, {0.0, 300.0, 0.0}), 0.0, 1e-9);
 
     const StateVector earthRelMoon = BodyStateRelativeTo(BodyId::Earth, BodyId::Moon, t);

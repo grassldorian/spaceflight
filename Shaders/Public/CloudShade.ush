@@ -1,0 +1,50 @@
+// The shadows of the clouds near the camera (PlanetSimShaders/CloudPass.cpp draws them, ShadeCS in
+// CloudGrid.usf): how much cloud a sunbeam has gone through when it reaches the sea's level.
+//   Map:    four squares round the camera, 2 x 2, each 2.5 times as wide as the one before: x the cloud
+//           in the beam (optical depth), y its mean height, z how far it spreads round that (km)
+//   Frames: a row for each: east and its middle, north and its middle, zenith and its width (km; 0: none yet),
+//           how much of it to show and round which place in it (where the camera is, in widths from the middle)
+//   Turn:   cosine and sine of how far the wind has carried the clouds round the planet
+// p: a place, body-fixed, km. Known: how much this map knows about it (0: too far away).
+#pragma once
+
+float PlanetSimNearCloudShade(float3 p, float3 sun, float Radius, float2 Turn, Texture2D Map, SamplerState Smooth, Texture2D Frames, out float Known)
+{
+    Known = 0.0;
+    p.xy = float2(Turn.x * p.x + Turn.y * p.y, Turn.x * p.y - Turn.y * p.x);
+    sun.xy = float2(Turn.x * sun.x + Turn.y * sun.y, Turn.x * sun.y - Turn.y * sun.x);
+    float h = length(p) - Radius, b = dot(p, sun);
+    if (b <= 0.0 || h > 11.5)
+    {
+        return 1.0;
+    }
+    // Along the beam down to the sea's level.
+    float3 foot = p - sun * (b - sqrt(max(b * b - dot(p, p) + Radius * Radius, 0.0)));
+    float shade = 0.0;
+    [loop]
+    for (int level = 0; level < 4; ++level)
+    {
+        float4 zenith = Frames.Load(int3(2, level, 0));
+        [branch] if (zenith.w > 0.0 && dot(foot, zenith.xyz) > 0.0)
+        {
+            float4 east = Frames.Load(int3(0, level, 0)), north = Frames.Load(int3(1, level, 0));
+            float along = Radius / dot(foot, zenith.xyz);
+            float2 at = (float2(dot(foot, east.xyz), dot(foot, north.xyz)) * along - float2(east.w, north.w)) / zenith.w;
+            float3 shown = Frames.Load(int3(3, level, 0)).xyz;
+            float part = saturate((0.42 - max(abs(at.x - shown.y), abs(at.y - shown.z))) / 0.06) * shown.x * (1.0 - Known);
+            [branch] if (part > 0.0)
+            {
+                float3 cloud = Map.SampleLevel(Smooth, (at + 0.5 + float2(level & 1, level >> 1)) * 0.5, 0).xyz;
+                // Only what is higher than the place itself.
+                float above = saturate((cloud.y + 1.5 * cloud.z - h) / (3.0 * cloud.z + 0.1));
+                shade += part * exp(-0.35 * min(cloud.x * above, 14.0));
+                Known += part;
+            }
+        }
+        if (Known > 0.999)
+        {
+            break;
+        }
+    }
+    return Known > 0.0 ? shade / Known : 1.0;
+}

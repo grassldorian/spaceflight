@@ -91,7 +91,8 @@ namespace PlanetSim
 	//  - Auto exposure within a daylight-to-dusk range (EV100; the Sun here is 10 lux), so a
 	//    vessel in a planet's shadow doesn't brighten until every glow saturates;
 	//    local exposure keeps a bright plume and a dark sky readable together.
-	//  - Bloom and a faint lens flare around bright sources (sun, plumes, plasma).
+	//  - A little bloom round bright sources (sun, plumes, plasma): every pixel bleeds by it, so more
+	//    than this veils the whole picture.
 	//  - A filmic grade: a touch of contrast and saturation, a soft vignette, a hint
 	//    of chromatic fringing, gentle motion blur.
 	// The darkest picture the exposure opens up for. A black sky round a sunlit ship is no reason to:
@@ -130,7 +131,7 @@ namespace PlanetSim
 		S.LocalExposureDetailStrength = 1.0f;
 
 		S.bOverride_BloomIntensity = true;
-		S.BloomIntensity = 0.85f;
+		S.BloomIntensity = 0.4f;
 		S.bOverride_LensFlareIntensity = true;
 		S.LensFlareIntensity = 0.0f;  // its ghosts are flat discs; the starburst (M_SunGlare) replaces them
 		S.bOverride_LensFlareThreshold = true;
@@ -145,9 +146,9 @@ namespace PlanetSim
 		S.bOverride_ColorContrast = true;
 		S.ColorContrast = FVector4(1.05, 1.05, 1.05, 1.0);
 		S.bOverride_VignetteIntensity = true;
-		S.VignetteIntensity = 0.32f;
+		S.VignetteIntensity = 0.22f;
 		S.bOverride_SceneFringeIntensity = true;
-		S.SceneFringeIntensity = 0.12f;
+		S.SceneFringeIntensity = 0.05f;
 
 		S.bOverride_AmbientOcclusionIntensity = true;
 		S.AmbientOcclusionIntensity = 0.65f;

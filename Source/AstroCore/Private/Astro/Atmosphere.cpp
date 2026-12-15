@@ -166,9 +166,10 @@ AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude) {
     if (altitude > body.atmosphereHeight) {
         return {};
     }
+    const double real = altitude / kAirScale;
     switch (body.atmosphere) {
-        case AtmosphereModel::EarthUS76: return SampleUS76(altitude);
-        case AtmosphereModel::Mars: return SampleMars(altitude);
+        case AtmosphereModel::EarthUS76: return SampleUS76(real);
+        case AtmosphereModel::Mars: return SampleMars(real);
         case AtmosphereModel::None:
         default: return {};
     }

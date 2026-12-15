@@ -27,6 +27,7 @@ struct FSitePiece
 	FVector Place = FVector::ZeroVector;
 	double Yaw = 0.0;  // degrees, anticlockwise from above
 	double Scale = 1.0;
+	bool bOnRunway = false;    // Place is metres along the runway, left of it and above its paving (Planets/Runway.h)
 };
 
 // What Data/Sites/<name>.json holds.
@@ -85,6 +86,8 @@ public:
 	// Lamps, windows and floodlights come on as the Sun goes down; the red beacons blink. Seconds: any clock.
 	void UpdateLights(double SunElevationDeg, double Seconds);
 	double GetNightLevel() const { return NightLevel; }
+	// For a camera that exposes for the evening sky (the menu's): a share of the lights' usual strength.
+	void DimLights(double Share);
 	double GetRetraction() const { return Retraction; }
 	double GetTowerTop() const { return TowerTop; }
 	int32 GetUmbilicalCount() const { return Umbilicals.Num(); }
@@ -127,6 +130,7 @@ private:
 	TArray<TObjectPtr<UPointLightComponent>> TowerLamps;
 	TArray<double> FloodCandelas;  // of each of Floods, by night
 	double NightLevel = -1.0;
+	double LightShare = 1.0;
 	double BeaconLevel = -1.0;
 
 	struct FArm

@@ -40,7 +40,7 @@ std::map<std::string, double> options = {
     {"samples", 128}, {"emptystep", 1}, {"distmax", 20}, {"trace", 100}, {"lightsamples", 6}, {"lightkm", 5}, {"stop", 0.02},
     {"hours", 0}, {"extinction", 0.05}, {"ms", 0.5}, {"msocc", 0.25}, {"msecc", 0.5}, {"pixel", 0.0015}, {"detailtile", 2.4}, {"detail", 0.35},
     {"ao", 0}, {"exposure", 1.0}, {"low", -1}, {"depth", -1}, {"mid", -1}, {"high", -1}, {"base", -1}, {"u0", 0}, {"u1", 0}, {"u2", 0}, {"u3", 0},
-    {"sunel", -999}, {"sunaz", 200}, {"cyclone", 0}};
+    {"sunel", -999}, {"sunaz", 200}, {"cyclone", 0}, {"radius", 6371}};
 
 double opt(const char* name) { return options.at(name); }
 
@@ -119,10 +119,15 @@ int main(int argc, char** argv) {
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "D3D11 device");
 
-    // The shader: lab.hlsl with the game's cloud code in place of @CLOUDS@.
-    std::string source = readText(argv[2]);
+    // The shader: lab.hlsl with the game's cloud code in place of @CLOUDS@ (one file, or several separated by ';').
+    std::string source = readText(argv[2]), clouds;
+    for (std::string files = argv[1]; !files.empty();) {
+        const size_t semicolon = files.find(';');
+        clouds += readText(files.substr(0, semicolon)) + "\n";
+        files = semicolon == std::string::npos ? std::string() : files.substr(semicolon + 1);
+    }
     const std::string marker = "@CLOUDS@";
-    source.replace(source.find(marker), marker.size(), readText(argv[1]));
+    source.replace(source.find(marker), marker.size(), clouds);
     ID3DBlob *code = nullptr, *errors = nullptr;
     const ULONGLONG compileStart = GetTickCount64();
     const HRESULT hr = D3DCompile(source.data(), source.size(), "lab.hlsl", nullptr, nullptr, "Main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, 0, &code, &errors);
@@ -168,7 +173,7 @@ int main(int argc, char** argv) {
     date.month = 12;
     date.day = 1;
     date.hour = 15;
-    const double ut = astro::SecondsSinceJ2000FromCalendar(date) + 3600.0 * opt("hours");
+    const double ut = astro::ClockSeconds(astro::SecondsSinceJ2000FromCalendar(date)) + 3600.0 * opt("hours");
     std::vector<uint8_t> mapA, mapB;
     model.BuildMaps(ut, 1024, 512, mapA, mapB);
     if (!mapFile.empty()) {
@@ -193,8 +198,24 @@ int main(int argc, char** argv) {
     ID3D11SamplerState* samplers[2] = {};
     device->CreateSamplerState(&wrap, &samplers[0]);
     device->CreateSamplerState(&latLon, &samplers[1]);
-    ID3D11ShaderResourceView* views[4] = {volume(noiseDir + "/shape.raw", 128), volume(noiseDir + "/detail.raw", static_cast<UINT>(std::lround(std::cbrt(
-        static_cast<double>(readText(noiseDir + "/detail.raw").size()) / 4.0)))), map(mapA, 1024, 512), map(mapB, 1024, 512)};
+    // The cloud layer's patterns (128^3) and the planet's colours (equirectangular, 4096 x 2048, with mips), where cloudlab.py made them.
+    auto exists = [](const std::string& path) { return static_cast<bool>(std::ifstream(path)); };
+    auto mipped = [&](const std::string& path, UINT w, UINT h) {
+        const std::string data = readText(path);
+        D3D11_TEXTURE2D_DESC desc{w, h, 0, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0,
+            D3D11_RESOURCE_MISC_GENERATE_MIPS};
+        ID3D11Texture2D* texture = nullptr;
+        check(device->CreateTexture2D(&desc, nullptr, &texture), "2D texture");
+        context->UpdateSubresource(texture, 0, nullptr, data.data(), w * 4, 0);
+        ID3D11ShaderResourceView* view = nullptr;
+        check(device->CreateShaderResourceView(texture, nullptr, &view), "2D view");
+        context->GenerateMips(view);
+        return view;
+    };
+    ID3D11ShaderResourceView* views[6] = {volume(noiseDir + "/shape.raw", 128), volume(noiseDir + "/detail.raw", static_cast<UINT>(std::lround(std::cbrt(
+        static_cast<double>(readText(noiseDir + "/detail.raw").size()) / 4.0)))), map(mapA, 1024, 512), map(mapB, 1024, 512),
+        exists(noiseDir + "/patterns.raw") ? volume(noiseDir + "/patterns.raw", 128) : nullptr,
+        exists(noiseDir + "/ground.raw") ? mipped(noiseDir + "/ground.raw", 4096, 2048) : nullptr};
 
     const UINT width = static_cast<UINT>(opt("width")), height = static_cast<UINT>(opt("height"));
     D3D11_TEXTURE2D_DESC targetDesc{width, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
@@ -257,7 +278,7 @@ int main(int argc, char** argv) {
     const V right{forward.y * up.z - forward.z * up.y, forward.z * up.x - forward.x * up.z, forward.x * up.y - forward.y * up.x};
     const weather::WeatherSample here = model.Sample(opt("lat"), opt("lon"), ut);
     const V wind = east * here.windEast + north * here.windNorth;
-    const double radius = 6371.0 + opt("alt") / 1000.0;
+    const double radius = opt("radius") + opt("alt") / 1000.0;
 
     Constants c{};
     set(c.camera, radial.x * radius, radial.y * radius, radial.z * radius, std::tan(0.5 * opt("fov") * rad));
@@ -269,7 +290,7 @@ int main(int argc, char** argv) {
     set(c.light, opt("lightsamples"), opt("lightkm"), opt("stop"), opt("ao"));
     set(c.cloud, opt("extinction"), opt("ms"), opt("msocc"), opt("msecc"));
     set(c.noise, opt("pixel"), opt("detailtile"), opt("detail"), 100.0);
-    set(c.wind, wind.x, wind.y, wind.z, 0);
+    set(c.wind, wind.x, wind.y, wind.z, opt("radius"));
     set(c.user, opt("u0"), opt("u1"), opt("u2"), opt("u3"));
     const V centre = toward(cyclone.latitude, cyclone.longitude);
     set(c.cyclone, centre.x * core.reach, centre.y * core.reach, centre.z * core.reach, core.eye);
@@ -280,7 +301,7 @@ int main(int argc, char** argv) {
     device->CreateQuery(&stampDesc, &begin);
     device->CreateQuery(&stampDesc, &end);
     context->CSSetShader(shader, nullptr, 0);
-    context->CSSetShaderResources(0, 4, views);
+    context->CSSetShaderResources(0, 6, views);
     context->CSSetSamplers(0, 2, samplers);
     context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
     context->CSSetConstantBuffers(0, 1, &buffer);

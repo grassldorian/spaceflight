@@ -85,19 +85,34 @@ struct ChunkMesh {
     std::vector<float> normals;        // x, y, z per vertex, unit, body-fixed
     std::vector<float> uvs;            // face texture u, v per vertex
     std::vector<float> heights;        // terrain height per vertex (m, below zero under water)
-    // Per vertex RGBA: R water (one half at the shore, 0 to 1 across shoreWidth), G how much
-    // finer than the height data this chunk is (1 = the vertices, not the textures, should
-    // decide shading), B brightness variation (0.5 = none), A whether R draws the waterline
-    // (1) or the colour map does (0).
+    // Per vertex RGBA: R water (one half at the shore, 0 to 1 across shoreWidth), B brightness
+    // variation (0.5 = none), G the same as the parent chunk has it here, A whether R draws the
+    // waterline (1) or the colour map does (0).
     std::vector<uint8_t> colors;
+    // How the parent chunk, half as fine, shades each vertex' place: its normal (x, y, z). Beside a
+    // coarser chunk (CoarserNeighbours) the shader fades to it, so that the two meet without an edge.
+    std::vector<float> parentNormals;
+    // How much finer than the height data this chunk is, and its parent (1: the vertices, not the
+    // textures, decide the shading).
+    double nearWeight = 1.0;
+    double parentNearWeight = 1.0;
+    // Per vertex: the gullies there (GullyDetail), for the shader's finer octaves: the slope they
+    // follow next (x, y, z, body-fixed) and their strength.
+    std::vector<float> gullies;
     std::vector<uint32_t> indices;     // counter-clockwise seen from outside (right-handed axes)
     int surfaceVertexCount = 0;        // the rest are skirt vertices
     double shoreWidth = 0.0;           // m, see colors
+    double vertexSpacing = 0.0;        // m, the feature size the heights were taken at
     double minHeight = 0.0;            // surface height range of the chunk, m
     double maxHeight = 0.0;
 };
 
 TERRAINCORE_API void BuildChunkMesh(const TerrainModel& terrain, const ChunkKey& key, ChunkMesh& out);
+
+// Which neighbours of a chunk are coarser than it, among the chunks on display: bits 0-3 the sides
+// towards lower u, higher u, lower v, higher v; bits 4-7 the corners (low u, low v), (high, low),
+// (low, high), (high, high). A side's two corners count with it.
+TERRAINCORE_API uint32_t CoarserNeighbours(const ChunkKey& key, const std::function<bool(const ChunkKey&)>& displayed);
 
 // Vertex spacing of a chunk, m (also the feature size its heights are filtered to).
 TERRAINCORE_API double ChunkVertexSpacing(const ChunkKey& key, double radius);

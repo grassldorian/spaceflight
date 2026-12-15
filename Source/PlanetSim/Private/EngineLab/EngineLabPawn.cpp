@@ -5,6 +5,7 @@
 
 #include "EngineLab/EngineLabDirector.h"
 #include "PlanetSim.h"
+#include "UI/GameUiSubsystem.h"
 #include "Universe/AstroConversions.h"
 
 AEngineLabPawn::AEngineLabPawn()
@@ -62,6 +63,11 @@ void AEngineLabPawn::Tick(float DeltaSeconds)
 
 void AEngineLabPawn::HandleInput(APlayerController* PC)
 {
+	if (UGameUiSubsystem* Ui = UGameUiSubsystem::WantsMenu(PC) ? UGameUiSubsystem::Get(this) : nullptr)
+	{
+		Ui->OpenPause();
+		return;
+	}
 	float MouseX = 0.0f, MouseY = 0.0f;
 	PC->GetInputMouseDelta(MouseX, MouseY);
 	if (PC->IsInputKeyDown(EKeys::RightMouseButton))

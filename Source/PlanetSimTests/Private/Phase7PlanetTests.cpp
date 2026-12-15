@@ -7,7 +7,10 @@
 #include "Tests/AutomationEditorCommon.h"
 
 #include "Planets/CelestialBodyActor.h"
+#include "Planets/PlanetClouds.h"
 #include "Planets/SkyActor.h"
+#include "Astro/Constants.h"
+#include "Terrain/Quadtree.h"
 #include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
 
@@ -43,8 +46,22 @@ bool FTerrainRefinesTest::RunTest(const FString& Parameters)
 		}
 		TestTrue(TEXT("Earth has measured heights"), Earth->HasData());
 		TestTrue(TEXT("the Moon has measured heights"), Moon->HasData());
-		TestTrue(TEXT("the mid-Atlantic is sea"), Earth->IsWater(LatLon(0.0, -30.0)));
-		TestTrue(TEXT("the Alps are land, high up"), !Earth->IsWater(LatLon(46.5, 9.0)) && Earth->DataHeight(LatLon(46.5, 9.0)) > 1000.0);
+		// The home planet (Data/Planet/home.txt).
+		TestTrue(TEXT("the open ocean is sea"), Earth->IsWater(LatLon(0.0, -150.0)) && Earth->SurfaceHeight(LatLon(0.0, -150.0)) == 0.0);
+		// The Spine: its crests within half a degree (the rivers cut valleys deep into it).
+		double Crest = -1.0e9;
+		for (int32 A = -5; A <= 5; ++A)
+		{
+			for (int32 B = -5; B <= 5; ++B)
+			{
+				Crest = FMath::Max(Crest, Earth->DataHeight(LatLon(12.0 + 0.1 * A, 30.0 + 0.1 * B)));
+			}
+		}
+		TestTrue(FString::Printf(TEXT("Sunland's Spine is land, high up (%.0f m)"), Crest), !Earth->IsWater(LatLon(12.0, 30.0)) && Crest > 3500.0);
+		// Some 600 m out from its shore; its level on the 8192 map is 386 m.
+		const double Astrum = Earth->SurfaceHeight(LatLon(53.0, -103.0));
+		TestTrue(FString::Printf(TEXT("the lake in crater Astrum is water, high up (%.1f m)"), Astrum), Earth->IsWater(LatLon(53.0, -103.0)) &&
+			Astrum > 376.0 && Astrum < 396.0);
 		TestEqual(TEXT("the pad's disc is flat at sea level"), Earth->Height(LatLon(28.5729, -80.649)), 0.0, 1e-6);
 
 		ACelestialBodyActor* EarthActor = Director.GetBodyActor(astro::BodyId::Earth);
@@ -70,15 +87,15 @@ bool FTerrainRefinesTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("not crashed"), Director.IsCrashed());
 		TestTrue(TEXT("still on the pad"), Director.GetActiveVesselSurfaceAltitude() < 60.0);
 		// From orbit the clouds appear and the terrain coarsens.
-		Director.PlaceActiveVesselInOrbit(400e3);
+		Director.PlaceActiveVesselInOrbit(150e3);
 		ACelestialBodyActor* EarthActor = Director.GetBodyActor(astro::BodyId::Earth);
 		EarthActor->FlushTerrain(Director.GetCameraLocation());
-		AddInfo(FString::Printf(TEXT("Earth from 400 km: %d chunks, deepest level %d"), EarthActor->GetVisibleChunkCount(),
+		AddInfo(FString::Printf(TEXT("Earth from 150 km: %d chunks, deepest level %d"), EarthActor->GetVisibleChunkCount(),
 			EarthActor->GetDeepestVisibleLevel()));
 		TestTrue(TEXT("coarser from orbit"), EarthActor->GetDeepestVisibleLevel() < EarthActor->GetMaxLevel() - 4);
-		// From low orbit the volumetric clouds draw the weather; the flat shell is for far views.
-		TestEqual(TEXT("volumetric clouds from orbit"), Director.GetVolumetricCloudFade(), 1.0f);
-		TestEqual(TEXT("no flat shell from low orbit"), EarthActor->GetCloudFade(), 0.0f);
+		// In low orbit our own clouds draw the weather; the far layer waits until 1500 km (Phase17CloudTests.cpp).
+		TestTrue(TEXT("our own clouds from low orbit"), Director.GetNearClouds() && Director.GetNearClouds()->IsShown());
+		TestEqual(TEXT("without the far layer"), EarthActor->GetCloudFade(), 0.0f);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
@@ -117,7 +134,9 @@ bool FMoonLandingTest::RunTest(const FString& Parameters)
 			Moon->FlushTerrain(Director.GetCameraLocation());
 			AddInfo(FString::Printf(TEXT("Moon terrain under the lander: %d chunks, deepest level %d of %d"), Moon->GetVisibleChunkCount(),
 				Moon->GetDeepestVisibleLevel(), Moon->GetMaxLevel()));
-			TestTrue(TEXT("full detail under the lander"), Moon->GetDeepestVisibleLevel() >= Moon->GetMaxLevel() - 2);
+			// Vertices a few metres apart, 300 m up (the deepest level is the one for 1 m features).
+			const double Spacing = UE_DOUBLE_HALF_PI * astro::GetBody(astro::BodyId::Moon).meanRadius / (terrain::kChunkQuads * double(1 << Moon->GetDeepestVisibleLevel()));
+			TestTrue(FString::Printf(TEXT("fine detail under the lander (%.1f m between vertices)"), Spacing), Spacing < 10.0);
 		}
 		const double Radar = Director.GetActiveVesselSurfaceAltitude();
 		TestTrue(FString::Printf(TEXT("hovering about 300 m up (%.0f m)"), Radar), FMath::Abs(Radar - 300.0) < 5.0);
@@ -166,8 +185,8 @@ bool FMoonLandingTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("nothing broke"), Vessel->GetModel().PartCount(), State->Parts);
 		TestTrue(TEXT("at rest"), Speed < 0.3);
 		TestTrue(TEXT("standing on its legs"), Air.SurfaceAltitude > 1.0 && Air.SurfaceAltitude < 4.0);
-		TestEqual(TEXT("Tranquility Base lies about 1.9 km below the reference sphere (LOLA)"), Data, -1921.0, 30.0);
-		TestTrue(TEXT("detail and craters stay close to the measured surface"), FMath::Abs(Ground - Data) < 250.0);
+		TestEqual(TEXT("Tranquility Base lies about 770 m below the reference sphere (LOLA, relief x0.4)"), Data, -1921.0 * 0.4, 15.0);
+		TestTrue(TEXT("detail and craters stay close to the measured surface"), FMath::Abs(Ground - Data) < 100.0);
 		TestTrue(TEXT("the legs took the landing"), Vessel->GetConditions().bLanded && !Vessel->GetConditions().bSplashed);
 		return true;
 	}));
@@ -204,7 +223,7 @@ bool FSkyTest::RunTest(const FString& Parameters)
 		const astro::Vec3d FromEarth = astro::BodyStateRelativeTo(astro::BodyId::Mars, astro::BodyId::Earth, Ut).position;
 		const double Error = FMath::RadiansToDegrees(astro::AngleBetween(Mars->Direction, FromEarth));
 		AddInfo(FString::Printf(TEXT("Mars: magnitude %.2f, %.4f deg from its ephemeris direction, %.3f AU away"), Mars->Magnitude, Error,
-			FromEarth.Length() / 1.495978707e11));
+			FromEarth.Length() / astro::kAU));
 		TestTrue(TEXT("Mars is where the ephemeris puts it"), Error < 0.05);
 		TestTrue(TEXT("Mars shines like a bright star"), Mars->Magnitude > -3.0 && Mars->Magnitude < 2.0);
 		TestTrue(TEXT("Mars is a point of light"), Mars->bShown);
@@ -228,8 +247,8 @@ bool FScaledSpaceTest::RunTest(const FString& Parameters)
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		// Pull the render distance in so the Moon (about 380,000 km away) is drawn in scaled space.
-		Director.SetRenderDistance(1.0e8);
+		// Pull the render distance in so the Moon (about 77,000 km away) is drawn in scaled space.
+		Director.SetRenderDistance(2.0e7);
 		const double Ut = Director.GetUniversalTime();
 		const astro::ReferenceFrame& Frame = Director.GetFrame();
 		const astro::Mat3d AxesT = Frame.Axes(Ut).Transposed();

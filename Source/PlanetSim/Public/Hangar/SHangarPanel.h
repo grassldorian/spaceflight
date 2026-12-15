@@ -1,6 +1,5 @@
 #pragma once
 
-#include "Brushes/SlateColorBrush.h"
 #include "CoreMinimal.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -9,8 +8,8 @@ class AHangarDirector;
 class SVerticalBox;
 
 // Hangar UI (code-built Slate, no assets): part palette on the left; craft file
-// actions, stats, the selected part's properties, staging and warnings on the
-// right; a hint line at the bottom. Dynamic sections rebuild whenever the
+// actions, stats, warnings, the selected part's properties and staging on the
+// right; the keys and a message at the bottom. Dynamic sections rebuild whenever the
 // director's revision changes.
 class PLANETSIM_API SHangarPanel : public SCompoundWidget
 {
@@ -27,12 +26,12 @@ private:
 	void RebuildDynamic();
 	// Which: 0 diameter, 1 length, 2 top diameter. Reads the other sizes fresh.
 	void ApplySize(int32 Which, float Value, bool bCommit);
-	FText StatsText() const;
-	FText WarningsText() const;
-	FText HintText() const;
+	void RebuildStats();
+	FString Message() const;
 
 	TWeakObjectPtr<AHangarDirector> Director;
 	TSharedPtr<SVerticalBox> PartList;
+	TSharedPtr<SVerticalBox> Stats;  // the craft's figures and warnings
 	TSharedPtr<SVerticalBox> StageList;
 	TSharedPtr<SVerticalBox> SelectedBox;
 	TSharedPtr<SVerticalBox> LoadList;
@@ -41,5 +40,4 @@ private:
 	int32 SeenRevision = -1;
 	int32 BuiltSelectedPart = -2;
 	bool bShowLoadList = false;
-	FSlateColorBrush Background = FSlateColorBrush(FLinearColor(0.01f, 0.015f, 0.03f, 0.82f));
 };

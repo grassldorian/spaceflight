@@ -51,7 +51,9 @@ UStaticMeshComponent* PlanetSim::AddPartModel(AActor& Owner, USceneComponent& Pa
 	for (int32 Slot = 0; Slot < Slots.Num(); ++Slot)
 	{
 		UMaterialInterface* Base = Component->GetMaterial(Slot);
-		if (!Base)
+		// Lamps, screens and glass neither heat up nor get dirty.
+		const FString SlotName = Slots[Slot].MaterialSlotName.ToString();
+		if (!Base || SlotName.StartsWith(TEXT("Lamp")) || SlotName.StartsWith(TEXT("Screen")) || SlotName == TEXT("CabinGlass"))
 		{
 			continue;
 		}

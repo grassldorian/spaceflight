@@ -26,9 +26,9 @@ Orbit TestMoonOrbit(double angleAtZero) {
 }  // namespace
 
 ASTRO_TEST("SOI/radii of the Moon, Earth and Mars") {
-    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Moon) / 1000.0, 66170.0, 300.0);
-    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Earth) / 1000.0, 924650.0, 5000.0);
-    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Mars) / 1000.0, 577500.0, 5000.0);
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Moon) / 1000.0, 66170.0 * kUniverseScale, 60.0);
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Earth) / 1000.0, 924650.0 * kUniverseScale, 1000.0);
+    ASTRO_CHECK_NEAR(BodySoiRadius(BodyId::Mars) / 1000.0, 577500.0 * kUniverseScale, 1000.0);
     ASTRO_CHECK(std::isinf(BodySoiRadius(BodyId::Sun)));
 }
 

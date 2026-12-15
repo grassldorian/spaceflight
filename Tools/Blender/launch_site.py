@@ -1205,6 +1205,80 @@ def bay_floor():
     return m
 
 
+RUNWAY = 100.0, 22.5  # m: one section's length, half the paving's width (Planets/Runway.h)
+
+
+def stroke(points, width, slot='White', z=0.006):
+    """A painted line of that width along points (x, y), its corners mitred."""
+    p = [np.asarray(q, dtype=float) for q in points]
+    closed = len(p) > 2 and np.allclose(p[0], p[-1])
+    n = len(p)
+    sides = []
+    for i in range(n):
+        before = p[i] - p[i - 1] if i else (p[0] - p[-2] if closed else p[1] - p[0])
+        after = p[i + 1] - p[i] if i < n - 1 else (p[1] - p[0] if closed else p[-1] - p[-2])
+        a, b = before / np.linalg.norm(before), after / np.linalg.norm(after)
+        across = np.array((-a[1] - b[1], a[0] + b[0]))
+        across /= np.linalg.norm(across)
+        across *= 0.5 * width / max(float(np.dot(across, (-b[1], b[0]))), 0.4)
+        sides.append((p[i] + across, p[i] - across))
+    m = []
+    for (a, b), (c, d) in zip(sides[:-1], sides[1:]):
+        m.append(quad((*b, z), (*d, z), (*c, z), (*a, z), slot, (0, 0, 1), 200.0))
+    return m
+
+
+DIGITS = {  # 6 wide and 18 tall, the middle of the strokes: right, up
+    '0': [[(0.75, 3.5), (0.75, 14.5), (2.0, 17.25), (4.0, 17.25), (5.25, 14.5), (5.25, 3.5), (4.0, 0.75), (2.0, 0.75), (0.75, 3.5)]],
+    '9': [[(4.5, 8.3), (4.0, 7.75), (2.0, 7.75), (0.75, 9.8), (0.75, 15.0), (2.0, 17.25), (4.0, 17.25), (5.25, 15.0), (5.25, 3.5), (4.0, 0.75), (2.0, 0.75), (0.75, 3.2)]],
+    '2': [[(0.75, 14.0), (0.75, 15.2), (2.0, 17.25), (4.0, 17.25), (5.25, 15.0), (5.25, 12.0), (0.95, 3.2), (0.95, 0.75), (6.0, 0.75)]],
+    '7': [[(0.0, 17.25), (5.1, 17.25), (5.1, 15.2), (2.2, 0.0)]],
+}
+
+
+def runway(marks='', digits=''):
+    """100 m of runway: x along it, the way one lands on this end; z = 0 is the paving's top."""
+    m = Model()
+    length, half = RUNWAY
+    x0, x1 = -0.5 * length, 0.5 * length
+    m.add(sheet(lambda s, t: (s, t, 0.0), (x0, x1), (-half, half), 'Asphalt', 12.5).looking((0, 0, 1)))
+    for s in (-1.0, 1.0):
+        m.add(quad((x0, s * half, 0.0), (x1, s * half, 0.0), (x1, s * (half + 3.5), -0.45), (x0, s * (half + 3.5), -0.45), 'Gravel', (0, 0, 1), 12.5))
+        m.add(*stroke([(x0, s * (half - 1.2)), (x1, s * (half - 1.2))], 0.9))
+        for x in (-25.0, 25.0):
+            at = (x, s * (half + 0.8))
+            m.add(cylinder((*at, -0.12), (*at, 0.26), 0.05, 'Yellow', 6), cylinder((*at, 0.26), (*at, 0.31), 0.13, 'Dark', 8), ellipsoid((*at, 0.36), (0.11, 0.11, 0.1), 'Lamp', 8, 4))
+    dashes = ((-40.0, -10.0), (10.0, 40.0))
+    if digits:
+        dashes = ((18.0, 42.0),)
+        m.add(quad((x0, -half, 0.0), (x0, half, 0.0), (x0 - 4.0, half, -0.45), (x0 - 4.0, -half, -0.45), 'Gravel', (0, 0, 1), 12.5))
+        for k in range(6):
+            for s in (-1.0, 1.0):
+                m.add(*stroke([(-44.0, s * (2.4 + 3.2 * k)), (-14.0, s * (2.4 + 3.2 * k))], 1.75))
+        for k, digit in enumerate(digits):
+            left = -7.5 + 9.0 * k
+            for line in DIGITS[digit]:
+                m.add(*stroke([(-8.0 + v, -(left + u)) for u, v in line], 1.5))
+        for k in range(16):
+            y = -20.0 + 40.0 * k / 15
+            m.add(cylinder((x0 - 1.2, y, -0.15), (x0 - 1.2, y, 0.06), 0.1, 'Dark', 10), ellipsoid((x0 - 1.2, y, 0.08), (0.09, 0.09, 0.07), 'Lamp', 8, 4))
+    for a, b in dashes:
+        m.add(*stroke([(a, 0.0), (b, 0.0)], 0.9))
+    if marks == 'touch':
+        for s in (-1.0, 1.0):
+            for k in range(3):
+                m.add(*stroke([(-11.25, s * (9.9 + 3.3 * k)), (11.25, s * (9.9 + 3.3 * k))], 1.8))
+    if marks == 'aim':
+        for s in (-1.0, 1.0):
+            m.add(*stroke([(-22.5, s * 13.5), (22.5, s * 13.5)], 8.0))
+    if marks or digits:  # tyre marks, where planes touch down
+        rng = np.random.default_rng(len(marks) + 10 * len(digits))
+        for k in range(26 if marks else 7):
+            x, y = rng.uniform(-48.0, 20.0), rng.normal(0.0, 3.0) + rng.choice((-1.0, 1.0)) * 1.2
+            m.add(*stroke([(x, y), (x + rng.uniform(8.0, 28.0), y + rng.normal(0.0, 0.12))], rng.uniform(0.14, 0.3), 'Rubber', 0.009 + 0.0004 * k))
+    return m
+
+
 def bay_ground():
     """What is seen through the bay's door: grass to the horizon, the paving outside, and the crawlerway
     on its way to the pad (site -y). Small faces near the middle: one huge one would show through the
@@ -1704,6 +1778,11 @@ SITE = {  # id: (function, options for kit.build, whether it casts the soot of l
     'LabRoof': (lab_roof, dict(reach=2.0, rays=16, views={'': ((0.4, -1.0, -0.6),)})),
     'LabHook': (lab_hook, dict(reach=0.3, rays=30, inset=0.0)),
     'LabCable': (lab_cable, dict(reach=0.1, rays=4)),
+    'Runway': (runway, dict(reach=0.0003, rays=4, inset=0.0, views={'': ((-1.0, -0.15, 0.5),)})),
+    'RunwayTouch': (lambda: runway('touch'), dict(reach=0.0003, rays=4, inset=0.0, views={'': ((-1.0, -0.15, 0.5),)})),
+    'RunwayAim': (lambda: runway('aim'), dict(reach=0.0003, rays=4, inset=0.0, views={'': ((-1.0, -0.15, 0.5),)})),
+    'Runway09': (lambda: runway('', '09'), dict(reach=0.0003, rays=4, inset=0.0, views={'': ((-1.0, -0.15, 0.5),)})),
+    'Runway27': (lambda: runway('', '27'), dict(reach=0.0003, rays=4, inset=0.0, views={'': ((-1.0, -0.15, 0.5),)})),
     'LabFurniture': (lab_furniture, dict(reach=0.8, rays=24, views={'': ((-0.6, -1.0, 0.4),)})),
 }
 

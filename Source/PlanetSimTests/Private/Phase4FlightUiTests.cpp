@@ -137,6 +137,108 @@ bool FNavballAnglesTest::RunTest(const FString& Parameters)
 	PlanetSimNavball::NoseAngles(Input, Heading, Pitch);
 	TestTrue(FString::Printf(TEXT("heading %.1f is 90 (east)"), Heading), FMath::IsNearlyEqual(Heading, 90.0, 1e-6));
 	TestTrue(FString::Printf(TEXT("pitch %.1f is 45"), Pitch), FMath::IsNearlyEqual(Pitch, 45.0, 1e-6));
+
+	// Straight up, a sway of a tenth of a degree to any side leaves the heading where W will tip the craft...
+	double Farthest = 0.0;
+	for (int32 Side = 0; Side < 360; Side += 15)
+	{
+		const FVector Axis(FMath::Cos(FMath::DegreesToRadians(Side)), FMath::Sin(FMath::DegreesToRadians(Side)), 0.0);
+		Input.Attitude = FQuat(Axis, FMath::DegreesToRadians(0.1));
+		PlanetSimNavball::NoseAngles(Input, Heading, Pitch);
+		Farthest = FMath::Max(Farthest, FMath::Abs(Heading - 90.0));
+	}
+	TestTrue(FString::Printf(TEXT("a sway of 0.1 deg moves the heading by %.3f deg, under 0.01"), Farthest), Farthest < 0.01);
+	// ... and from a degree on it is the nose's own, to every side.
+	double Off = 0.0;
+	for (int32 Side = 0; Side < 360; Side += 15)
+	{
+		const double Angle = FMath::DegreesToRadians(Side);
+		const FVector Level = Input.Nav.North * FMath::Cos(Angle) + Input.Nav.East * FMath::Sin(Angle);
+		Input.Attitude = FQuat::FindBetweenNormals(FVector::UpVector, (Input.Nav.Up + Level * FMath::Tan(FMath::DegreesToRadians(1.01))).GetSafeNormal());
+		PlanetSimNavball::NoseAngles(Input, Heading, Pitch);
+		Off = FMath::Max(Off, FMath::Abs(FMath::FindDeltaAngleDegrees(Heading, static_cast<double>(Side))));
+	}
+	TestTrue(FString::Printf(TEXT("a degree off the vertical the heading is the nose's (%.6f deg off)"), Off), Off < 1e-3);
+	return true;
+}
+
+// A craft standing on the pad: nothing on the ball moves. Once it flies, the velocity's markers are there at once.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNavballOnThePadTest, "PlanetSim.FlightUi.NavballStillOnThePad",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FNavballOnThePadTest::RunTest(const FString& Parameters)
+{
+	struct FSeen
+	{
+		double Since = -1.0, LowHeading = 1e9, HighHeading = -1e9, MostShown = 0.0, MostSpeed = 0.0, Sway = 0.0;
+		FVector Up = FVector::ZeroVector, North = FVector::ZeroVector;
+		int32 Frames = 0;
+	};
+	const TSharedRef<FSeen> Seen = MakeShared<FSeen>();
+	auto Look = [](AUniverseDirector& Director) {
+		PlanetSimNavball::FInput Input;
+		Input.Attitude = Director.GetActiveVesselActor()->GetHull()->GetComponentQuat();
+		Input.Nav = Director.GetNavVectors(Director.GetActiveVesselActor());
+		return Input;
+	};
+	StartFlight();
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(6.0f));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [](AUniverseDirector& Director) {
+		// A nudge, as a slow frame at the start can give it: it tips about its foot, the middle at 0.25 m/s.
+		// The pad's arms have to stop it, or it goes on rolling round its rim.
+		AVessel& Vessel = *Director.GetActiveVesselActor();
+		UPrimitiveComponent* Hull = Vessel.GetHull();
+		const FVector Foot = Hull->GetComponentTransform().TransformPosition(FVector(0.0, 0.0, Vessel.GetModel().MinZ() * 100.0));
+		const FVector Arm = Hull->GetCenterOfMass() - Foot;
+		const FVector Turn = Hull->GetRightVector() * (25.0 / Arm.Size());
+		Hull->SetPhysicsAngularVelocityInRadians(Turn);
+		Hull->SetPhysicsLinearVelocity(FVector::CrossProduct(Turn, Arm));
+		return true;
+	}));
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(3.0f));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, Seen, Look](AUniverseDirector& Director) {
+		const PlanetSimNavball::FInput Input = Look(Director);
+		const double Now = Director.GetWorld()->GetTimeSeconds();
+		const FVector Up = Input.Attitude.UnrotateVector(Input.Nav.Up), North = Input.Attitude.UnrotateVector(Input.Nav.North);
+		if (Seen->Since < 0.0)
+		{
+			Seen->Since = Now;
+			Seen->Up = Up;
+			Seen->North = North;
+		}
+		double Heading = 0.0, Pitch = 0.0;
+		PlanetSimNavball::NoseAngles(Input, Heading, Pitch);
+		Seen->LowHeading = FMath::Min(Seen->LowHeading, Heading);
+		Seen->HighHeading = FMath::Max(Seen->HighHeading, Heading);
+		Seen->MostShown = FMath::Max(Seen->MostShown, static_cast<double>(PlanetSimNavball::VelocityOpacity(Input.Nav)));
+		Seen->MostSpeed = FMath::Max(Seen->MostSpeed, Input.Nav.Speed);
+		Seen->Sway = FMath::Max3(Seen->Sway, AngleDeg(Up, Seen->Up), AngleDeg(North, Seen->North));
+		++Seen->Frames;
+		if (Now < Seen->Since + 4.0)
+		{
+			return false;
+		}
+		AddInfo(FString::Printf(TEXT("%d frames: heading %.3f to %.3f, the ball sways by %.4f deg, up to %.4f m/s"), Seen->Frames, Seen->LowHeading, Seen->HighHeading, Seen->Sway, Seen->MostSpeed));
+		TestTrue(TEXT("the heading stays within half a degree"), Seen->HighHeading - Seen->LowHeading < 0.5);
+		TestTrue(TEXT("the ball sways by less than a tenth of a degree"), Seen->Sway < 0.1);
+		TestEqual(TEXT("the velocity's markers are hidden"), Seen->MostShown, 0.0);
+		Director.GetActiveVesselActor()->SetThrottle(1.0f);
+		Director.GetActiveVesselActor()->ActivateNextStage();
+		return true;
+	}));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, Look](AUniverseDirector& Director) {
+		// At a metre a second they show in full, and they point where the craft goes.
+		const PlanetSimNavball::FInput Input = Look(Director);
+		if (Input.Nav.Speed < 1.0)
+		{
+			return false;
+		}
+		TestEqual(TEXT("the velocity's markers show"), PlanetSimNavball::VelocityOpacity(Input.Nav), 1.0f);
+		const double Off = AngleDeg(Input.Nav.Prograde, Input.Nav.Up);
+		TestTrue(FString::Printf(TEXT("prograde is up (%.1f deg off) while it rises"), Off), Off < 15.0);
+		return true;
+	}, 30.0));
+	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
 	return true;
 }
 
@@ -147,7 +249,7 @@ bool FSasModesTest::RunTest(const FString& Parameters)
 {
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(400e3);
+		Director.PlaceActiveVesselInOrbit(150e3);
 		DropBooster(*Director.GetActiveVesselActor());
 		Director.GetActiveVesselActor()->SetSasMode(ESasMode::Prograde);
 		Director.RequestWarpIndex(FourX);
@@ -244,7 +346,7 @@ bool FTurnAfterWarpTest::RunTest(const FString& Parameters)
 	TSharedRef<FTorqueProbe> Warped = MakeShared<FTorqueProbe>();
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(400e3);
+		Director.PlaceActiveVesselInOrbit(150e3);
 		DropBooster(*Director.GetActiveVesselActor());
 		return true;
 	}));
@@ -291,7 +393,7 @@ bool FNodeExecutionTest::RunTest(const FString& Parameters)
 
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(300e3);
+		Director.PlaceActiveVesselInOrbit(120e3);
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		DropBooster(*Vessel);
 		// A prograde burn half an orbit away.
@@ -335,7 +437,7 @@ bool FMapAndTrackingTest::RunTest(const FString& Parameters)
 {
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(400e3);
+		Director.PlaceActiveVesselInOrbit(150e3);
 		DropBooster(*Director.GetActiveVesselActor());
 		Director.SetMapActive(true);
 		return true;
@@ -464,14 +566,14 @@ bool FLunarMissionTest::RunTest(const FString& Parameters)
 {
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(200e3);
+		Director.PlaceActiveVesselInOrbit(110e3);
 		DropBooster(*Director.GetActiveVesselActor());
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
 	// 1. Plan the transfer.
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		TestTrue(TEXT("transfer planned"), Director.PlanTransferToBody(astro::BodyId::Moon, 100e3));
+		TestTrue(TEXT("transfer planned"), Director.PlanTransferToBody(astro::BodyId::Moon, 40e3));
 		AddInfo(Director.GetStatusMessage());
 		const TOptional<astro::Encounter> Encounter = Director.GetActiveEncounter();
 		TestTrue(TEXT("the plan shows a Moon encounter"), Encounter.IsSet() && Encounter->body == astro::BodyId::Moon);
@@ -484,7 +586,7 @@ bool FLunarMissionTest::RunTest(const FString& Parameters)
 		AddInfo(Encounter ? FString::Printf(TEXT("after the burn: Moon periapsis %.0f km"), Encounter->periapsisAltitude / 1000.0)
 						  : FString(TEXT("after the burn: no encounter yet")));
 		// 3. Mid-course correction ten minutes later.
-		const bool bPlanned = Director.PlanCourseCorrection(100e3, 600.0);
+		const bool bPlanned = Director.PlanCourseCorrection(40e3, 300.0);
 		AddInfo(FString::Printf(TEXT("correction: %s"), *Director.GetStatusMessage()));
 		TestTrue(TEXT("correction planned"), bPlanned);
 		return true;
@@ -494,11 +596,11 @@ bool FLunarMissionTest::RunTest(const FString& Parameters)
 	// of km, so (like real missions) trim again halfway there if needed.
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		const TOptional<astro::Encounter> Encounter = Director.GetActiveEncounter();
-		if (Encounter && FMath::Abs(Encounter->periapsisAltitude - 100e3) > 10e3)
+		if (Encounter && FMath::Abs(Encounter->periapsisAltitude - 40e3) > 5e3)
 		{
 			const double Delay = 0.5 * (Encounter->entryTime - Director.GetUniversalTime());
 			AddInfo(FString::Printf(TEXT("periapsis %.1f km after the first correction; second correction: %s"), Encounter->periapsisAltitude / 1000.0,
-				Director.PlanCourseCorrection(100e3, Delay) ? *Director.GetStatusMessage() : TEXT("not possible")));
+				Director.PlanCourseCorrection(40e3, Delay) ? *Director.GetStatusMessage() : TEXT("not possible")));
 		}
 		return true;
 	}));
@@ -509,8 +611,8 @@ bool FLunarMissionTest::RunTest(const FString& Parameters)
 		if (Encounter)
 		{
 			AddInfo(FString::Printf(TEXT("Moon periapsis %.1f km"), Encounter->periapsisAltitude / 1000.0));
-			TestTrue(FString::Printf(TEXT("periapsis %.1f km within 30 km of 100 km"), Encounter->periapsisAltitude / 1000.0),
-				FMath::Abs(Encounter->periapsisAltitude - 100e3) < 30e3);
+			TestTrue(FString::Printf(TEXT("periapsis %.1f km within 15 km of 40 km"), Encounter->periapsisAltitude / 1000.0),
+				FMath::Abs(Encounter->periapsisAltitude - 40e3) < 15e3);
 		}
 		// 4. Capture at the lunar periapsis.
 		TestTrue(TEXT("capture planned"), Director.PlanCapture());
@@ -527,8 +629,8 @@ bool FLunarMissionTest::RunTest(const FString& Parameters)
 			Director.GetSoiTransitionCount()));
 		TestEqual(TEXT("orbiting the Moon"), static_cast<int32>(Director.GetReferenceBody()), static_cast<int32>(astro::BodyId::Moon));
 		TestTrue(TEXT("closed orbit"), Orbit.IsElliptic());
-		TestTrue(FString::Printf(TEXT("periapsis %.1f km is safely above the surface"), Periapsis), Periapsis > 40.0);
-		TestTrue(FString::Printf(TEXT("apoapsis %.1f km: a low lunar orbit"), Apoapsis), Apoapsis < 300.0);
+		TestTrue(FString::Printf(TEXT("periapsis %.1f km is safely above the surface"), Periapsis), Periapsis > 15.0);
+		TestTrue(FString::Printf(TEXT("apoapsis %.1f km: a low lunar orbit"), Apoapsis), Apoapsis < 100.0);
 		TestTrue(TEXT("not crashed"), !Director.IsCrashed());
 		return true;
 	}));

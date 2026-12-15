@@ -1,6 +1,5 @@
 #pragma once
 
-#include "Brushes/SlateColorBrush.h"
 #include "CoreMinimal.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -29,5 +28,4 @@ private:
 	TSharedPtr<SLineChart> VibrationChart;
 	int32 SeenHistory = -1;
 	double NextCharts = 0.0;
-	FSlateColorBrush Background = FSlateColorBrush(FLinearColor(0.01f, 0.015f, 0.03f, 0.82f));
 };

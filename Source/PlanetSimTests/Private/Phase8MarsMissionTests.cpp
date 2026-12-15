@@ -7,6 +7,7 @@
 
 #include "Tests/AutomationEditorCommon.h"
 
+#include "Astro/Constants.h"
 #include "Astro/Planner.h"
 #include "Flight/VesselAutopilot.h"
 #include "Terrain/Terrain.h"
@@ -119,7 +120,7 @@ namespace Phase8TestsPrivate
 			return TEXT("no encounter");
 		}
 		return FString::Printf(TEXT("%s in %.1f days, periapsis %.1f km"), *PlanetSim::BodyName(Encounter->body),
-			(Encounter->entryTime - Director.GetUniversalTime()) / 86400.0, Encounter->periapsisAltitude / 1000.0);
+			(Encounter->entryTime - Director.GetUniversalTime()) / astro::kSecondsPerDay, Encounter->periapsisAltitude / 1000.0);
 	}
 }
 
@@ -129,7 +130,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarsMissionTest, "PlanetSim.Mars.EarthToMarsNa
 bool FMarsMissionTest::RunTest(const FString& Parameters)
 {
 	using namespace Phase8TestsPrivate;
-	constexpr double EntryPeriapsis = 25e3;  // m: an entry flight-path angle of about -11 degrees at 125 km
+	constexpr double EntryPeriapsis = 15e3;  // m: an entry flight-path angle of about -19 degrees at 81 km
 	TSharedRef<FMission> State = MakeShared<FMission>();
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
@@ -137,7 +138,7 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		Director.LaunchCraftName = TEXT("MarsLander");
 		Director.RelaunchCraft();
-		TestTrue(TEXT("parked for the Mars window"), Director.PlaceActiveVesselInParkingOrbitFor(astro::BodyId::Mars, 300e3));
+		TestTrue(TEXT("parked for the Mars window"), Director.PlaceActiveVesselInParkingOrbitFor(astro::BodyId::Mars, 110e3));
 		AddInfo(Director.GetStatusMessage());
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		TestEqual(TEXT("the Mars lander stack"), Vessel->GetModel().PartCount(), 12);
@@ -155,7 +156,7 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 		// towards Mars's orbit is enough here; the corrections finish the aim.
 		const std::vector<astro::TrajectoryPatch>& Patches = Director.GetActiveTrajectory();
 		TestTrue(TEXT("escaping Earth onto a solar orbit"), Patches.size() >= 2 && Patches[0].end == astro::PatchEnd::SoiExit && Patches[1].body == astro::BodyId::Sun);
-		Director.WarpTo(Director.GetUniversalTime() + 30.0 * 86400.0);
+		Director.WarpTo(Director.GetUniversalTime() + 30.0 * astro::kSecondsPerDay);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
@@ -167,8 +168,8 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("first correction planned"), Director.PlanCourseCorrection(EntryPeriapsis, 600.0));
 		AddInfo(Director.GetStatusMessage());
 		const AVessel* Vessel = Director.GetActiveVesselActor();
-		TestTrue(TEXT("the first correction is small (under 150 m/s)"),
-			Vessel->GetManeuverNodes().Num() > 0 && Vessel->GetManeuverNodes()[0].deltaV.Length() < 150.0);
+		TestTrue(TEXT("the first correction is small (under 70 m/s)"),
+			Vessel->GetManeuverNodes().Num() > 0 && Vessel->GetManeuverNodes()[0].deltaV.Length() < 70.0);
 		return true;
 	}, 120.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, FlyNode(this, State, TEXT("First correction"), false), 300.0));
@@ -179,7 +180,7 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 			AddError(TEXT("Lost the Mars encounter."));
 			return true;
 		}
-		Director.WarpTo(Encounter->entryTime - 15.0 * 86400.0);
+		Director.WarpTo(Encounter->entryTime - 15.0 * astro::kSecondsPerDay);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
@@ -204,7 +205,7 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 			return true;
 		}
 		AddInfo(FString::Printf(TEXT("Periapsis before the final correction: %.1f km"), Encounter->periapsisAltitude / 1000.0));
-		Director.WarpTo(Encounter->entryTime + 3600.0);
+		Director.WarpTo(Encounter->entryTime + 1600.0);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
@@ -226,7 +227,7 @@ bool FMarsMissionTest::RunTest(const FString& Parameters)
 		const double Periapsis = Orbit.PeriapsisRadius() - astro::GetBody(astro::BodyId::Mars).meanRadius;
 		AddInfo(FString::Printf(TEXT("Approach periapsis %.1f km, %.0f m/s at %.0f km"), Periapsis / 1000.0, Director.GetActiveVesselState().velocity.Length(),
 			Director.GetActiveVesselAltitude() / 1000.0));
-		TestTrue(TEXT("entry periapsis within 10 km of the aim"), FMath::Abs(Periapsis - EntryPeriapsis) < 10e3);
+		TestTrue(TEXT("entry periapsis within 6 km of the aim"), FMath::Abs(Periapsis - EntryPeriapsis) < 6e3);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
@@ -239,23 +240,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarsLandingTest, "PlanetSim.Mars.EntryDescentL
 bool FMarsLandingTest::RunTest(const FString& Parameters)
 {
 	using namespace Phase8TestsPrivate;
-	constexpr double EntryPeriapsis = 25e3;
+	constexpr double EntryPeriapsis = 15e3;
 	TSharedRef<FMission> State = MakeShared<FMission>();
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
-	// On the approach the navigation test reaches: 2.95 km/s excess, 25 km periapsis.
+	// On the approach the navigation test reaches: 1.32 km/s excess, 15 km periapsis.
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		Director.LaunchCraftName = TEXT("MarsLander");
 		Director.RelaunchCraft();
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		Vessel->ActivateNextStage();  // transfer engine
 		Vessel->ActivateNextStage();  // drop the transfer stage
-		Director.PlaceActiveVesselOnApproach(astro::BodyId::Mars, 2950.0, EntryPeriapsis, 150e6);
+		Director.PlaceActiveVesselOnApproach(astro::BodyId::Mars, 1319.0, EntryPeriapsis, 30e6);
 		Vessel->SetSasEnabled(true);
 		Vessel->SetSasMode(ESasMode::Retrograde);
 		TestEqual(TEXT("in Mars's SOI"), Director.GetReferenceBody(), astro::BodyId::Mars);
 		TestEqual(TEXT("the entry vehicle (lander, shield)"), Director.GetActiveVesselActor()->GetModel().PartCount(), 9);
-		const bool bWarping = Director.WarpTo(Director.GetUniversalTime() + 2.0 * 86400.0);  // stops at the atmosphere
+		const bool bWarping = Director.WarpTo(Director.GetUniversalTime() + 2.0 * astro::kSecondsPerDay);  // stops at the atmosphere
 		AddInfo(FString::Printf(TEXT("Warp towards the atmosphere: %s %s"), bWarping ? TEXT("warping") : TEXT("refused"), *Director.GetStatusMessage()));
 		return true;
 	}));
@@ -267,7 +268,7 @@ bool FMarsLandingTest::RunTest(const FString& Parameters)
 		State->EntrySpeed = Director.GetActiveVesselState().velocity.Length();
 		AddInfo(FString::Printf(TEXT("Warp stopped %.0f km up at %.0f m/s: %s"), Director.GetActiveVesselAltitude() / 1000.0, State->EntrySpeed,
 			*Director.GetStatusMessage()));
-		TestTrue(TEXT("warp stops at the top of the atmosphere"), Director.GetActiveVesselAltitude() < 130e3 && Director.GetActiveVesselAltitude() > 100e3);
+		TestTrue(TEXT("warp stops at the top of the atmosphere"), Director.GetActiveVesselAltitude() < 85e3 && Director.GetActiveVesselAltitude() > 65e3);
 		Director.RequestWarpIndex(FourX);
 		return true;
 	}, 120.0));
@@ -286,7 +287,7 @@ bool FMarsLandingTest::RunTest(const FString& Parameters)
 		const double Height = Air.SurfaceAltitude;
 		const double Speed = Air.AirVelocityWorld.Size();
 		const double Dt = Vessel->GetWorld()->GetDeltaSeconds();
-		if (Height < 150e3 && FPlatformTime::Seconds() - State->LastReport > 3.0)
+		if (Height < 100e3 && FPlatformTime::Seconds() - State->LastReport > 3.0)
 		{
 			State->LastReport = FPlatformTime::Seconds();
 			const FVector Nose = Vessel->GetNoseDirection();
@@ -298,17 +299,17 @@ bool FMarsLandingTest::RunTest(const FString& Parameters)
 		switch (State->Phase)
 		{
 		case 0:  // hypersonic: wait for the parachute's envelope, then drop the shield and arm it
-			if (Height > 200e3 && !Director.IsOnRails() && Director.GetWarpIndex() <= FourX)
+			if (Height > 130e3 && !Director.IsOnRails() && Director.GetWarpIndex() <= FourX)
 			{
 				// Still far out (a warp was refused or stopped early): warp on to the atmosphere.
-				if (!Director.WarpTo(Director.GetUniversalTime() + 2.0 * 86400.0))
+				if (!Director.WarpTo(Director.GetUniversalTime() + 2.0 * astro::kSecondsPerDay))
 				{
 					AddInfo(FString::Printf(TEXT("Warp refused at %.0f km: %s"), Height / 1000.0, *Director.GetStatusMessage()));
 					Director.RequestWarpIndex(FourX);
 				}
 				return false;
 			}
-			if (Director.GetWarpIndex() == 0 && !Director.IsOnRails() && Height < 200e3 && State->EntrySpeed == 0.0)
+			if (Director.GetWarpIndex() == 0 && !Director.IsOnRails() && Height < 130e3 && State->EntrySpeed == 0.0)
 			{
 				State->EntrySpeed = Speed;
 				Director.RequestWarpIndex(FourX);

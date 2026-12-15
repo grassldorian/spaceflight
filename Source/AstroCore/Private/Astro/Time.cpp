@@ -40,12 +40,12 @@ CalendarDate CalendarFromJulianDate(double julianDate) {
     out.month = static_cast<int>(e < 14.0 ? e - 1.0 : e - 13.0);
     out.year = static_cast<int>(out.month > 2 ? c - 4716.0 : c - 4715.0);
 
-    double secondsOfDay = (dayWithFraction - out.day) * kSecondsPerDay;
+    double secondsOfDay = (dayWithFraction - out.day) * kRealSecondsPerDay;  // the clock's, 24 hours a day
     // Round to the nearest millisecond so values like 12:00:00 don't come back
     // as 11:59:59.9999 because of floating-point noise.
     secondsOfDay = std::round(secondsOfDay * 1000.0) / 1000.0;
-    if (secondsOfDay >= kSecondsPerDay) {
-        secondsOfDay = kSecondsPerDay - 0.001;
+    if (secondsOfDay >= kRealSecondsPerDay) {
+        secondsOfDay = kRealSecondsPerDay - 0.001;
     }
     out.hour = static_cast<int>(secondsOfDay / 3600.0);
     secondsOfDay -= out.hour * 3600.0;

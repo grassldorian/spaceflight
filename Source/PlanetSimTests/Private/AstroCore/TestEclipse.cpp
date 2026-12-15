@@ -38,7 +38,7 @@ ASTRO_TEST("Eclipse/the Moon hides the Sun, and the Earth hides it from the Moon
         ASTRO_CHECK_NEAR(solar->time, SecondsSinceJ2000FromCalendar({2027, 2, 6, 16, 0, 0.0}), 2.0 * 3600.0);
         const Vec3d earth = BodyStateHeliocentric(BodyId::Earth, solar->time).position;
         ASTRO_CHECK(Dot(solar->ground, earth) < 0.0);  // by day
-        const Vec3d aside = Cross(solar->ground, earth).Normalized() * 5000.0e3;
+        const Vec3d aside = Cross(solar->ground, earth).Normalized() * 5000.0e3 * kUniverseScale;
         ASTRO_CHECK(SunShare(BodyId::Moon, earth + solar->ground + aside, solar->time) > 0.9);
         ASTRO_CHECK(AngleBetween(BodyStateRelativeTo(BodyId::Moon, BodyId::Earth, solar->time).position, -earth) < 0.03);  // a new moon
     }
@@ -46,9 +46,9 @@ ASTRO_TEST("Eclipse/the Moon hides the Sun, and the Earth hides it from the Moon
     ASTRO_CHECK(lunar.has_value());
     if (lunar) {
         const Vec3d then = BodyStateHeliocentric(BodyId::Moon, lunar->time).position;
-        const Vec3d dayAfter = BodyStateHeliocentric(BodyId::Moon, lunar->time + 86400.0).position;
+        const Vec3d dayAfter = BodyStateHeliocentric(BodyId::Moon, lunar->time + kSecondsPerDay).position;
         ASTRO_CHECK(SunShare(BodyId::Earth, then, lunar->time) == 0.0);
-        ASTRO_CHECK(SunShare(BodyId::Earth, dayAfter, lunar->time + 86400.0) == 1.0);
+        ASTRO_CHECK(SunShare(BodyId::Earth, dayAfter, lunar->time + kSecondsPerDay) == 1.0);
     }
 }
 

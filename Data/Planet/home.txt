@@ -1,0 +1,106 @@
+# The home planet's layout: one thing a line (see Tools/PlanetGen/layout.h).
+#   land|sea|isle                       name lat lon radius-km [stretch bearing]
+#   plateau|shield|lake|crater|volcano|broken  name lat lon radius-km value [stretch bearing]
+#       value: plateau, volcano: m high; lake, crater: m deep; shield: share of the usual rising;
+#       broken: how much more frayed the coasts are
+#   range|hills|rift|ridge|trench|islands  name width-km value hardness lat,lon lat,lon ...
+#       value: range, hills, rift: m per million years; ridge, trench, islands: m
+#       hardness: below 1 the rock resists (higher, sharper); islands: how far apart
+seed 20
+radius 1274.2
+grow 38
+site 28.5729 -80.649 3.2
+
+# --- The home continent, round the Ring Sea: an old impact, its rim now mountains
+land  Home          35 -109  560 1.12 90
+land  HomeEast      25  -92  310
+land  HomeSouth      7 -103  270 1.35 135
+land  HomeNorth     56 -118  380 1.25 80
+sea   RingSea       38 -111  195
+sea   RingStrait    41 -130   48 2.4 100
+isle  RingIsle      37 -110   24 1.3 40
+range Rim           40 1350 0.9   47,-122 49,-110 46,-99 38,-96.5 30,-101 27.5,-111 30,-122
+range Cordillera    60 1900 0.85  27,-124 18,-117 9,-109 0,-98 -5,-92
+range CoastRange    24 1700 0.9   37,-87 32,-84.8 28,-84.2 23.5,-86.5
+hills OldFolds      50  300 0.8   60,-96 52,-92 45,-87
+shield Lakeland     59 -116  270 0.45
+volcano LoneCone    17  -95   30 4300
+crater  Astrum      53 -103   27 520
+lake  GreatLake     53 -121   80  190 1.5 70
+lake  LongLake      23 -100   42  160 2.2 20
+lake  NorthLakes    60 -104   30  120 2.2 160
+lake  WestLake      43 -133   22  240 1.8 10
+lake  CapeLake    27.5 -82.5   9   35 1.3 30
+
+# --- Sunland: long and warm, its spine keeps the rain in the south and the desert in the north
+land  Sunland       11   38  480 1.75 82
+land  SunWest       24    6  250
+land  SunSouth     -14   64  300 1.2 150
+land  SunRift       -4   33  300 1.6 78
+land  SunNorth      21   40  260 1.5 85
+range Spine         70 2000 0.85  16,4 10,22 13,40 8,56 -6,68
+plateau HighPlain   20   42  160 4100 1.6 88
+range Teeth         30 1200 0.9   30,-4 27,10 30,22
+rift  GreatRift     20  900 0.9   4,14 -4,30 -8,48
+lake  RiftWest       0 21.5   17  480 3.2 125
+lake  RiftEast      -6   38   17  560 3.4 100
+lake  Forest       -16   62   40   60 1.5 20
+lake  Broad          2   40   68  130 1.3 60
+volcano WhitePeak   -2   52   32 4900
+volcano Twin        -6   28   24 3900
+
+# --- The northern lands, joined to Sunland by a neck of land
+land  Boreal        60   64  470 1.5 95
+land  BorealWest    66   12  320 1.3 60
+land  Neck          37   80  130 1.7 5
+sea   MiddleSea     38   42  170 2.0 92
+sea   ColdBay       66   76  120 1.6 15
+sea   NorthSound    73  -72  150 2.3 75
+range Northern      56 1150 0.9   58,28 63,48 58,70 48,82 36,82
+hills OldBorder     44  300 0.8   74,0 66,8 60,16
+shield Taiga        64   88  250 0.4
+lake  InnerSea      57   -7   85   95 1.4 80
+lake  DeepLake      57   92   20 1100 3.6 45
+crater Twins        70   46   22  450
+
+# --- The red land in the south-west: a high tableland and the canyon across it
+land  Red          -33  -58  370 1.55 50
+plateau Table      -31  -56  200 2300 1.4 70
+rift  GreatCanyon    9   25 0.6   -26,-74 -30,-62 -31,-48 -27,-38
+range Sierra        44 2100 0.85  -20,-80 -34,-79 -47,-68
+lake  SaltPan      -40  -60   52   34
+
+# --- The Shards: a continent that came apart
+land  ShardNorth     4  140  285 1.5 40
+land  ShardEast    -22  160  275 1.6 130
+land  ShardSouth   -35  124  245 1.3 80
+land  ShardTip      18  170  140 1.5 20
+broken Shards      -10  148  800 1.9
+range ShardCrest    38 1500 0.9   16,130 4,138 -8,146
+range ShardAlps     34 2100 0.85  -14,168 -24,162 -34,152
+islands EastArc     52 2700 1.0   58,160 48,154 38,144 28,138
+trench EastTrench   22 3200 1.0   58,168 48,162 38,152 27,146 12,154
+
+lake  ShardWater     7  136   38   70 1.6 60
+lake  GreenLake    -36  126   34   90 1.4 100
+
+# --- The poles
+land  NorthCap      82 -100  190 1.5 30
+land  Southland    -66  100  300 1.9 92
+land  SouthIsle    -72  -70  170 1.5 60
+range SouthAlps     40 1300 0.85  -60,66 -64,96 -60,128
+islands SouthRing   60 1100 1.1   -70,150 -76,-160 -70,-110
+islands NorthRing   54  900 0.9   76,-40 78,10 74,60
+
+# --- Out in the oceans
+islands HotSpot     27 4000 2.4   6,-166 15,-158 25,-168
+islands Midway      30 1600 2.8   38,-40 28,-38 14,-36
+land  FireIsland    52  -34   80
+volcano FireCone    52  -34   34 1900
+land  Fjordland    -46 -150   62 2.4 35
+range FjordAlps     28 2300 0.85  -52,-157 -46,-150 -40,-145
+ridge MidEast       95 2000 1.0   66,-30 52,-34 34,-40 14,-36 -8,-24 -30,-16 -56,-10
+ridge WestRise     110 1800 1.0   -62,-135 -30,-118 -8,-128 14,-146 40,-160
+ridge SouthRidge    90 1900 1.0   -20,96 -34,86 -48,60 -56,20
+trench WestTrench   24 2800 1.0   30,-136 18,-126 4,-116 -10,-100
+trench SouthTrench  22 3000 1.0   -18,-86 -34,-86 -50,-76

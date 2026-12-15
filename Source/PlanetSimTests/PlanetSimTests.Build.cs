@@ -19,6 +19,9 @@ public class PlanetSimTests : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"InputCore",
+			"Slate",
+			"SlateCore",
 			"UnrealEd",
 			"ProceduralMeshComponent",
 			"AstroCore",
@@ -27,6 +30,7 @@ public class PlanetSimTests : ModuleRules
 			"WeatherCore",
 			"EngineCore",
 			"PlanetSim",
+			"PlanetSimShaders",
 		});
 	}
 }

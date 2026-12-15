@@ -51,11 +51,15 @@ public:
 	int32 GetWantedMissingCount() const { return WantedMissing; }
 	int32 GetMaxLevel() const { return Lod.maxLevel; }
 	bool HasClouds() const { return Clouds != nullptr; }
+	// The home planet's trees near the camera (none on other bodies).
+	class UForestComponent* GetForest() const { return Forest; }
 	// The weather map (WeatherCore map A) the far cloud shell draws.
 	void SetWeatherMap(class UTexture2D* Map, class UTexture2D* WindMap);
 	// Paints the launch site's roads and aprons on the ground (M_Terrain).
 	void SetSite(const class ASiteActor& Site);
 	float GetCloudFade() const { return CloudFade; }
+	// The cloud shell's material (M_CloudLayer, or M_Clouds before that is made); null without clouds.
+	UMaterialInstanceDynamic* GetCloudMaterial() const { return CloudMaterials.IsEmpty() ? nullptr : CloudMaterials[0].Get(); }
 	// How much of Earth's clouds the far shell draws for a camera this high (0..1): the
 	// volumetric clouds draw the rest.
 	static double CloudShellShare(double AltitudeKm);
@@ -78,6 +82,7 @@ private:
 		double MinHeight = 0.0;
 		double MaxHeight = 0.0;
 		uint64 LastUsed = 0;
+		uint32 CoarserSides = 0;  // terrain::CoarserNeighbours, as the material has it
 	};
 
 	void BuildMaterials(const FLinearColor& FallbackColor);
@@ -108,6 +113,13 @@ private:
 	UPROPERTY()
 	TObjectPtr<UProceduralMeshComponent> Rings;
 
+	// The home planet's trees near the camera.
+	UPROPERTY()
+	TObjectPtr<class UForestComponent> Forest;
+	float ForestCanopyFrom = -1.0f;  // what the ground material was last told (ForestFrom, m)
+	float GullyOctavesShown = -1.0f; // and how many octaves of gullies it may draw (GullyOctaves)
+	float GullyDistanceShown = -1.0f; // and how far (GullyDistance, m)
+
 	astro::BodyId Body = astro::BodyId::Earth;
 	std::shared_ptr<const terrain::TerrainModel> Terrain;
 	terrain::LodSettings Lod;
@@ -122,4 +134,5 @@ private:
 	int32 DeepestVisible = 0;
 	int32 WantedMissing = 0;
 	float CloudFade = -1.0f;
+	int32 CloudQuality = -1;  // the preset the cloud layer's steps were set for
 };

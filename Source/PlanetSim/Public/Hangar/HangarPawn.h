@@ -24,6 +24,10 @@ public:
 	void SetDirector(AHangarDirector* InDirector) { Director = InDirector; }
 	virtual void Tick(float DeltaSeconds) override;
 
+	// Dev aid: where the camera stands (degrees, metres; Up: the pivot over its usual place).
+	UFUNCTION(Exec)
+	void PsHangarLook(float Yaw, float Pitch, float Distance, float Up);
+
 private:
 	void HandleInput(class APlayerController* Controller);
 	void PlaceCamera();

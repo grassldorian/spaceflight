@@ -82,6 +82,8 @@ public:
 
     // Free-fall only: the orbit the origin follows.
     const Orbit& OriginOrbit() const { return originOrbit_; }
+    // Rotating only: how fast the origin drifts over the body (m/s, frame axes); zero when it stands still.
+    Vec3d Drift() const { return mode_ == FrameMode::Rotating ? axesInBodyFixed_.Transposed() * driftBodyFixed_ : Vec3d(); }
 
 private:
     BodyId body_ = BodyId::Earth;

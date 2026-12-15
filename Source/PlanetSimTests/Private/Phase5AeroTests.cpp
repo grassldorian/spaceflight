@@ -31,7 +31,7 @@ namespace Phase5TestsPrivate
 		return [Craft, Speed, FlightPathDeg](AUniverseDirector& Director) {
 			Director.LaunchCraftName = Craft;
 			Director.RelaunchCraft();
-			Director.PlaceActiveVesselOnReentry(Speed, FlightPathDeg, 120e3);
+			Director.PlaceActiveVesselOnReentry(Speed, FlightPathDeg, 78e3);
 			Director.GetActiveVesselActor()->ActivateNextStage();  // arm the parachute
 			Director.RequestWarpIndex(FourX);
 			return true;
@@ -91,7 +91,7 @@ bool FLeoReentryTest::RunTest(const FString& Parameters)
 	State->Craft = TEXT("Capsule");
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("Capsule"), 7800.0, -1.2)));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("Capsule"), 3415.0, -2.2)));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, WatchDescent(this, State), 500.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
 		AVessel* Vessel = Director.GetActiveVesselActor();
@@ -120,7 +120,7 @@ bool FNoShieldTest::RunTest(const FString& Parameters)
 	State->Craft = TEXT("CapsuleNoShield");
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("CapsuleNoShield"), 7800.0, -1.2)));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("CapsuleNoShield"), 3415.0, -2.2)));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, WatchDescent(this, State), 500.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
 		TestTrue(TEXT("the capsule was destroyed"), Director.IsCrashed());
@@ -140,14 +140,14 @@ bool FLunarReturnTest::RunTest(const FString& Parameters)
 	State->Craft = TEXT("Capsule");
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("Capsule"), 11000.0, -6.0)));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, StartReentry(TEXT("Capsule"), 4840.0, -10.5)));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, WatchDescent(this, State), 500.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		const AVessel::FFlightConditions& Conditions = Vessel->GetConditions();
-		AddInfo(FString::Printf(TEXT("11 km/s entry: peak %.1f g, peak q %.1f kPa, hottest %.0f%%, ablator %.1f kg"), State->PeakG,
+		AddInfo(FString::Printf(TEXT("Lunar return: peak %.1f g, peak q %.1f kPa, hottest %.0f%%, ablator %.1f kg"), State->PeakG,
 			State->PeakQ / 1000.0, State->PeakFraction * 100.0, Conditions.AblatorUsed));
-		TestTrue(TEXT("the capsule survived an 11 km/s entry"), !Director.IsCrashed() && Vessel->GetModel().PartCount() == 3);
+		TestTrue(TEXT("the capsule survived a lunar return"), !Director.IsCrashed() && Vessel->GetModel().PartCount() == 3);
 		TestTrue(TEXT("floating in the ocean"), Conditions.bSplashed);
 		TestTrue(TEXT("nothing overheated"), State->PeakFraction < 1.0);
 		return true;

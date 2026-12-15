@@ -1,0 +1,1037 @@
+// The clouds near the camera (docs/CLOUDS.md). Shared by the game (CloudGrid.usf, drawn by
+// PlanetSimShaders/CloudPass.cpp) and by the offline lab (Tools/CloudLab/grid/clouds.hlsl).
+//
+// PcFillCell writes every cloud into boxes round the camera, each coarser and wider than the one
+// before: how deep inside a cloud a cell is, in km (negative: how far from the nearest one), and how
+// wispy it is there. PcNear* work out how far the nearest cloud is, PcLightCell what reaches each cell
+// of Sun and sky. PcMarch walks a view ray: outside as far as the distance allows, inside in steps that
+// count from the surface it met. Nothing depends on a random offset, so a still view stands still.
+//
+// Places are km from the planet's centre in the clouds' own frame: the body's, turned by how far the
+// wind has carried them. Every level keeps its own flat frame and its own part ("slot") of the
+// textures, so that one can be made anew while the others are shown.
+//
+// Whoever includes this declares:
+//   Texture3D PcShape, PcBillows (T_CloudShape, T_CloudBillows); Texture2D PcWeatherA, PcWeatherB,
+//   PcFeathers (T_CloudFeathers)
+//   Texture3D<float2> PcClouds, PcLit; Texture3D<float> PcGaps
+//   SamplerState PcWrap, PcLatLon (wraps round, not over the poles), PcClamp
+//   float4 PcCamera;                              // the camera; w: its height, km
+//   float4 PcSun;                                 // towards the Sun
+//   float4 PcGrid;                                // cells a side, cells up, levels, the finest cell (km)
+//   float4 PcGrid2;                               // ratio between levels, top (km), planet's radius (km), slots
+//   float4 PcEast[PC_MAX_LEVELS], PcNorth[..], PcZenith[..];  // each level's frame; w: the box's middle east and north (km), its cells (km)
+//   float4 PcBox[PC_MAX_LEVELS];                  // x: its slot
+//   float4 PcToBody[3];                           // rows of the turn from the clouds' frame to the body's
+//   float3 PcSunlight(float3 p);                  // sunlight at a place
+//   float3 PcDusk(float3 p);                      // the sky's light there, for PcMarch's sky of 1
+//   float4 PcAir(float3 d, float t);              // the air up to a place t km away: rgb its light, a what gets through
+#pragma once
+
+#ifndef PC_MAX_LEVELS
+#define PC_MAX_LEVELS 6
+#endif
+#define PC_RADIUS (PcGrid2.z)
+#define PC_TOP (PcGrid2.y)
+static const float kPcHeight = 0.65;      // the planet's air is this much as tall as the Earth's
+static const float kPcExtinction = 60.0;  // per km, inside a cloud
+static const float kPcDone = 0.04;        // a ray ends when less light than this gets through
+static const float kPcReach = 0.09;       // how far the fine detail moves a surface, km
+
+// --- the boxes -------------------------------------------------------------------------------
+
+// A level's cells, km: as planned, and as they are in its box (a level not made yet shows the next one's).
+float PcPlannedCell(float level)
+{
+    return PcGrid.w * pow(PcGrid2.x, level);
+}
+float PcCell(int level)
+{
+    return PcZenith[level].w;
+}
+float PcSlot(int level)
+{
+    return PcBox[level].x;
+}
+// Cells are lower near the ground, where the thin clouds are.
+float PcHeightOf(float w)
+{
+    return PC_TOP * w * sqrt(w);
+}
+float PcSliceOf(float h)
+{
+    return pow(saturate(h / PC_TOP), 2.0 / 3.0);
+}
+// To a level's frame, (km east, km north, km over the sea), and back.
+float3 PcToBox(float3 p, int level)
+{
+    float along = PC_RADIUS / dot(p, PcZenith[level].xyz);
+    return float3(dot(p, PcEast[level].xyz) * along, dot(p, PcNorth[level].xyz) * along, length(p) - PC_RADIUS);
+}
+float3 PcFromBox(float3 q, int level)
+{
+    return normalize(PcZenith[level].xyz * PC_RADIUS + PcEast[level].xyz * q.x + PcNorth[level].xyz * q.y) * (PC_RADIUS + q.z);
+}
+float2 PcMiddle(int level)
+{
+    return float2(PcEast[level].w, PcNorth[level].w);
+}
+float3 PcBoxUv(float3 p, int level, float3 cells)
+{
+    float3 q = PcToBox(p, level);
+    float3 uv = float3((q.xy - PcMiddle(level)) / (PcCell(level) * PcGrid.x) + 0.5, PcSliceOf(q.z));
+    uv = clamp(uv, 0.5 / cells, 1.0 - 0.5 / cells);
+    uv.y = (uv.y + PcSlot(level)) / PcGrid2.w;
+    return uv;
+}
+// The level to read at a place: whole part, and how much of the next one above it. A box reaches a
+// little further than it is read, so that the camera can move on while it is made anew.
+float PcLevelAt(float3 p, float share)
+{
+    float far = distance(p, PcCamera.xyz);
+    float at = max(far, 1e-3) / (share * PcGrid.w * PcGrid.x);
+    return clamp(log(at) / log(PcGrid2.x), -1.0, PcGrid.z - 1.0) + 1.0;
+}
+float2 PcRead(Texture3D<float2> box, float3 p, float3 cells)
+{
+    float level = PcLevelAt(p, 0.42);
+    int upper = (int)min(floor(level), PcGrid.z - 1.0);
+    float2 v = box.SampleLevel(PcClamp, PcBoxUv(p, upper, cells), 0);
+    float blend = saturate((level - upper - 0.8) * 5.0);
+    [branch] if (blend > 0.0 && upper < (int)PcGrid.z - 1)
+    {
+        v = lerp(v, box.SampleLevel(PcClamp, PcBoxUv(p, upper + 1, cells), 0), blend);
+    }
+    return v;
+}
+float2 PcReadClouds(float3 p)
+{
+    return PcRead(PcClouds, p, float3(PcGrid.x, PcGrid.x, PcGrid.y));
+}
+float2 PcReadLight(float3 p)
+{
+    return PcRead(PcLit, p, float3(PcGrid.x, PcGrid.x, PcGrid.y) * 0.5);
+}
+
+// --- the clouds ------------------------------------------------------------------------------
+
+float4 PcRandom(int3 cell, uint salt)
+{
+    uint3 v = (uint3(cell + 4096) + uint3(salt * 7919u, salt * 104729u, salt * 1299709u)) * 1664525u + 1013904223u;  // pcg3d
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return float4(v.x & 0xffffu, v.y & 0xffffu, v.z & 0xffffu, (v.x >> 16) & 0xffffu) / 65535.0;
+}
+float PcMax(float a, float b, float k)
+{
+    float h = saturate(0.5 + 0.5 * (a - b) / k);
+    return lerp(b, a, h) + k * h * (1.0 - h);
+}
+float PcMin(float a, float b, float k)
+{
+    return -PcMax(-a, -b, k);
+}
+float4 PcShapeAt(float3 p, float tileKm, float footKm)
+{
+    return PcShape.SampleLevel(PcWrap, p / tileKm, max(log2(footKm * 128.0 / tileKm), 0.0));
+}
+// The baked bumps (R, G, B: 6, 13, 27 to a tile; A: strands), blurred to what a cell or pixel covers.
+float4 PcBumps(float3 p, float tileKm, float footKm)
+{
+    return PcBillows.SampleLevel(PcWrap, p / tileKm, max(log2(footKm * 128.0 / tileKm), 0.0));
+}
+
+// Clouds of one size stand where the cells of a lattice through the whole planet have their point
+// within half a cell of the sea's level: as many to every part of the globe, with no seams.
+// False: this cell has none within reach (km) of the ground below us.
+bool PcPlace(int3 cell, float size, float3 ground, uint salt, float reachKm, out float4 r, out float3 up)
+{
+    r = 0.0;
+    up = 0.0;
+    float3 about = (float3(cell) + 0.5) * size;
+    if (abs(length(about) - PC_RADIUS) > 1.4 * size)
+    {
+        return false;
+    }
+    r = PcRandom(cell, salt);
+    float3 at = (float3(cell) + 0.15 + 0.7 * r.xyz) * size;
+    float radius = length(at);
+    up = at / radius;
+    return abs(radius - PC_RADIUS) <= 0.5 * size && distance(up * PC_RADIUS, ground) <= reachKm;
+}
+void PcTangents(float3 up, float angle, out float3 a, out float3 b)
+{
+    float3 t = normalize(cross(up, abs(up.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+    a = t * cos(angle) + cross(up, t) * sin(angle);
+    b = cross(up, a);
+}
+
+// A planet a fifth as wide makes clouds of the usual height look like pillars: heaps are wide and low, storms not much
+// higher than mountains. How tall a heap is for its width:
+float PcTallOf(float depth, float gathered)
+{
+    return lerp(0.34, 0.68, saturate(depth * 1.6)) * lerp(0.85, 1.1, gathered);
+}
+// And up to where storms grow, km.
+float PcCeilingAt(float latitude)
+{
+    return (16.5 - 7.5 * smoothstep(15.0, 60.0, latitude)) * kPcHeight * 0.62;
+}
+static const float kPcTurretFlat = 0.75;  // their round heads are a little flat, too
+
+// A cauliflower: round heads on round heads, from 2 km wide down to what the cells can hold, with sharp creases between
+// them. (The gaps in the pattern are not let through to their bottom: they would cut crumbs off a cloud's rim.)
+float PcPuffs(float3 p, float cellKm)
+{
+    float3 bent = p + (PcShapeAt(p + 5.0, 9.0, cellKm).gba - 0.5) * 0.4;
+    float4 n = float4(PcBumps(bent, 11.0, cellKm).rg, PcBumps(bent.yzx + 3.3, 3.7, cellKm).rg);
+    return dot(max(n, 0.34) - 0.53, float4(0.65, 0.85, 0.5, 0.22));
+}
+
+int3 PcNeighbour(float3 ground, float size, uint i)
+{
+    return int3(floor(ground / size)) + int3(i % 3, (i / 3) % 3, i / 9) - 1;
+}
+// Which of the 27 cells round a place have a cloud that reaches it: a bit for each. (The same for a whole column.)
+uint PcNear(float3 ground, float size, float chance, uint salt, float reachKm)
+{
+    uint near = 0;
+    [loop]
+    for (uint i = 0; i < 27; ++i)
+    {
+        float4 r;
+        float3 up;
+        if (PcPlace(PcNeighbour(ground, size, i), size, ground, salt, reachKm, r, up) && r.w < chance)
+        {
+            near |= 1u << i;
+        }
+    }
+    return near;
+}
+
+// Heaps of one size: a crowd of round turrets on a flat base, highest in the middle and leaning to one side.
+// near: PcNear of the place
+float PcHeaps(uint near, float3 ground, float above, float size, float chance, float tall, uint salt)
+{
+    float s = -1.0;
+    [loop]
+    while (near != 0)
+    {
+        int3 cell = PcNeighbour(ground, size, firstbitlow(near));
+        near &= near - 1;
+        float4 r;
+        float3 up;
+        PcPlace(cell, size, ground, salt, 1e6, r, up);
+        float grown = saturate((chance - r.w) * 3.0 + 0.15);
+        float4 r2 = PcRandom(cell, salt + 17u);
+        float radius = size * (0.24 + 0.24 * r2.x) * sqrt(grown);
+        float3 rel = ground - up * PC_RADIUS;
+        float reach = radius * 1.8 + 0.9;
+        if (dot(rel, rel) > reach * reach)
+        {
+            continue;
+        }
+        float height = radius * tall * (0.55 + 0.7 * r2.y);
+        if (above > height + 0.7 * radius + 1.0)
+        {
+            continue;  // more than a km over its top
+        }
+        float3 a, b;
+        PcTangents(up, r2.w * 6.2832, a, b);
+        float3 local = float3(dot(rel, a) * 0.8, dot(rel, b) * 1.2, above);
+        // A low, wide body.
+        float squat = max(0.45 * tall, 0.3);
+        float heap = (0.8 * radius - length(float3(local.xy, local.z / squat))) * min(squat, 1.0);
+        [loop]
+        for (uint j = 0; j < 10; ++j)
+        {
+            float4 t = PcRandom(cell, salt + 31u + j);
+            float outward = sqrt((j + t.x) / 10.0) * 0.85;
+            float angle = 2.39996 * j + r2.z * 6.2832;
+            float tr = radius * lerp(0.38, 0.22, outward) * (0.8 + 0.4 * t.z);
+            float lift = height * (1.0 - outward * outward) * (0.6 + 0.4 * t.y);
+            float3 off = float3(outward * radius * float2(cos(angle), sin(angle)) + float2(0.25 * lift, 0.0), lift + 0.15 * tr) - local;
+            heap = PcMax(heap, (tr - length(float3(off.xy, off.z / kPcTurretFlat))) * kPcTurretFlat, 0.06 * radius);
+        }
+        s = max(s, heap);
+    }
+    return s;
+}
+
+// The anvils' edges are frayed (xyz), and drawn out along the wind (w).
+float4 PcFrayed(float3 ground, float3 wind, float cellKm)
+{
+    float strands = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        strands += 0.25 * (PcShapeAt(ground + wind * (k - 1.5) * 1.8, 11.0, max(cellKm, 0.3)).r - 0.5);
+    }
+    return float4(PcShapeAt(ground + 51.0, 21.0, cellKm).rgb - 0.5, strands);
+}
+// Storms: towers of turrets up to where the air stops rising, then an anvil downwind.
+// near: PcNear of the place, frayed: PcFrayed
+static const float kPcTowerSize = 26.0, kPcTowerReach = 20.0;
+float PcTowers(uint near, float3 ground, float h, float base, float chance, float ceiling, float3 wind, float4 frayed, out float wispy)
+{
+    float3 fray = frayed.xyz;
+    float strands = frayed.w;
+    float s = -1.0;
+    wispy = 0.0;
+    [loop]
+    while (near != 0)
+    {
+        int3 cell = PcNeighbour(ground, kPcTowerSize, firstbitlow(near));
+        near &= near - 1;
+        float4 r;
+        float3 up;
+        PcPlace(cell, kPcTowerSize, ground, 901u, 1e6, r, up);
+        float3 rel = ground - up * PC_RADIUS;
+        float3 downwind = normalize(wind - up * dot(wind, up));
+        float3 q = float3(dot(rel, downwind), dot(rel, cross(up, downwind)), h);
+        float grown = saturate(0.55 + (chance - r.w) * 2.0);
+        float top = lerp(base + 3.0, ceiling, grown * grown);
+        float tower = -10.0;
+        [loop]
+        for (uint j = 0; j < 12; ++j)
+        {
+            float4 t = PcRandom(cell, 931u + j);
+            float upward = j / 11.0;
+            float angle = 2.39996 * j + r.x * 6.2832;
+            float outward = lerp(2.6, 0.6, upward) * (0.4 + 0.7 * t.x);
+            float3 turret = float3(outward * float2(cos(angle), sin(angle)) + float2(1.2 * upward * upward, 0.0), lerp(base + 0.5, top - 0.9, upward));
+            tower = PcMax(tower, lerp(2.0, 1.3, upward) * (0.75 + 0.5 * t.y) - distance(turret, q), 0.45);
+        }
+        float spread = smoothstep(0.75, 1.0, grown);
+        float reach = lerp(2.0, 5.5 + 5.5 * r.y, spread);
+        float3 a = q - float3(0.6 * reach, 0.0, top - 0.5);
+        a.xy += fray.xy * 0.9 * reach;
+        // Thick over the tower, thin far downwind and to the sides; the top nearly flat, the underside sagging.
+        float out2 = saturate(length(a.xy / float2(reach * 1.5, reach)));
+        float thick = lerp(0.95, 0.3, out2) * (1.0 + 0.6 * fray.z);
+        a.z = a.z > 0.0 ? a.z / (0.75 * thick) : (a.z + 0.25 * strands * out2) / (1.2 * thick);
+        float anvil = (1.0 - length(float3(a.xy / float2(reach * 1.5, reach), a.z)) + (0.9 * strands + 0.3 * fray.z) * out2) * 0.75;
+        anvil = max(anvil, -0.9);
+        float all = PcMax(tower, anvil, 0.35);
+        if (all > s)
+        {
+            s = all;
+            wispy = saturate((anvil - tower) * 2.0 + 0.5) * spread;
+        }
+    }
+    return s;
+}
+
+struct FPcWeather
+{
+    float low, depth, mid, high;
+    float base;      // km
+    float3 wind;     // unit, along the ground
+    float latitude;  // degrees from the equator
+};
+float3 PcWindOf(float3 d, float4 b)
+{
+    float2 blows = b.rg - 0.5;
+    blows = dot(blows, blows) > 1e-5 ? normalize(blows) : float2(1, 0);
+    float3 east = normalize(float3(-d.y, d.x, 1e-6)), north = cross(d, east);
+    float3 blown = east * blows.x + north * blows.y;
+    return PcToBody[0].xyz * blown.x + PcToBody[1].xyz * blown.y + PcToBody[2].xyz * blown.z;
+}
+float3 PcOnBody(float3 up, out float2 uv)
+{
+    float3 d = float3(dot(PcToBody[0].xyz, up), dot(PcToBody[1].xyz, up), dot(PcToBody[2].xyz, up));
+    uv = float2(atan2(d.y, d.x) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.z, -1.0, 1.0)) / 3.14159265);
+    return d;
+}
+float3 PcWindAt(float3 up)
+{
+    float2 uv;
+    float3 d = PcOnBody(up, uv);
+    return PcWindOf(d, PcWeatherB.SampleLevel(PcLatLon, uv, 0));
+}
+FPcWeather PcWeather(float3 up)
+{
+    float2 uv;
+    float3 d = PcOnBody(up, uv);
+    // The covers are read a few km off, now here, now there: the maps' texels are 8 km wide, and from orbit their straight
+    // edges showed. (Not the wind: it has to be the same all over a storm, or its anvil comes in pieces.)
+    float2 off = (PcShapeAt(up * PC_RADIUS + 23.0, 60.0, 2.5).rg - 0.5) * float2(0.5 / max(sqrt(saturate(1.0 - d.z * d.z)), 0.2), 1.0);
+    float4 a = PcWeatherA.SampleLevel(PcLatLon, uv + off * (16.0 / (3.14159265 * PC_RADIUS)), 0);
+    float4 b = PcWeatherB.SampleLevel(PcLatLon, uv, 0);
+    FPcWeather w;
+    w.low = a.r;
+    w.depth = a.g;
+    w.mid = a.b;
+    w.high = a.a;
+    w.base = max(b.a * 4.0, 0.5) * kPcHeight;
+    w.latitude = abs(0.5 - uv.y) * 180.0;
+    w.wind = PcWindOf(d, b);
+    return w;
+}
+
+// How the clouds lie over the ground, as a satellite sees them: the weather maps say what kind there is and how much of
+// the sky it covers (their texels are 8 km wide); these patterns say where it is and where the gaps are.
+struct FPcFields
+{
+    float heaped;      // 0: layered cloud, 1: heaps
+    float chance;      // of a heap standing here
+    float gathered;    // 0: at the edge of a group of heaps .. 1: in the middle, where they grow largest
+    float deck;        // how far inside the layered cloud's edge, km (below 0: in a gap)
+    float deckTop;     // its thickness, km
+    float lump;        // 0..1: between its cells .. in the middle of one
+    float middle;      // the same for the middle layer
+    float middleTop;   // half its thickness, km
+    float patchy;      // -0.5..0.5, for what lies close together
+};
+// Where a normal pattern has to lie above for a share of the sky.
+float PcShareAt(float share)
+{
+    share = clamp(share, 0.01, 0.99);
+    return 0.588 * log((1.0 - share) / share);
+}
+// Noise drawn out along the wind: an average over so many places, so far apart (km). Round 0, its spread about 1.
+float PcDrawn(float3 p, float3 along, float tileKm, float footKm, uint places, float apartKm)
+{
+    float sum = 0.0;
+    [loop]
+    for (uint i = 0; i < places; ++i)
+    {
+        sum += PcShapeAt(p + along * ((i - 0.5 * (places - 1.0)) * apartKm), tileKm, footKm).r - 0.5;
+    }
+    return sum * (6.5 / places);
+}
+FPcFields PcFieldsAt(float3 ground, FPcWeather w, float cellKm)
+{
+    FPcFields f;
+    float low = w.low, depth = w.depth;
+    f.heaped = smoothstep(0.08, 0.2, depth);
+    f.patchy = PcShape.SampleLevel(PcWrap, ground / 19.0 + 0.37, 1.0).r - 0.5;
+    f.chance = f.gathered = 0.0;
+    f.deck = -1.0;
+    f.middle = -1.0;
+    f.deckTop = f.middleTop = 0.1;
+    f.lump = 0.5;
+    [branch] if (f.heaped > 0.0 && low > 0.015)
+    {
+        // Cumulus gathers in groups and lines along the wind, with clear lanes between them.
+        float groups = 0.85 * PcDrawn(ground, w.wind, 52.0, 0.8, 4u, 9.0) + 0.55 * PcDrawn(ground + 17.0, w.wind, 21.0, 0.3, 3u, 4.0);
+        float share = saturate(0.2 + 0.85 * low), at = PcShareAt(share);
+        float cover = low / share * smoothstep(at - 0.65, at + 0.65, groups) * (1.5 + 1.1 * low);
+        f.gathered = smoothstep(at - 0.1, at + 1.3, groups);
+        // Behind a cold front it stands on the walls of cells with nothing in their middle.
+        float open = smoothstep(0.3, 0.38, depth) * (1.0 - smoothstep(0.46, 0.55, depth));
+        [branch] if (open > 0.0)
+        {
+            float walls = (0.5 - PcShapeAt(ground + 71.0, 46.0, max(cellKm, 0.4)).g) * 5.5 + 0.35 * groups;
+            float wall = PcShareAt(0.12 + 0.95 * low);
+            cover = lerp(cover, smoothstep(wall - 0.45, wall + 0.45, walls) * (0.6 + 0.8 * low), open);
+        }
+        cover = saturate(cover + 0.5 * f.patchy * saturate(3.0 * low));
+        f.chance = cover * f.heaped * lerp(2.5, 1.9, smoothstep(0.3, 0.6, depth));
+    }
+    // Layered cloud: closed cells, 9 km wide with smaller ones on them, dark seams between them; the thinner the cover,
+    // the wider those, until only loose lumps are left. It also fills the gaps in a mass of storms.
+    float decked = saturate((1.0 - f.heaped) + smoothstep(0.6, 0.9, low) * smoothstep(0.5, 0.65, depth));
+    [branch] if (decked > 0.02 && low > 0.03)
+    {
+        float3 cells = PcShapeAt(ground + 3.0, 36.0, cellKm).gba;
+        float rifts = PcDrawn(ground + 41.0, w.wind, 62.0, 0.8, 3u, 8.0);
+        f.lump = saturate(dot(cells, float3(0.8, 0.2, 0.0)));
+        float share = pow(saturate(low), 0.6) * decked;
+        // (Where they come apart, the wind frays them.)
+        float frayed = PcDrawn(ground + 61.0, w.wind, 15.0, cellKm, 3u, 2.0);
+        f.deck = ((f.lump - 0.5) * 3.4 + 0.6 * rifts + 0.62 * frayed - 1.1 * PcShareAt(share)) * 1.1;
+        f.deckTop = lerp(0.2, 0.62, saturate(low * 0.6 + 0.5 * depth)) * (0.25 + 1.5 * f.lump) * saturate(0.35 + 0.7 * f.deck);
+    }
+    // The middle layer: sheets drawn out along the wind, ribbed and frayed, that break up into flakes.
+    [branch] if (w.mid > 0.04)
+    {
+        float3 cells = PcShapeAt(ground + 13.0, 21.0, cellKm).gba;
+        float bands = PcDrawn(ground + 29.0, w.wind, 47.0, 0.8, 4u, 7.0), ribs = PcDrawn(ground + 5.0, w.wind, 13.0, cellKm, 4u, 2.2);
+        float flakes = (dot(cells, float3(0.6, 0.3, 0.1)) - 0.5) * 5.5;
+        // (A thick one is smooth, a thin one all flakes.)
+        flakes *= lerp(0.62, 0.22, smoothstep(0.35, 0.8, w.mid));
+        f.middle = (0.7 * bands + 0.45 * ribs + flakes - 1.05 * PcShareAt(pow(w.mid, 0.62))) * 0.8;
+        f.middleTop = saturate(f.middle * 1.5 + 0.15) * max(0.14 + 0.07 * ribs + 0.1 * flakes + 0.12 * saturate(f.middle - 0.6), 0.03);
+    }
+    return f;
+}
+
+#ifndef PC_HURRICANE
+#define PC_HURRICANE 0   // out for now (WeatherSettings::tropicalCyclones): it has to catch up with the other clouds
+#endif
+#if PC_HURRICANE
+// The hurricane: the weather maps are too coarse for its eye. One thick body of cloud round it, highest
+// at the eyewall, whose sides lean outwards; further out it lifts off the sea, frays, and winds into arms.
+//   r: km to its centre; eye, reach: km
+float PcHurricane(float3 up, float3 ground, float h, float base, float ceiling, float bumps, float cellKm, out float r, out float silk)
+{
+    float reach = length(PcCyclone.xyz), eye = PcCyclone.w;
+    float3 eyeAt = PcCyclone.xyz / reach;
+    eyeAt = PcToBody[0].xyz * eyeAt.x + PcToBody[1].xyz * eyeAt.y + PcToBody[2].xyz * eyeAt.z;
+    float3 rel = up - eyeAt;
+    r = length(rel) * PC_RADIUS;
+    silk = 0.0;
+    [branch] if (r > 1.6 * reach)
+    {
+        return -1.0;
+    }
+    // Everything about it is wound up, the more the nearer to the eye.
+    float x = r / reach;
+    float turn = (eyeAt.z < 0.0 ? 1.0 : -1.0) * 1.3 * log(1.0 + 4.0 / (x + 0.08));
+    float3 east = normalize(cross(float3(0, 0, 1), eyeAt)), north = cross(eyeAt, east);
+    float2 flat = float2(dot(rel, east), dot(rel, north)) * PC_RADIUS;
+    float2 wound = float2(flat.x * cos(turn) - flat.y * sin(turn), flat.x * sin(turn) + flat.y * cos(turn));
+    float4 wide = PcShapeAt(float3(wound, 17.0), 70.0, cellKm) - 0.5, torn = PcShapeAt(float3(wound, 5.0), 26.0, cellKm) - 0.5;
+    x += smoothstep(0.2, 0.8, x) * (1.3 * wide.r + 0.5 * torn.r);
+    float4 rough = PcShapeAt(ground + up * h * 1.5, 16.0, cellKm) - 0.5;
+    float canopy = smoothstep(0.4, 1.0, x + 0.5 * rough.r * smoothstep(0.2, 0.6, x));
+    float wall = (r - eye - 0.7 * max(h - 1.0, 0.0) + 2.5 * torn.r + 1.6 * torn.g) * 0.75;
+    float away = smoothstep(1.5, 12.0, wall);
+    silk = away * smoothstep(0.5, 0.75, h / ceiling);
+    float top = ceiling - 0.4 - 1.2 * smoothstep(0.25, 1.2, x) + 2.2 * torn.r * (1.0 - 0.5 * away) + 1.5 * wide.g * away;
+    float under = h - lerp(base, top - 0.9 * (1.0 - smoothstep(0.85, 1.25, x)), canopy) + 1.8 * (rough.g + rough.r) * canopy * (1.0 - canopy) * 4.0;
+    float s = PcMin(top - h, eye > 0.3 ? wall : 10.0, 0.8) + bumps * (1.0 - 0.7 * silk);
+    return min(s, under * lerp(3.0, 1.0, canopy));
+}
+#endif
+
+// All that is the same from the ground up: the boxes' columns stand straight, so it's looked up once for many cells.
+struct FPcColumn
+{
+    float3 up;
+    FPcWeather w;
+    FPcFields f;
+    float4 frayed;
+    float storms;   // 0..1
+    float ceiling;  // km: up to there the storms grow
+    float3 chances; // of heaps of the three sizes
+    uint4 near;     // which of them reach here, and which storms (PcNear)
+};
+static const float3 kPcHeapSizes = float3(1.6, 4.2, 9.0);
+float PcHeapReach(float size)
+{
+    return 0.48 * size * 1.8 + 0.9;
+}
+float3 PcHeapChances(FPcFields f, float depth)
+{
+    return f.chance * float3(lerp(0.9, 0.7, f.gathered), lerp(0.3, 1.25, f.gathered), 1.2 * saturate(depth * 2.0 - 0.3) * lerp(0.4, 1.0, f.gathered));
+}
+FPcColumn PcColumnOf(float3 up, float cellKm)
+{
+    FPcColumn c;
+    float3 ground = up * PC_RADIUS;
+    c.up = up;
+    c.w = PcWeather(up);
+    c.f = PcFieldsAt(ground, c.w, cellKm);
+    c.storms = saturate((c.w.depth - 0.45) / 0.4) * smoothstep(0.2, 0.55, c.w.low);
+    c.ceiling = PcCeilingAt(c.w.latitude);
+    c.frayed = 0.0;
+    c.near = 0;
+    [branch] if (c.storms > 0.0)
+    {
+        c.frayed = PcFrayed(ground, c.w.wind, cellKm);
+        c.near.w = PcNear(ground, kPcTowerSize, 0.75 * c.storms, 901u, kPcTowerReach);
+    }
+    c.chances = PcHeapChances(c.f, c.w.depth);
+    [branch] if (c.f.chance > 0.02)
+    {
+        c.near.x = PcNear(ground, kPcHeapSizes.x, c.chances.x, 1u, PcHeapReach(kPcHeapSizes.x));
+        c.near.y = PcNear(ground, kPcHeapSizes.y, c.chances.y, 2u, PcHeapReach(kPcHeapSizes.y));
+        c.near.z = PcNear(ground, kPcHeapSizes.z, c.chances.z, 3u, PcHeapReach(kPcHeapSizes.z));
+    }
+    return c;
+}
+float2 PcCloudIn(FPcColumn c, float h, float cellKm)
+{
+    const float middle = 3.6 * kPcHeight;
+    float3 up = c.up, ground = up * PC_RADIUS, p = up * (PC_RADIUS + h);
+    FPcWeather w = c.w;
+    FPcFields f = c.f;
+    float depth = w.depth, base = w.base, ceiling = c.ceiling, storms = c.storms;
+#if !PC_HURRICANE
+    // Most of the sky is empty at most heights.
+    [branch] if ((!any(c.near.xyz) || h >= base + 6.0) && (f.deck <= -1.0 || h >= base + 2.0) && (c.near.w == 0 || h > ceiling + 3.0)
+        && (f.middle <= -1.0 || abs(h - middle) >= 1.4))
+    {
+        return float2(-1.0, 0.0);
+    }
+#endif
+    float bumps = PcPuffs(p, cellKm);
+
+    float s = -1.0, wispy = 0.0;
+    [branch] if (any(c.near.xyz) && h < base + 6.0)
+    {
+        float tall = PcTallOf(depth, f.gathered);
+        s = max(s, PcHeaps(c.near.x, ground, h - base, kPcHeapSizes.x, c.chances.x, tall, 1u));
+        s = max(s, PcHeaps(c.near.y, ground, h - base, kPcHeapSizes.y, c.chances.y, tall, 2u));
+        s = max(s, PcHeaps(c.near.z, ground, h - base, kPcHeapSizes.z, c.chances.z, tall * 0.8, 3u));
+        s += bumps * saturate(0.3 + (h - base) * 1.2);
+        float under = (h - base) + 0.25 * f.patchy + 0.25 * bumps;
+        s = PcMin(s, under, clamp(1.2 * cellKm, 0.2, 0.3));  // (wider, and the small ones far away would be gone)
+        wispy = saturate(0.5 - (h - base) * 1.2) * 0.6;
+    }
+    [branch] if (f.deck > -1.0 && h < base + 2.0)
+    {
+        float deck = min(min(h - base + 0.1 * f.lump, base + f.deckTop - h), f.deck) + 0.3 * bumps;
+        if (deck > s)
+        {
+            s = deck;
+            wispy = 0.35;
+        }
+    }
+    [branch] if (c.near.w != 0 && h <= ceiling + 3.0)
+    {
+        float torn;
+        float tower = PcTowers(c.near.w, ground, h, base, 0.75 * storms, ceiling, w.wind, c.frayed, torn);
+        tower += 1.5 * bumps * (1.0 - 0.6 * torn) - 0.1;
+        tower = PcMin(tower, h - base + 0.3 * bumps, max(0.3, 1.2 * cellKm));
+        if (tower > s)
+        {
+            s = tower;
+            wispy = torn;
+        }
+    }
+    [branch] if (f.middle > -1.0 && abs(h - middle) < 1.4)
+    {
+        float sheet = min(f.middle, f.middleTop - abs(h - middle));
+        if (sheet > s)
+        {
+            s = sheet;
+            wispy = 0.55;
+        }
+    }
+#if PC_HURRICANE
+    [branch] if (dot(PcCyclone.xyz, PcCyclone.xyz) > 1.0)
+    {
+        float r, silk;
+        float shield = PcHurricane(up, ground, h, base, ceiling, bumps, cellKm, r, silk);
+        // Clear sky in the eye, but for scraps low over the sea.
+        s = min(s, max(r - PcCyclone.w, (0.6 - h) * step(0.3, PcCyclone.w) + 10.0 * step(PcCyclone.w, 0.3)));
+        if (shield > s)
+        {
+            s = shield;
+            wispy = silk;
+        }
+    }
+#endif
+    return float2(clamp(s, -1.0, 2.0), wispy);
+}
+float2 PcCloudAt(float3 p, float cellKm)
+{
+    return PcCloudIn(PcColumnOf(normalize(p), cellKm), length(p) - PC_RADIUS, cellKm);
+}
+
+// A cell of a level's box: its middle, for a grid of so many cells.
+float3 PcCellPlace(uint3 id, int level, float3 cells)
+{
+    float3 q;
+    q.xy = PcMiddle(level) + ((float2(id.xy) + 0.5) / cells.xy - 0.5) * PcGrid.x * PcCell(level);
+    q.z = PcHeightOf((id.z + 0.5) / cells.z);
+    return PcFromBox(q, level);
+}
+float2 PcFillCell(uint3 id, int level)
+{
+    return PcCloudAt(PcCellPlace(id, level, float3(PcGrid.x, PcGrid.x, PcGrid.y)), PcCell(level));
+}
+
+// --- how far the nearest cloud is --------------------------------------------------------------
+// At half the resolution, and never too much: from anywhere in a cell to anywhere in the nearest one
+// with cloud in it. One axis after the other, up to 16 cells away. Each step reads what the one
+// before wrote (one box, without its slot).
+
+static const int kPcFar = 17;
+
+float PcWide(int cells)  // the gap between two cells so many apart, in cells
+{
+    return max(abs(cells) - 1.0, 0.0);
+}
+float PcNearStart(uint3 id, int level)
+{
+    int n = (int)PcGrid.x, slot = (int)PcSlot(level);
+    int3 at = int3(id) * 2;
+    float most = -10.0;
+    [loop]
+    for (int i = 0; i < 64; ++i)
+    {
+        int3 c = clamp(at + int3(i % 4, (i / 4) % 4, i / 16) - 1, 0, int3(n, n, (int)PcGrid.y) - 1);
+        most = max(most, PcClouds.Load(int4(c.x, c.y + slot * n, c.z, 0)).x);
+    }
+    return most > -kPcReach * 1.1 ? 0.0 : 1e3;
+}
+float PcNearX(uint3 id, int level, Texture3D<float> before)
+{
+    int n = (int)PcGrid.x / 2;
+    float cell = PcCell(level) * 2.0, best = PcWide(kPcFar) * cell;
+    [loop]
+    for (int i = -kPcFar; i <= kPcFar; ++i)
+    {
+        int x = (int)id.x + i;
+        best = x < 0 || x >= n || before.Load(int4(x, id.y, id.z, 0)) > 0.0 ? best : min(best, PcWide(i) * cell);
+    }
+    return best;
+}
+float PcNearY(uint3 id, int level, Texture3D<float> before)
+{
+    int n = (int)PcGrid.x / 2;
+    float cell = PcCell(level) * 2.0, best = PcWide(kPcFar) * cell;
+    [loop]
+    for (int i = -kPcFar; i <= kPcFar; ++i)
+    {
+        int y = (int)id.y + i;
+        if (y >= 0 && y < n)
+        {
+            best = min(best, length(float2(before.Load(int4(id.x, y, id.z, 0)), PcWide(i) * cell)));
+        }
+    }
+    // Nothing is known past the box.
+    float edge = min(min((int)id.x, n - 1 - (int)id.x), min((int)id.y, n - 1 - (int)id.y)) * cell;
+    return min(best, max(edge, cell));
+}
+float PcNearZ(uint3 id, Texture3D<float> before)
+{
+    int nz = (int)PcGrid.y / 2;
+    float best = 1e3, low = PcHeightOf(id.z / (float)nz), high = PcHeightOf((id.z + 1.0) / nz);
+    [loop]
+    for (int z = 0; z < nz; ++z)
+    {
+        float gap = z < (int)id.z ? low - PcHeightOf((z + 1.0) / nz) : (z > (int)id.z ? PcHeightOf(z / (float)nz) - high : 0.0);
+        best = min(best, length(float2(before.Load(int4(id.x, id.y, z, 0)), gap)));
+    }
+    return best;
+}
+// How far a ray may go from here without missing anything.
+float PcClear(float3 p)
+{
+    int level = (int)clamp(ceil(PcLevelAt(p, 0.38) - 1.0), 0.0, PcGrid.z - 1.0);
+    float n = PcGrid.x * 0.5;
+    float3 q = PcToBox(p, level);
+    int3 c = (int3)floor(float3(((q.xy - PcMiddle(level)) / (PcCell(level) * PcGrid.x) + 0.5) * n, PcSliceOf(q.z) * PcGrid.y * 0.5));
+    c = clamp(c, 0, int3(n, n, PcGrid.y * 0.5) - 1);
+    return PcGaps.Load(int4(c.x, c.y + (int)(PcSlot(level) * n), c.z, 0));
+}
+
+// --- the light -------------------------------------------------------------------------------
+
+// Density without the fine detail, 0..1.
+float PcSoft(float s, float widthKm)
+{
+    float v = saturate(s / widthKm + 0.25);
+    return v * v;
+}
+// How much cloud lies between a cell and the Sun, and between it and the sky (optical depths).
+float2 PcLightCell(uint3 id, int level)
+{
+    float3 p = PcCellPlace(id, level, float3(PcGrid.x, PcGrid.x, PcGrid.y) * 0.5);
+    float sunward = 0.0, t = 0.0, dt = max(0.12, 0.5 * PcCell(level));
+    [loop]
+    for (uint i = 0; i < 24; ++i)
+    {
+        float3 at = p + PcSun.xyz * (t + 0.5 * dt);
+        float there = length(at) - PC_RADIUS;
+        if (there > PC_TOP || there < 0.0)
+        {
+            break;
+        }
+        float s = PcReadClouds(at).x;
+        sunward += PcSoft(s, 0.25) * dt;
+        t += max(dt, -s * 0.6);
+        dt *= 1.12;
+    }
+    float above = 0.0, from = length(p) - PC_RADIUS;
+    float3 up = normalize(p);
+    float rise = max(0.2, 0.08 * (PC_TOP - from));
+    [loop]
+    for (float h = from + 0.5 * rise; h < PC_TOP; h += rise)
+    {
+        above += PcSoft(PcReadClouds(up * (PC_RADIUS + h)).x, 0.3) * rise;
+    }
+    return float2(sunward, above) * kPcExtinction;
+}
+
+// --- a view ray ------------------------------------------------------------------------------
+
+float2 PcSphere(float3 o, float3 d, float r)
+{
+    float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
+    if (h < 0.0)
+    {
+        return float2(1e9, -1e9);
+    }
+    h = sqrt(h);
+    return float2(-b - h, -b + h);
+}
+float PcHenyey(float g, float c)
+{
+    return (1.0 - g * g) / (12.566 * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
+}
+
+// The fine detail: round bulges where a cloud is fresh, torn strands where it is wispy.
+// footKm: what a pixel covers there; finer detail than that is left out, not left to chance.
+float PcDetail(float3 p, float wispy, float footKm, out float crease)
+{
+    float4 n = PcBumps(p, 1.6, footKm);
+    float bulge = n.r * 0.5 + n.g * 0.3 + n.b * 0.2;
+    [branch] if (footKm < 0.03)
+    {
+        float4 f = PcBumps(p.yzx, 0.47, footKm);
+        float fade = saturate(1.5 - footKm / 0.02);
+        bulge += (0.28 * (f.r - 0.5) + 0.16 * (f.g - 0.5)) * fade;
+        n.a += 0.4 * (f.a - 0.4) * fade;
+    }
+    crease = bulge;
+    return lerp(bulge - 0.5, (n.a - 0.4) * 1.2, wispy) * 2.0;
+}
+// How deep inside a cloud, fine detail included (km); wispy: see PcCloudAt.
+float PcDepth(float3 p, float footKm, out float wispy, out float crease)
+{
+    float2 cloud = PcReadClouds(p);
+    wispy = cloud.y;
+    crease = 0.5;
+    [branch] if (cloud.x < -kPcReach * 0.9)
+    {
+        return cloud.x;
+    }
+    return cloud.x + kPcReach * PcDetail(p, cloud.y, footKm, crease);
+}
+
+struct FPcRay
+{
+    float3 color;    // light scattered towards the camera, without the air in front
+    float through;   // what gets through
+    float distance;  // km to where most of that light comes from (0: no cloud)
+    float first;     // km to the first cloud
+    float steps;
+};
+
+// The next step, with the last one ending right at the end of the ray. Otherwise what lies between the last look and the
+// ground would be left out, more of it or less from one frame to the next: clouds flicker where they touch a mountain.
+float PcUpTo(float to, float t, float stride)
+{
+    const float end = to - 1.0e-3;
+    return t < end && t + stride > end ? end - t : stride;
+}
+// o, d: the ray; from, to: km along it; footPerKm: what a pixel covers at 1 km, km.
+// sky: the light of the whole sky there, as luminance.
+FPcRay PcMarch(float3 o, float3 d, float from, float to, float footPerKm, float3 sky)
+{
+    FPcRay ray = (FPcRay)0;
+    ray.through = 1.0;
+    float t = from, last = 0.0, weightSum = 0.0, depthSum = 0.0;
+    float c = dot(d, PcSun.xyz);
+    float phase = lerp(PcHenyey(0.65, c), PcHenyey(-0.2, c), 0.45);
+    const float iso = 1.0 / 12.566;
+    float3 sunlight = 0.0, skylight = 0.0;
+    float4 air = float4(0.0, 0.0, 0.0, 1.0);
+    float until = 0.0;  // how far along those three hold
+    float stepped = 0.0, before = -1.0;  // how far the last step went, and the depth there
+    [loop]
+    for (uint i = 0; i < 160 && t < to; ++i)
+    {
+        ray.steps += 1.0;
+        float3 p = o + d * t;
+        float foot = t * footPerKm;
+        float fine = max(min(0.03, 0.008 + 0.012 * t), 1.5 * foot);  // the shortest step inside a cloud here
+        float glide = max(0.03, 0.012 * t);  // and close to one: about the size of a cell
+        float room = max(PcCell(0), t / (0.42 * PcGrid.x));  // a cell there
+        [branch] if (last == 0.0 && before < -0.2)  // (only where the last look was far from any cloud)
+        {
+            float clear = PcClear(p);
+            if (clear > 0.0)
+            {
+                stepped = max(clear, glide);
+                before = -1.0;
+                t += stepped;
+                continue;
+            }
+        }
+        float wispy, crease;
+        float s = PcDepth(p, ray.through < 0.3 ? max(foot, 0.03) : foot, wispy, crease);  // (the finest detail only where it shows)
+        if (s <= 0.0)
+        {
+            // Outside: as far as the nearest cloud allows.
+            ray.through *= last > 0.0 ? exp(-0.25 * last * kPcExtinction * stepped) : 1.0;
+            last = 0.0;
+            // (But no further than a cell or so: next to a cloud the fields can rise from "far" to its inside
+            // within that, and the long strides are PcClear's.)
+            stepped = max(glide, min(room, max((-s - kPcReach) * 0.6, -s * 0.4)));
+            stepped = PcUpTo(to, t, stepped);
+            before = s;
+            t += stepped;
+            continue;
+        }
+        [branch] if (last == 0.0)
+        {
+            // Just in: find where the ray met the surface, so that the samples inside count from there
+            // and neighbouring rays agree.
+            float outside = t - stepped, inside = t, so = before, si = s;
+            [unroll]
+            for (uint k = 0; k < 3; ++k)
+            {
+                float w2, c2;
+                float middle = lerp(outside, inside, clamp(so / (so - si), 0.25, 0.75));
+                float sm = PcDepth(o + d * middle, foot, w2, c2);
+                if (sm > 0.0)
+                {
+                    inside = middle;
+                    si = sm;
+                }
+                else
+                {
+                    outside = middle;
+                    so = sm;
+                }
+            }
+            t = lerp(outside, inside, so / (so - si));
+            ray.first = ray.first > 0.0 ? ray.first : max(t, 1e-4);
+            stepped = PcUpTo(to, t, 0.5 * fine);
+            last = 1e-4;
+            until = 0.0;
+            t += stepped;
+            continue;
+        }
+        float width = lerp(0.07, 0.3, wispy) + foot;
+        float density = saturate(s / width);
+        density *= density * lerp(1.0, 0.3, wispy);
+        // What lies between this sample and the one before, as if the density ran straight from one to the other.
+        float absorbed = 1.0 - exp(-0.5 * (density + last) * kPcExtinction * stepped);
+        [branch] if (absorbed * ray.through > 0.002)
+        {
+            [branch] if (t > until)
+            {
+                sunlight = PcSunlight(p);
+                skylight = sky * PcDusk(p);
+                air = PcAir(d, t);
+                until = t * 1.1 + 1.0;
+            }
+            float2 lit = PcReadLight(p + PcSun.xyz * 0.12);
+            // The light grid is coarse: the relief near the surface comes from a look at the cloud a little way towards the Sun.
+            float nearS = s;
+            [branch] if (ray.through > 0.35)
+            {
+                float w2, c2;
+                nearS = PcDepth(p + PcSun.xyz * 0.1, max(foot, 0.03), w2, c2);
+            }
+            float optical = lit.x * 0.8 + saturate(nearS / width) * 0.1 * kPcExtinction;
+            float direct = 0.0, a = 1.0, e = 1.0, g = 1.0;
+            [unroll]
+            for (uint octave = 0; octave < 3; ++octave)
+            {
+                direct += a * exp(-optical * e) * lerp(iso, phase, g);
+                a *= 0.65;
+                e *= 0.25;
+                g *= 0.5;
+            }
+            float open = exp(-0.1 * lit.y) * 0.7 + 0.3;
+            open *= lerp(0.5, 1.15, smoothstep(0.2, 0.75, crease));
+            float3 scattered = direct * sunlight + skylight * open + 0.012 * sunlight * saturate(dot(p, PcSun.xyz) / length(p)) + PcFlashLight(p);
+            ray.color += (0.95 * scattered * air.a + air.rgb) * ray.through * absorbed;
+            depthSum += t * ray.through * absorbed;
+            weightSum += ray.through * absorbed;
+        }
+        ray.through *= 1.0 - absorbed;
+        if (ray.through < kPcDone)
+        {
+            break;
+        }
+        last = max(density, 1e-4);
+        stepped = PcUpTo(to, t, max(fine * (3.0 - 2.0 * ray.through), 0.6 * s));
+        t += stepped;
+    }
+    if (weightSum > 0.0)
+    {
+        // What a ray left out when it ended belongs to the cloud, without an edge where it did.
+        float left = saturate((ray.through - kPcDone) / (1.0 - kPcDone));
+        ray.color *= (1.0 - left) / max(1.0 - ray.through, 1e-3);
+        ray.through = left;
+        ray.distance = depthSum / weightSum;
+    }
+    return ray;
+}
+
+// The high, thin clouds: one sheet, looked up once, at this height (km): feathers of ice that the wind combs.
+static const float kPcHigh = 9.6 * kPcHeight;
+// T_CloudFeathers is so many km wide. (Tools/Content/make_cloud_feathers.py; square roots are stored.)
+static const float kPcFeatherKm = 40.0;
+// It lies there in patches some 50 km wide, each turned into its wind and shifted at random, that melt into one another: so
+// the feathers follow the wind, and nothing repeats. (The patches sit at the corners of simplex noise's lattice. One
+// direction for all of a patch: the wind's map has 8 bits, and read anew for every pixel its steps bend the threads.)
+// x: tails, y: long threads, z: finer ones between them.
+float3 PcFeathersAt(float3 ground, float footKm)
+{
+    const float wide = 55.0;
+    float3 p = ground / wide;
+    int3 cell = (int3)floor(p + dot(p, 1.0 / 3.0));
+    float3 x0 = p - cell + dot((float3)cell, 1.0 / 6.0);
+    float3 g = step(x0.yzx, x0.xyz), l = 1.0 - g;
+    int3 corners[4] = {int3(0, 0, 0), (int3)min(g, l.zxy), (int3)max(g, l.zxy), int3(1, 1, 1)};
+    const float mip = log2(max(footKm, 1e-3) * 2048.0 / kPcFeatherKm);
+    float3 total = 0.0;
+    float weights = 0.0;
+    [loop]
+    for (int i = 0; i < 4; ++i)
+    {
+        float3 away = x0 - corners[i] + i / 6.0;
+        float weight = max(1.0 - dot(away, away) / 0.55, 0.0);
+        weight *= weight;
+        weight *= weight * weight;  // (they share only a narrow strip: two sets of threads look like a net)
+        [branch] if (weight > 0.0005)
+        {
+            float4 dice = PcRandom(cell + corners[i], 5u);
+            float3 up = normalize(p - away), wind = PcWindAt(up);
+            float a = (PcShapeAt(up * PC_RADIUS + 77.0, 260.0, 4.0).r - 0.5) * 2.5 + (dice.z - 0.5) * 0.4;
+            float3 way = wind * cos(a) + cross(up, wind) * sin(a), side = cross(up, way);
+            float2 uv = float2(dot(away, way), dot(away, side)) * wide / kPcFeatherKm;
+            uv.y *= dice.w > 0.5 ? 1.0 : -1.0;  // (they hook to either side)
+            float3 read = PcFeathers.SampleLevel(PcWrap, uv + dice.xy, max(mip, 0.0)).rgb;
+            float fine = PcFeathers.SampleLevel(PcWrap, uv * 3.7 + dice.yx, max(mip + 1.89, 0.0)).b;
+            total += float3(lerp(read.x, read.y, 0.75 * smoothstep(0.3, 0.7, frac(dice.z * 7.0))), read.z, fine) * weight;
+            weights += weight;
+        }
+    }
+    return total / max(weights, 1e-4);
+}
+// How much of them to show so many km from the camera: a real one is deep and takes shape as one comes near, where this
+// sheet would cut through the view when the camera passes it.
+float PcHighNear(float km)
+{
+    return smoothstep(0.0, 1.5, km);
+}
+float4 PcHighClouds(float3 p, float3 d, float footKm, float3 sky)
+{
+    float3 up = normalize(p), ground = up * PC_RADIUS;
+    FPcWeather w = PcWeather(up);
+    [branch] if (w.high < 0.02)
+    {
+        return 0.0;
+    }
+    const float slant = max(abs(dot(d, up)), 0.02);
+    footKm *= min(rsqrt(slant), 2.5);  // (it is longer than it is wide)
+    // Fields of them, some hundred km wide, with ragged ends.
+    float field = PcShapeAt(ground + 31.0, 170.0, footKm).r - 0.5, tufts = PcShapeAt(ground + 7.0, 48.0, footKm).r - 0.5;
+    float there = 1.3 * w.high - 0.28 + 1.6 * field + 0.9 * tufts;
+    [branch] if (there < -0.5)
+    {
+        return 0.0;
+    }
+    float3 feathers = PcFeathersAt(ground, footKm);
+    // Where there are few they are thin, too, down to the last wisps of their tails. (Cutting those off left bare heads: birds.)
+    float few = saturate(0.2 - 0.45 * there);
+    float tails = saturate((feathers.x - few) / (1.0 - 0.75 * few));
+    float optical = tails * tails * (0.45 + 0.9 * feathers.z) * 1.7 * smoothstep(-0.75, 0.35, there);
+    // Loose threads round them.
+    optical += 0.4 * feathers.y * feathers.y * (0.3 + feathers.z) * smoothstep(0.05, 0.9, there + 1.4 * tufts);
+    // Where a front lifts them or storms blow them out they close to a silky sheet, with the threads still in it.
+    float threads = feathers.y * (0.75 + 0.35 * feathers.z);
+    float sheet = smoothstep(0.3, 1.5, there + 1.1 * (feathers.y - 0.6) + 0.6 * tufts);
+    optical += sheet * (0.04 + 0.9 * threads * threads * threads) * saturate(0.5 + 1.8 * tufts + 1.2 * field);
+    // (Seen flat they are thicker, but not by as much as a sheet would be: there are gaps.)
+    optical *= smoothstep(0.02, 0.3, w.high) * 0.55 / sqrt(max(slant, 0.08));
+    // They never close up: the sky, or what is under them, shines through even the thickest, and the threads show in it.
+    float strands = saturate(1.6 * (0.55 * feathers.x + 0.45 * feathers.y) * (0.5 + feathers.z) - 0.25);
+    optical = 1.1 * (1.0 - exp(-optical / 1.1)) * lerp(1.0, 0.12 + 1.1 * strands, saturate(1.1 * optical));
+    float c = dot(d, PcSun.xyz);
+    float3 light = PcSunlight(p) * (0.75 * PcHenyey(0.7, c) * exp(-1.2 * max(optical - 0.3, 0.0)) + 0.75 / 12.566) + sky * PcDusk(p) * 0.8;
+    return float4(light, 1.0) * (1.0 - exp(-optical));
+}

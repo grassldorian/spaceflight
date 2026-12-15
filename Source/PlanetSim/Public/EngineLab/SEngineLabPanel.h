@@ -1,6 +1,5 @@
 #pragma once
 
-#include "Brushes/SlateColorBrush.h"
 #include "CoreMinimal.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -35,5 +34,4 @@ private:
 	int32 SeenRevision = -1;
 	bool bShowOpenList = false;
 	bool bSaved = false;
-	FSlateColorBrush Background = FSlateColorBrush(FLinearColor(0.01f, 0.015f, 0.03f, 0.82f));
 };

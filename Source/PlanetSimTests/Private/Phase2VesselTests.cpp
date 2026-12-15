@@ -89,7 +89,7 @@ bool FAscentToOrbitTest::RunTest(const FString& Parameters)
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [](AUniverseDirector& Director) {
 		AVessel* Vessel = Director.GetActiveVesselActor();
-		Vessel->StartAscentAutopilot(200e3);
+		Vessel->StartAscentAutopilot(110e3);
 		Director.RequestWarpIndex(FourX);
 		return true;
 	}));
@@ -118,8 +118,8 @@ bool FAscentToOrbitTest::RunTest(const FString& Parameters)
 		const double Periapsis = (Orbit.PeriapsisRadius() - Radius) / 1000.0;
 		const double Apoapsis = (Orbit.ApoapsisRadius() - Radius) / 1000.0;
 		AddInfo(FString::Printf(TEXT("Final orbit %.0f x %.0f km"), Periapsis, Apoapsis));
-		TestTrue(FString::Printf(TEXT("periapsis %.0f km is above the atmosphere"), Periapsis), Periapsis > 150.0);
-		TestTrue(FString::Printf(TEXT("apoapsis %.0f km is sensible"), Apoapsis), Apoapsis > 150.0 && Apoapsis < 600.0);
+		TestTrue(FString::Printf(TEXT("periapsis %.0f km is above the atmosphere"), Periapsis), Periapsis > 95.0);
+		TestTrue(FString::Printf(TEXT("apoapsis %.0f km is sensible"), Apoapsis), Apoapsis > 95.0 && Apoapsis < 300.0);
 		TestTrue(TEXT("the booster separated (two vessels existed)"), State->MaxVessels >= 2);
 		TestTrue(TEXT("the dropped booster went on rails"), State->bSawPackedDebris);
 		TestEqual(TEXT("the active vessel is the upper stage (pod, tank, engine)"), Director.GetActiveVesselActor()->GetModel().PartCount(), 3);

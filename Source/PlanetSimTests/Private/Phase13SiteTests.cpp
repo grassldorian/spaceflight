@@ -9,6 +9,7 @@
 #include "Engine/StaticMesh.h"
 #include "FX/VesselFxComponent.h"
 #include "Planets/LaunchPadActor.h"
+#include "Planets/Runway.h"
 #include "Planets/SiteActor.h"
 #include "Terrain/Terrain.h"
 #include "Universe/AstroConversions.h"
@@ -100,7 +101,8 @@ bool FSiteLayoutTest::RunTest(const FString& Parameters)
 			continue;
 		}
 		Triangles += Model->GetNumTriangles(0);
-		TestTrue(FString::Printf(TEXT("%s: has detail levels"), *Name), Model->GetNumLODs() >= 3);
+		// The runway's paving is flat and painted: thinned out, it would lose its marks, so it has only the one.
+		TestTrue(FString::Printf(TEXT("%s: has detail levels"), *Name), Model->GetNumLODs() >= 3 || Name.StartsWith(TEXT("Runway")));
 		for (const FStaticMaterial& Slot : Model->GetStaticMaterials())
 		{
 			TestNotNull(*FString::Printf(TEXT("%s: slot %s has a material"), *Name, *Slot.MaterialSlotName.ToString()), Slot.MaterialInterface.Get());
@@ -266,8 +268,11 @@ bool FSiteGroundTest::RunTest(const FString& Parameters)
 		}
 		for (const FSitePiece& Piece : Site->GetLayout().Pieces)
 		{
-			const astro::Vec3d Place = Site->GetBodyFixedPosition() + Site->GetBodyFixedAxes() * astro::Vec3d(Piece.Place.X, Piece.Place.Y, 0.0);
-			const double Height = Terrain->SurfaceHeight(Place.Normalized(), 0.0);
+			// Most of it on the sea-level ground round the pad; the runway's pieces along it, on its own level.
+			const astro::Vec3d Place = Piece.bOnRunway
+				? PlanetSim::Runway::Place(Piece.Place.X, Piece.Place.Y)
+				: Site->GetBodyFixedPosition() + Site->GetBodyFixedAxes() * astro::Vec3d(Piece.Place.X, Piece.Place.Y, 0.0);
+			const double Height = Terrain->SurfaceHeight(Place.Normalized(), 0.0) - (Piece.bOnRunway ? PlanetSim::Runway::Height : 0.0);
 			if (FMath::Abs(Height) > 0.01 || Terrain->IsWater(Place.Normalized()))
 			{
 				AddError(FString::Printf(TEXT("%s at %.0f, %.0f: the ground is %.2f m high%s"), *Piece.Model, Piece.Place.X, Piece.Place.Y, Height,

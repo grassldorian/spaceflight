@@ -131,6 +131,15 @@ public:
 	// --- Vessels
 	// Spawns a craft (Data/Crafts/<Name>.craft.json) standing on the pad and makes it active.
 	AVessel* SpawnVesselOnPad(const FString& CraftName);
+	// Puts the active plane on its wheels on the runway, at its western end, nose east.
+	void PlaceActivePlaneOnRunway();
+	// In level flight eastwards over the runway, wheels up: height over the ground (m), speed (m/s).
+	void PlaceActivePlaneInFlight(double HeightAboveGround, double Speed);
+	// The same, this far (m) before the runway's marks on its way down, wheels and flaps down.
+	void PlaceActivePlaneOnApproach(double Out = 5000.0);
+	// A fresh plane of the same kind next frame: on the runway, in the air or about to land.
+	enum class EPlaneStart : uint8 { Runway, Air, Approach };
+	void RestartPlane(EPlaneStart Start);
 	// Spawns a loaded vessel from a craft with the given actor transform (used for staging).
 	AVessel* SpawnVesselFromCraft(const vessel::PartCatalog& Catalog, vessel::Craft Craft, const FTransform& Transform);
 	// The vessel flown and looked at.
@@ -146,6 +155,8 @@ public:
 
 	// --- Queries
 	double GetUniversalTime() const;
+	// What a vessel that nothing pushes does (m/s^2, world): gravity, and what the turning frame adds.
+	FVector GetFreeAcceleration(const AVessel& Vessel) const;
 	const astro::ReferenceFrame& GetFrame() const { return Frame; }
 	astro::BodyId GetReferenceBody() const { return Frame.Body(); }
 	UPrimitiveComponent* GetActiveVessel() const;
@@ -163,6 +174,7 @@ public:
 	// Earth's weather and its volumetric cloud layer.
 	UPlanetWeather* GetWeather() const { return Weather; }
 	UVolumetricCloudComponent* GetClouds() const { return Clouds; }
+	class UPlanetClouds* GetNearClouds() const { return NearClouds; }
 	UMaterialInstanceDynamic* GetCloudMaterial() const { return CloudMaterial; }
 	// How much the volumetric clouds are drawn (0..1; they hand over to the far cloud shell high up).
 	float GetVolumetricCloudFade() const { return VolumetricCloudFade; }
@@ -177,6 +189,8 @@ public:
 	double GetEclipseHere() const { return EclipseHere; }
 	double GetEclipseShare() const { return EclipseShare; }
 	bool IsSunShadowed() const;  // whether some body's shadow is being drawn
+	bool AreCloudShadowsDrawn() const;  // whether the Sun's light function draws the cloud layer's shadows
+	bool IsCloudShadowMapOn() const;    // the engine's cloud shadow map (kept off: the light function draws them)
 	double GetSpaceSunlight() const { return SpaceSunlight; }  // 1: the camera is in sunlight above the air; 0: in air or shadow
 	double GetAirSunlight() const { return AirSunlight; }      // 1: the camera is low in Earth's air by day
 	// Sets a scalar of MPC_PlanetSim (look constants shared by the materials, e.g. CityLights).
@@ -198,6 +212,8 @@ public:
 	bool IsCrashed() const { return bCrashed; }
 	int32 GetSoiTransitionCount() const { return SoiTransitions; }
 	const FString& GetStatusMessage() const { return StatusMessage; }
+	// Ground and clouds are there: what a loading screen waits for.
+	bool IsSceneReady() const;
 	UUniversePostPhysicsComponent* GetPostPhysicsComponent() const { return PostPhysics; }
 
 	// Converts a world (Unreal) location or direction to BCI.
@@ -272,16 +288,21 @@ public:
 	bool SaveGame(const FString& Name);
 	bool LoadGame(const FString& Name);
 	static FString GetSavePath(const FString& Name);
+	// Where saves are kept; empty for Saved/Saves (tests keep theirs apart from the player's).
+	static void SetSaveDirectory(const FString& Directory);
 
 	// --- Cheats and test hooks
 	void PlaceActiveVesselInOrbit(double AltitudeMeters);
 	void PlaceActiveVesselOnLunarTransfer();
 	// Reentry: altitude (m) above the surface, inertial speed (m/s) and flight-path
 	// angle (degrees, negative descending), eastwards, heat shield first, SAS retrograde.
-	void PlaceActiveVesselOnReentry(double Speed, double FlightPathDeg, double Altitude);
+	// NoseDeg: between its nose and the way it moves through the air; 180: heat shield first.
+	void PlaceActiveVesselOnReentry(double Speed, double FlightPathDeg, double Altitude, double NoseDeg = 180.0);
 	// Moves the clock on to when the Sun stands that high over the pad (rising or setting), on a day with
 	// less cloud than that (0: any). Whoever is there has to be put in place again.
 	bool AdvanceToSun(double ElevationDeg, bool bMorning, double MaxCover);
+	// The same over any place on Earth (latitude and longitude in degrees).
+	bool AdvanceToSunAt(double LatitudeDeg, double LongitudeDeg, double ElevationDeg, bool bMorning, double MaxCover);
 	// Hovers the active vessel at rest above a body's surface (latitude and longitude in
 	// degrees, height above the ground in m), upright, in the body's rotating frame.
 	void PlaceActiveVesselAboveSurface(astro::BodyId Body, double LatitudeDeg, double LongitudeDeg, double HeightAboveGround);
@@ -322,6 +343,9 @@ private:
 	void UpdateVessels();
 	// Places a body so its centre of mass has the given frame-local state.
 	void PlaceBody(UPrimitiveComponent* Body, const astro::FrameState& CentreOfMass, const FQuat& Rotation);
+	// At rest over the ground there, or flying east: Height is its centre of mass's.
+	// Path, Nose: degrees over the horizon.
+	void PlaceActivePlane(const astro::Vec3d& Direction, double Height, double Speed, double Path = 0.0, double Nose = 0.0);
 	void CheckForCrash();
 	void UpdateScene();
 	// Lowest altitude for on-rails warp: the top of the atmosphere, or clear of the highest ground.
@@ -365,6 +389,10 @@ private:
 	UPROPERTY()
 	TObjectPtr<UVolumetricCloudComponent> Clouds;
 
+	// Our own clouds near the camera (ps.NewClouds); the engine's then only light the sky.
+	UPROPERTY()
+	TObjectPtr<class UPlanetClouds> NearClouds;
+
 	UPROPERTY()
 	TObjectPtr<UPlanetWeather> Weather;
 
@@ -396,6 +424,11 @@ private:
 	float FullSunlight = 0.0f;
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> SunShadowMaterial;
+	// M_SunShadow plus the cloud layer's shadows (Tools/Content/make_clouds.py), while the layer is drawn.
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SunCloudsMaterial;
+	bool bSunCloudsLoaded = false;
+	bool bBodyShadow = false;  // some body's shadow is in the light function
 	bool bCloudErrorLogged = false;
 	bool bCloudMaterialAttached = false;
 	FString CloudReadiness;
@@ -440,6 +473,11 @@ private:
 	TArray<TWeakObjectPtr<UPrimitiveComponent>> PhysicsBodies;
 
 	astro::ReferenceFrame Frame;
+	// The camera follows later in the frame than the world moves: where it was before the last move, and where
+	// that place is now (GetCameraLocation).
+	FVector CameraBeforeMove = FVector::ZeroVector;
+	FVector CameraAfterMove = FVector::ZeroVector;
+	uint64 WorldMovedAt = 0;
 	astro::Vec3d LaunchSiteBodyFixed;
 	astro::Mat3d LaunchSiteAxes;
 

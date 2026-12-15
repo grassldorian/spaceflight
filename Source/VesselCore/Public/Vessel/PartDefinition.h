@@ -6,6 +6,7 @@
 // of mass and inertia from one description.
 #pragma once
 
+#include "Vessel/Airframe.h"
 #include "Vessel/Resources.h"
 #include "Vessel/VesselApi.h"
 
@@ -135,6 +136,7 @@ struct PartDefinition {
     std::optional<HeatShieldModule> heatShield;
     std::optional<ParachuteModule> parachute;
     std::optional<LegModule> leg;
+    std::optional<AirframeModule> airframe;
 
     // Heat and damage
     double maxTemperature = 1800.0;  // K; the part is destroyed above this (skin or interior)

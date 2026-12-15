@@ -63,7 +63,7 @@ public:
 
     const Craft& GetCraft() const { return craft_; }
 
-    // Landing legs: where they go to, and dt seconds of going there.
+    // Landing legs, and planes' wheels: where they go to, and dt seconds of going there.
     VESSELCORE_API void SetLegs(bool down);
     VESSELCORE_API void MoveLegs(double dt);
     Craft& MutableCraft() { return craft_; }

@@ -3,7 +3,9 @@
 #include "Misc/Paths.h"
 
 #include "Astro/ReferenceFrame.h"
+#include "Astro/Constants.h"
 #include "Flight/PlanetSimGameMode.h"
+#include "Planets/Runway.h"
 #include "PlanetSim.h"
 #include "Terrain/CoastMap.h"
 #include "Terrain/HeightMap.h"
@@ -12,7 +14,8 @@
 
 namespace
 {
-	std::shared_ptr<terrain::HeightMap> LoadHeights(astro::BodyId Body)
+	// Relief: how much of the measured heights is left.
+	std::shared_ptr<terrain::HeightMap> LoadHeights(astro::BodyId Body, double Relief = 1.0)
 	{
 		const FString Dir = UTerrainSubsystem::TerrainDataDir(Body);
 		const std::string InfoPath = TCHAR_TO_UTF8(*FPaths::Combine(Dir, TEXT("terrain.json")));
@@ -20,7 +23,10 @@ namespace
 		terrain::TerrainInfo Info;
 		std::string Error;
 		auto Map = std::make_shared<terrain::HeightMap>();
-		if (!terrain::ReadTerrainInfo(InfoPath, Info, &Error) || !Map->Load(HeightsPath, Info, &Error))
+		const bool bKnown = terrain::ReadTerrainInfo(InfoPath, Info, &Error);
+		Info.heightScale *= Relief;
+		Info.heightOffset *= Relief;
+		if (!bKnown || !Map->Load(HeightsPath, Info, &Error))
 		{
 			UE_LOG(LogPlanetSim, Warning, TEXT("No terrain data for %s: %s"), *PlanetSim::BodyName(Body), UTF8_TO_TCHAR(Error.c_str()));
 			return nullptr;
@@ -40,11 +46,13 @@ void UTerrainSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
+	// On globes a fifth as wide, twice as steep as they are: flat enough to land on, and not flat to look at.
+	constexpr double Relief = 2.0 * astro::kUniverseScale;
 	const double MoonRadius = astro::GetBody(astro::BodyId::Moon).meanRadius;
 	Terrains[static_cast<int>(astro::BodyId::Moon)] =
-		std::make_shared<terrain::TerrainModel>(terrain::MoonTerrainSettings(MoonRadius), LoadHeights(astro::BodyId::Moon));
+		std::make_shared<terrain::TerrainModel>(terrain::MoonTerrainSettings(MoonRadius), LoadHeights(astro::BodyId::Moon, Relief));
 
-	if (std::shared_ptr<terrain::HeightMap> MarsHeights = LoadHeights(astro::BodyId::Mars))
+	if (std::shared_ptr<terrain::HeightMap> MarsHeights = LoadHeights(astro::BodyId::Mars, Relief))
 	{
 		Terrains[static_cast<int>(astro::BodyId::Mars)] =
 			std::make_shared<terrain::TerrainModel>(terrain::MarsTerrainSettings(astro::GetBody(astro::BodyId::Mars).meanRadius), MarsHeights);
@@ -75,13 +83,26 @@ void UTerrainSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		Center.radius = 2300.0;
 		Center.blendRadius = 4200.0;
 		Settings.flatSites.push_back(Center);
+		terrain::FlatSite Strip;
+		Strip.direction = PlanetSim::Runway::Middle();
+		Strip.along = PlanetSim::Runway::AlongIt();
+		Strip.halfLength = 0.5 * PlanetSim::Runway::Length + PlanetSim::Runway::LevelBeyond;
+		Strip.height = PlanetSim::Runway::Height;
+		Strip.radius = PlanetSim::Runway::LevelAside;
+		Strip.blendRadius = PlanetSim::Runway::BlendAside;
+		Settings.flatSites.push_back(Strip);
 		auto Coast = std::make_shared<terrain::CoastMap>();
 		std::string Error;
 		if (!Coast->Load(TCHAR_TO_UTF8(*FPaths::Combine(TerrainDataDir(astro::BodyId::Earth), TEXT("coast.bin"))), &Error))
 		{
 			UE_LOG(LogPlanetSim, Warning, TEXT("Coastlines from the height data only: %s"), UTF8_TO_TCHAR(Error.c_str()));
 		}
-		Terrains[static_cast<int>(astro::BodyId::Earth)] = std::make_shared<terrain::TerrainModel>(Settings, EarthHeights, Coast);
+		auto Surfaces = std::make_shared<terrain::SurfaceMap>();
+		if (!Surfaces->Load(TCHAR_TO_UTF8(*FPaths::Combine(TerrainDataDir(astro::BodyId::Earth), TEXT("surface.bin"))), &Error))
+		{
+			UE_LOG(LogPlanetSim, Warning, TEXT("No forests or dune seas: %s"), UTF8_TO_TCHAR(Error.c_str()));
+		}
+		Terrains[static_cast<int>(astro::BodyId::Earth)] = std::make_shared<terrain::TerrainModel>(Settings, EarthHeights, Coast, Surfaces);
 	}
 }
 

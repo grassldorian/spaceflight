@@ -13,30 +13,34 @@ namespace astro {
 
 namespace {
 
+// Real figures go in, this universe's come out (Constants.h).
+constexpr double Length(double real) { return real * kUniverseScale; }
+constexpr double Mu(double real) { return real * kUniverseScale * kUniverseScale; }
+
 // Gravitational parameters, m^3/s^2 (planet alone, not planet+moons).
-constexpr double kMuSun = 1.32712440041e20;
-constexpr double kMuMercury = 2.2031868551e13;
-constexpr double kMuVenus = 3.24858592e14;
-constexpr double kMuEarth = 3.986004418e14;
-constexpr double kMuMoon = 4.902800118e12;
-constexpr double kMuMars = 4.282837e13;
-constexpr double kMuJupiter = 1.26686534e17;
-constexpr double kMuSaturn = 3.7931187e16;
-constexpr double kMuUranus = 5.793939e15;
-constexpr double kMuNeptune = 6.836529e15;
+constexpr double kMuSun = Mu(1.32712440041e20);
+constexpr double kMuMercury = Mu(2.2031868551e13);
+constexpr double kMuVenus = Mu(3.24858592e14);
+constexpr double kMuEarth = Mu(3.986004418e14);
+constexpr double kMuMoon = Mu(4.902800118e12);
+constexpr double kMuMars = Mu(4.282837e13);
+constexpr double kMuJupiter = Mu(1.26686534e17);
+constexpr double kMuSaturn = Mu(3.7931187e16);
+constexpr double kMuUranus = Mu(5.793939e15);
+constexpr double kMuNeptune = Mu(6.836529e15);
 
 const std::array<BodyInfo, kBodyCount> kBodies = {{
     //  name       id                parent          mu          mean radius    eq. radius     atmosphere                    atmo height   rotation {RA, Dec, W0, rate}
-    {"Sun",     BodyId::Sun,     BodyId::Sun,   kMuSun,     695700000.0, 695700000.0, AtmosphereModel::None,      0.0,      {286.13, 63.87, 84.176, 14.1844000}},
-    {"Mercury", BodyId::Mercury, BodyId::Sun,   kMuMercury, 2439700.0,   2440500.0,   AtmosphereModel::None,      0.0,      {281.0103, 61.4155, 329.5988, 6.1385108}},
-    {"Venus",   BodyId::Venus,   BodyId::Sun,   kMuVenus,   6051800.0,   6051800.0,   AtmosphereModel::None,      0.0,      {272.76, 67.16, 160.20, -1.4813688}},
-    {"Earth",   BodyId::Earth,   BodyId::Sun,   kMuEarth,   6371000.0,   6378137.0,   AtmosphereModel::EarthUS76, 140000.0, {0.0, 90.0, 190.147, 360.9856235}},
-    {"Moon",    BodyId::Moon,    BodyId::Earth, kMuMoon,    1737400.0,   1738100.0,   AtmosphereModel::None,      0.0,      {269.9949, 66.5392, 38.3213, 13.17635815}},
-    {"Mars",    BodyId::Mars,    BodyId::Sun,   kMuMars,    3389500.0,   3396200.0,   AtmosphereModel::Mars,      125000.0, {317.68143, 52.88650, 176.630, 350.89198226}},
-    {"Jupiter", BodyId::Jupiter, BodyId::Sun,   kMuJupiter, 69911000.0,  71492000.0,  AtmosphereModel::None,      0.0,      {268.056595, 64.495303, 284.95, 870.5360000}},
-    {"Saturn",  BodyId::Saturn,  BodyId::Sun,   kMuSaturn,  58232000.0,  60268000.0,  AtmosphereModel::None,      0.0,      {40.589, 83.537, 38.90, 810.7939024}},
-    {"Uranus",  BodyId::Uranus,  BodyId::Sun,   kMuUranus,  25362000.0,  25559000.0,  AtmosphereModel::None,      0.0,      {257.311, -15.175, 203.81, -501.1600928}},
-    {"Neptune", BodyId::Neptune, BodyId::Sun,   kMuNeptune, 24622000.0,  24764000.0,  AtmosphereModel::None,      0.0,      {299.36, 43.46, 249.978, 541.1397757}},
+    {"Sun",     BodyId::Sun,     BodyId::Sun,   kMuSun,     Length(695700000.0), Length(695700000.0), AtmosphereModel::None,      0.0,      {286.13, 63.87, 84.176, 14.1844000}},
+    {"Mercury", BodyId::Mercury, BodyId::Sun,   kMuMercury, Length(2439700.0), Length(2440500.0),   AtmosphereModel::None,      0.0,      {281.0103, 61.4155, 329.5988, 6.1385108}},
+    {"Venus",   BodyId::Venus,   BodyId::Sun,   kMuVenus,   Length(6051800.0), Length(6051800.0),   AtmosphereModel::None,      0.0,      {272.76, 67.16, 160.20, -1.4813688}},
+    {"Earth",   BodyId::Earth,   BodyId::Sun,   kMuEarth,   Length(6371000.0), Length(6378137.0),   AtmosphereModel::EarthUS76, 140000.0 * kAirScale, {0.0, 90.0, 190.147, 360.9856235}},
+    {"Moon",    BodyId::Moon,    BodyId::Earth, kMuMoon,    Length(1737400.0), Length(1738100.0),   AtmosphereModel::None,      0.0,      {269.9949, 66.5392, 38.3213, 13.17635815}},
+    {"Mars",    BodyId::Mars,    BodyId::Sun,   kMuMars,    Length(3389500.0), Length(3396200.0),   AtmosphereModel::Mars,      125000.0 * kAirScale, {317.68143, 52.88650, 176.630, 350.89198226}},
+    {"Jupiter", BodyId::Jupiter, BodyId::Sun,   kMuJupiter, Length(69911000.0), Length(71492000.0),  AtmosphereModel::None,      0.0,      {268.056595, 64.495303, 284.95, 870.5360000}},
+    {"Saturn",  BodyId::Saturn,  BodyId::Sun,   kMuSaturn,  Length(58232000.0), Length(60268000.0),  AtmosphereModel::None,      0.0,      {40.589, 83.537, 38.90, 810.7939024}},
+    {"Uranus",  BodyId::Uranus,  BodyId::Sun,   kMuUranus,  Length(25362000.0), Length(25559000.0),  AtmosphereModel::None,      0.0,      {257.311, -15.175, 203.81, -501.1600928}},
+    {"Neptune", BodyId::Neptune, BodyId::Sun,   kMuNeptune, Length(24622000.0), Length(24764000.0),  AtmosphereModel::None,      0.0,      {299.36, 43.46, 249.978, 541.1397757}},
 }};
 
 // Standish Table 1: value at J2000 and rate per Julian century.
@@ -114,7 +118,7 @@ StateVector PlanetState(const PlanetElements& el, double t) {
 }
 
 // Moon mean elements relative to Earth (JPL SSD), ecliptic J2000, epoch J2000.
-constexpr double kMoonSemiMajorAxis = 384400e3;
+constexpr double kMoonSemiMajorAxis = Length(384400e3);
 constexpr double kMoonEccentricity = 0.0554;
 constexpr double kMoonInclinationDeg = 5.16;
 constexpr double kMoonArgPeriapsisDeg = 318.15;

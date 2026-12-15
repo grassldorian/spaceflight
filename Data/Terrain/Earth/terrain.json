@@ -1,40 +1,34 @@
 {
-  "resolution": 1537,
-  "heightScale": 1.0,
+  "resolution": 8193,
+  "heightScale": 0.25,
   "heightOffset": 0.0,
-  "minHeight": -10592.3,
-  "maxHeight": 7092.0,
-  "source": "NOAA ETOPO1 ice surface, 3 arc-minute subset (ERDDAP etopo180)",
+  "minHeight": -7194.6,
+  "maxHeight": 6828.4,
+  "source": "Tools/PlanetGen (Data/Planet/home.txt)",
   "probes": [
     {
-      "name": "Cape Canaveral",
+      "name": "Launch site",
       "latitude": 28.5729,
       "longitude": -80.649,
-      "height": 2.9
+      "height": 2.3
     },
     {
-      "name": "Mount Everest",
-      "latitude": 27.9881,
-      "longitude": 86.925,
-      "height": 6935.3
+      "name": "Ring Sea",
+      "latitude": 38.0,
+      "longitude": -111.0,
+      "height": -32.5
     },
     {
-      "name": "Challenger Deep",
-      "latitude": 11.35,
-      "longitude": 142.2,
-      "height": -10581.0
+      "name": "Great Lake",
+      "latitude": 52.0,
+      "longitude": -90.0,
+      "height": 436.7
     },
     {
-      "name": "Dead Sea",
-      "latitude": 31.5,
-      "longitude": 35.5,
-      "height": -415.0
-    },
-    {
-      "name": "Kilimanjaro",
-      "latitude": -3.0674,
-      "longitude": 37.3556,
-      "height": 4944.6
+      "name": "Deep Lake",
+      "latitude": 57.0,
+      "longitude": 92.0,
+      "height": -1078.9
     }
   ]
 }

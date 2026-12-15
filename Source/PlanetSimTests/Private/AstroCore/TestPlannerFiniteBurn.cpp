@@ -9,6 +9,7 @@
 #include "Astro/Trajectory.h"
 
 #include <cmath>
+#include <cstdio>
 
 using namespace astro;
 
@@ -42,9 +43,9 @@ ASTRO_TEST("Planner/a finite transfer burn, then corrections from many misses") 
     const Vec3d site = LatLonAltToBodyFixed(28.5729 * kDegToRad, -80.649 * kDegToRad, 0.0, earth.meanRadius);
     const Vec3d up = (BodyFixedToEcliptic(BodyId::Earth, t) * site).Normalized();
     const Vec3d east = Cross(BodySpinAxis(BodyId::Earth), up).Normalized();
-    const double r = earth.meanRadius + 200e3;
+    const double r = earth.meanRadius + 110e3;
     const Orbit parking = Orbit::FromStateVector(up * r, east * CircularSpeed(r, earth.mu), earth.mu, t);
-    const TransferPlan plan = PlanTransfer(BodyId::Earth, parking, t, BodyId::Moon, 100e3);
+    const TransferPlan plan = PlanTransfer(BodyId::Earth, parking, t, BodyId::Moon, 40e3);
     ASTRO_CHECK(plan.ok);
     const StateVector before = parking.StateAt(plan.node.ut);
     const Vec3d burn = NodeToInertial(before, plan.node.deltaV);
@@ -59,15 +60,16 @@ ASTRO_TEST("Planner/a finite transfer burn, then corrections from many misses") 
     // The finite burn still meets the Moon, though far from the planned periapsis.
     ASTRO_CHECK(FindEncounter(PredictTrajectory(BodyId::Earth, after, start + duration, {}), BodyId::Moon).has_value());
 
-    // Corrections ten minutes later reach 100 km from that, and from deliberate misses.
-    const double kicks[][3] = {{0, 0, 0}, {-20, 0, 0}, {20, 0, 0}, {-40, 0, 0}, {0, 0, 30}, {0, 0, -30}, {0, 40, 0}, {-60, 10, 20}, {15, -25, 0}};
+    // Corrections four minutes later reach 40 km from that, and from deliberate misses.
+    const double kicks[][3] = {{0, 0, 0}, {-9, 0, 0}, {9, 0, 0}, {-18, 0, 0}, {0, 0, 13}, {0, 0, -13}, {0, 18, 0}, {-27, 4, 9}, {7, -11, 0}};
     for (const auto& k : kicks) {
         StateVector kicked = after.StateAt(start + duration);
         kicked.velocity += NodeToInertial(kicked, {k[0], k[1], k[2]});
         const Orbit o = Orbit::FromStateVector(kicked, earth.mu, start + duration);
-        const TransferPlan correction = PlanCorrection(BodyId::Earth, o, start + duration + 600.0, BodyId::Moon, 100e3);
+        const TransferPlan correction = PlanCorrection(BodyId::Earth, o, start + duration + 240.0, BodyId::Moon, 40e3);
+        std::printf("  kick %.0f %.0f %.0f: %s\n", k[0], k[1], k[2], correction.message.c_str());
         ASTRO_CHECK(correction.ok);
-        ASTRO_CHECK_NEAR(correction.encounter.periapsisAltitude, 100e3, 5e3);
+        ASTRO_CHECK_NEAR(correction.encounter.periapsisAltitude, 40e3, 2e3);
         ASTRO_CHECK(correction.node.deltaV.Length() < 100.0);
     }
 }

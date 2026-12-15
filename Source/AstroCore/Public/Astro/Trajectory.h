@@ -9,6 +9,7 @@
 
 #include "Astro/AstroApi.h"
 
+#include "Astro/Constants.h"
 #include "Astro/Orbit.h"
 #include "Astro/SolarSystem.h"
 #include "Astro/Vec3d.h"
@@ -58,7 +59,7 @@ struct TrajectoryPatch {
 };
 
 struct TrajectorySettings {
-    double horizon = 60.0 * 86400.0;  // s; never predict further than this
+    double horizon = 60.0 * kSecondsPerDay;  // s; never predict further than this
     double lookaheadOrbits = 3.0;     // closed orbits: search this many revolutions for events
     int maxPatches = 10;
 };

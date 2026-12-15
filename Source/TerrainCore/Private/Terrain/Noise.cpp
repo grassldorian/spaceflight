@@ -149,6 +149,82 @@ double RidgeNoise(const astro::Vec3d& p, const FractalSettings& s, double featur
     return sum;
 }
 
+uint32_t GullyHash(int32_t x, int32_t y, int32_t z, uint32_t salt) {
+    // lowbias32 (Chris Wellons) over the cell's coordinates: the shader does the same in 32 bits.
+    uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^ static_cast<uint32_t>(z) * 83492791u ^
+                 salt * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+
+double ErosionNoise(const astro::Vec3d& p, const astro::Vec3d& up, const astro::Vec3d& slope, const ErosionSettings& s, double featureSize,
+                    ErosionState* outState) {
+    constexpr double kTau = 6.28318530717958647692;
+    astro::Vec3d along = slope - up * astro::Dot(slope, up);
+    double sum = 0.0;
+    double amplitude = s.amplitude;
+    double wavelength = s.wavelength;
+    for (int octave = 0; octave < s.octaves; ++octave) {
+        const double weight = OctaveWeight(wavelength, featureSize);
+        const double length = along.Length();
+        if (weight <= 0.0 || length < 1e-9) {
+            break;
+        }
+        const astro::Vec3d across = astro::Cross(up, along) / length;  // along the ground, across the slope
+        double value = 0.0, rate = 0.0;  // rate: change of value per metre across the slope
+        if (s.gridded) {
+            // Keep in step with GullyOctaves in TERRAIN_HLSL (Tools/Content/make_assets.py).
+            const astro::Vec3d q = p / wavelength;
+            const astro::Vec3d cell(std::floor(q.x), std::floor(q.y), std::floor(q.z));
+            const astro::Vec3d f = q - cell;
+            const double wx = f.x * f.x * (3.0 - 2.0 * f.x), wy = f.y * f.y * (3.0 - 2.0 * f.y), wz = f.z * f.z * (3.0 - 2.0 * f.z);
+            const uint32_t salt = s.seed * 977u + static_cast<uint32_t>(octave);
+            for (int corner = 0; corner < 8; ++corner) {
+                const int dx = corner & 1, dy = (corner >> 1) & 1, dz = corner >> 2;
+                const double w = (dx ? wx : 1.0 - wx) * (dy ? wy : 1.0 - wy) * (dz ? wz : 1.0 - wz);
+                const uint32_t h = GullyHash(static_cast<int32_t>(cell.x) + dx, static_cast<int32_t>(cell.y) + dy, static_cast<int32_t>(cell.z) + dz, salt);
+                const double t = astro::Dot(f - astro::Vec3d(dx, dy, dz), across) + static_cast<double>(h >> 8) * (1.0 / 16777216.0);
+                // x from -1 to 1 across a stripe: crests at its edges, the gully in its middle.
+                const double x = 2.0 * (t - std::floor(t)) - 1.0;
+                const double round = 2.0 * x * x - 1.0, roundRate = 8.0 * x;
+                const double sharp = 2.0 * std::fabs(x) - 1.0, sharpRate = x > 0.0 ? 4.0 : -4.0;
+                value += w * (round + s.sharpness * (sharp - round));
+                rate += w * (roundRate + s.sharpness * (sharpRate - roundRate)) / wavelength;
+            }
+        } else {
+            const astro::Vec3d q = p / wavelength + SeedOffset(s.seed + static_cast<uint32_t>(octave));
+            const astro::Vec3d cell(std::floor(q.x), std::floor(q.y), std::floor(q.z));
+            const astro::Vec3d f = q - cell;
+            const double wx = f.x * f.x * (3.0 - 2.0 * f.x), wy = f.y * f.y * (3.0 - 2.0 * f.y), wz = f.z * f.z * (3.0 - 2.0 * f.z);
+            for (int corner = 0; corner < 8; ++corner) {
+                const int dx = corner & 1, dy = (corner >> 1) & 1, dz = corner >> 2;
+                const double w = (dx ? wx : 1.0 - wx) * (dy ? wy : 1.0 - wy) * (dz ? wz : 1.0 - wz);
+                const uint64_t h = HashCell(static_cast<int64_t>(cell.x) + dx, static_cast<int64_t>(cell.y) + dy, static_cast<int64_t>(cell.z) + dz,
+                                            s.seed * 977u + static_cast<uint64_t>(octave));
+                // A wave across the slope: rounded (cosine) or with sharp crests and V-shaped gullies (triangle).
+                const double t = astro::Dot(f - astro::Vec3d(dx, dy, dz), across) + Unit(h, 0);
+                const double round = std::cos(kTau * t), roundRate = -std::sin(kTau * t) * kTau;
+                const double fraction = t - std::floor(t);
+                const double sharp = 4.0 * std::fabs(fraction - 0.5) - 1.0, sharpRate = fraction > 0.5 ? 4.0 : -4.0;
+                value += w * (round + s.sharpness * (sharp - round));
+                rate += w * (roundRate + s.sharpness * (sharpRate - roundRate)) / wavelength;
+            }
+        }
+        sum += value * amplitude * weight;
+        along = along + across * (s.steer * rate * amplitude * weight);  // the gully's own sides steer the finer ones
+        amplitude *= s.persistence;
+        wavelength *= 0.5;
+    }
+    if (outState) {
+        outState->along = along;
+    }
+    return sum;
+}
+
 double SmoothMin(double a, double b, double k) {
     k = std::max(0.0, k);
     if (k <= 0.0) {

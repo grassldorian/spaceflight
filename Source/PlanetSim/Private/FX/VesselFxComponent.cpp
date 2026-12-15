@@ -1,12 +1,15 @@
 ﻿#include "FX/VesselFxComponent.h"
 
 #include "Algo/Reverse.h"
+#include "Async/Async.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 
+#include "Flight/GameSettings.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/QualitySettings.h"
 #include "FX/FxManager.h"
@@ -15,12 +18,56 @@
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
+#include "Vessels/VesselAirplane.h"
 
 namespace VesselFxPrivate
 {
 	constexpr int32 VolumeSegments = 24;
+
+	// A plane's collars, m behind its nose (Top: the nose's z): the big one over its largest wing where it is
+	// thickest, reaching out over the wing; a ring where the canopy ends. None round the cockpit itself.
+	TArray<PlanetSimFx::FCollar> PlaneCollars(const vessel::VesselModel& Model, double Top, const TArray<double>& Outline, double Step)
+	{
+		TArray<PlanetSimFx::FCollar> Found;
+		auto RadiusAt = [&](double X) { return Outline.IsEmpty() ? 0.5 : FMath::Max(0.3, Outline[FMath::Clamp(FMath::RoundToInt32(X / Step), 0, Outline.Num() - 1)]); };
+		double Biggest = 0.0, Thickest = 0.0, Span = 0.0;
+		TOptional<double> Eye;
+		for (int32 Index = 0; Index < Model.PartCount(); ++Index)
+		{
+			const std::optional<vessel::AirframeModule>& Frame = Model.Definition(Index).airframe;
+			if (!Frame)
+			{
+				continue;
+			}
+			const vessel::CraftPart& Part = Model.GetCraft().parts[Index];
+			if (Frame->eye && !Eye.IsSet())
+			{
+				Eye = Part.position.z + Frame->eye->z;
+			}
+			for (const vessel::WingModule& Wing : Frame->wings)
+			{
+				const double Area = FMath::Abs(Wing.tip.y - Wing.root.y) * 0.5 * (Wing.rootChord + Wing.tipChord);
+				if (Wing.mirrored && Area > Biggest)
+				{
+					Biggest = Area;
+					Thickest = Part.position.z + Wing.root.z - 0.35 * Wing.rootChord;
+					Span = FMath::Abs(Wing.tip.y);
+				}
+			}
+		}
+		if (Biggest > 0.0)
+		{
+			const double X = Top - Thickest;
+			Found.Add({X, RadiusAt(X), 1.0, FMath::Max(0.8 * Span, 2.0 * RadiusAt(X))});
+		}
+		if (Eye.IsSet())
+		{
+			const double X = Top - (*Eye - 1.3);
+			Found.Add({X, RadiusAt(X), 0.55, 0.0});
+		}
+		return Found;
+	}
 	constexpr float PlumeGlow = 2.4f;    // emissive scale of a full-throttle kerolox plume
-	constexpr float PlasmaGlow = 1.6f;
 	constexpr float SmokeGlow = 6.0f;    // how much brighter the flames light the smoke than EngineLight lights the vessel
 	constexpr float DelugeSeconds = 14.0f;
 	const TCHAR* PlumeMaterialPath = TEXT("/Game/PlanetSim/Materials/M_Plume.M_Plume");
@@ -61,6 +108,26 @@ namespace VesselFxPrivate
 				Triangles.Append({CapStart, A, B});
 				Triangles.Append({CapStart + 1, VolumeSegments + B, VolumeSegments + A});
 			}
+			Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(),
+				TArray<FProcMeshTangent>(), false);
+		}
+		else
+		{
+			Mesh->UpdateMeshSection_LinearColor(0, Vertices, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(), TArray<FProcMeshTangent>());
+		}
+	}
+
+	// The same as a box between two corners (cm).
+	void UpdateBoxMesh(UProceduralMeshComponent* Mesh, const FVector& Lo, const FVector& Hi)
+	{
+		TArray<FVector> Vertices;
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			Vertices.Add(FVector(Corner & 1 ? Hi.X : Lo.X, Corner & 2 ? Hi.Y : Lo.Y, Corner & 4 ? Hi.Z : Lo.Z));
+		}
+		if (Mesh->GetNumSections() == 0)
+		{
+			const TArray<int32> Triangles = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5};
 			Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, TArray<FVector>(), TArray<FVector2D>(), TArray<FLinearColor>(),
 				TArray<FProcMeshTangent>(), false);
 		}
@@ -261,6 +328,7 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 			}
 		}
 	}
+	const int32 Afterburners = Vessel.GetAirplane() ? UpdateJets(Vessel, Air, Seen, LightLocation, LightColor, LightPower) : 0;
 	for (TPair<int32, FPlume>& Entry : Plumes)
 	{
 		if (!Seen.Contains(Entry.Key) && Entry.Value.Mesh)
@@ -343,6 +411,8 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 		}
 	}
 
+	BurningEngines += Afterburners;  // (they raise no clouds from the ground)
+
 	// One light for all the engines.
 	if (!EngineLight)
 	{
@@ -384,10 +454,72 @@ void UVesselFxComponent::UpdateFx(AVessel& Vessel, const FAtmosphereState& Air, 
 	const double Low = BurningEngines > 0 ? FMath::Clamp(1.0 - Air.SurfaceAltitude / 3000.0, 0.0, 1.0) * 0.3 : 0.0;
 	ShakeKick = FMath::Max(0.0f, ShakeKick - Dt * 1.5f);
 	Shake = static_cast<float>(FMath::Clamp(Conditions.DynamicPressure / 35000.0, 0.0, 1.0) * 0.35 + PlasmaLevel * 0.45 + Low) + ShakeKick;
+	if (const FVesselAirplane* Plane = Vessel.GetAirplane())
+	{
+		// Wings are smooth in fast air and shake as it lets go of them.
+		const vessel::AirplaneReadings& Now = Plane->GetReadings();
+		const double Rolling = Now.wheelsDown > 0 ? FMath::Clamp(Now.speed / 90.0, 0.0, 1.0) * 0.12 : 0.0;
+		Shake = static_cast<float>(FMath::Clamp(1.4 * Now.stalled * FMath::Clamp(Now.equivalentSpeed / 80.0, 0.0, 1.0), 0.0, 0.6) + Rolling + 0.05 * Plane->GetState().reheat +
+			(Plane->GetState().airBrake * FMath::Clamp(Now.equivalentSpeed / 200.0, 0.0, 1.0)) * 0.12 + PlasmaLevel * 0.45) + ShakeKick;
+	}
 	if (UOrbitCameraComponent* Camera = Vessel.GetCamera())
 	{
 		Camera->SetShake(Shake);
 	}
+}
+
+int32 UVesselFxComponent::UpdateJets(AVessel& Vessel, const FAtmosphereState& Air, TSet<int32>& Seen, FVector& LightLocation, FLinearColor& LightColor, double& LightPower)
+{
+	using namespace VesselFxPrivate;
+	using namespace PlanetSimFx;
+	const vessel::VesselModel& Model = Vessel.GetModel();
+	const vessel::AirplaneState& State = Vessel.GetAirplane()->GetState();
+	const FTransform& Hull = Vessel.GetHull()->GetComponentTransform();
+	const double Thrust = Vessel.GetAirplane()->GetReadings().thrust;
+	const double DensityRatio = FMath::Clamp(Air.Density / 1.225, 0.0, 1.5);
+	int32 Lit = 0;
+	for (int32 Index = 0; Index < Model.PartCount(); ++Index)
+	{
+		const std::optional<vessel::AirframeModule>& Frame = Model.Definition(Index).airframe;
+		if (!Frame || !Frame->jet || Thrust <= 1.0)
+		{
+			continue;
+		}
+		const vessel::CraftPart& Part = Model.GetCraft().parts[Index];
+		const vessel::JetModule& Jet = *Frame->jet;
+		const FVector Nozzle = Hull.TransformPosition(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate(Jet.point)));
+		const FVector Exhaust = Hull.TransformVectorNoScale(PlanetSim::DirectionToUnreal(Part.rotation.Rotate({0.0, 0.0, -1.0}))).GetSafeNormal();
+		FPlume& Plume = Plumes.FindOrAdd(Part.id);
+		if (!Plume.Mesh)
+		{
+			UMaterialInstanceDynamic* Material = nullptr;
+			Plume.Mesh = NewFxMesh(Vessel, Material, PlumeMaterialPath);
+			Plume.Material = Material;
+			Plume.Seed = Random(0.0f, 100.0f);
+		}
+		// Hot air behind it as long as it runs.
+		const double Hot = FMath::Clamp(Thrust / FMath::Max(Jet.dryThrust, 1.0), 0.0, 1.0);
+		UpdateHaze(Vessel, Plume.Haze, Nozzle, Exhaust, 1.5 * Jet.nozzleRadius, 5.0 * Jet.nozzleRadius, 30.0 * Jet.nozzleRadius, 0.35 * Jet.nozzleRadius + 0.06, 60.0,
+			0.0035 * FMath::Min(DensityRatio * 1.5, 1.0) * FMath::Sqrt(Hot));
+		Seen.Add(Part.id);
+		if (State.reheat < 0.02)
+		{
+			Plume.Mesh->SetVisibility(false);
+			continue;
+		}
+		const FPlumeShape Shape = ReheatShape(Jet.nozzleRadius, Air.Pressure, State.reheat);
+		vessel::EngineModule Single;
+		Single.nozzleRing = 0;
+		Single.nozzleRadius = Jet.nozzleRadius;
+		UpdatePlume(Plume, Nozzle, Exhaust, Hull.TransformVectorNoScale(FVector::ForwardVector), Shape, EPropellantKind::Jet, Single, 0.0);
+		PlumeEndRadius = FMath::Max(PlumeEndRadius, Shape.EndRadius);
+		PlumeLength = FMath::Max(PlumeLength, Shape.Length);
+		LightLocation += Nozzle + Exhaust * (1.5 * PlanetSim::UnrealUnitsPerMeter);
+		LightColor += PlumeColor(EPropellantKind::Jet) * static_cast<float>(State.reheat);
+		LightPower += State.reheat * FlameLight(EPropellantKind::Jet) * 4.0 * Jet.nozzleRadius * Jet.nozzleRadius;
+		++Lit;
+	}
+	return Lit;
 }
 
 void UVesselFxComponent::UpdatePad(AVessel& Vessel, const FAtmosphereState& Air, const FVector& AirWorld, const FVector& Up, bool bOverPad, float Dt)
@@ -565,13 +697,79 @@ void UVesselFxComponent::UpdatePlume(FPlume& Plume, const FVector& Nozzle, const
 	M->SetVectorParameterValue(TEXT("ShockColor"), Look.Shock);
 }
 
+bool UVesselFxComponent::UpdateFlowMap(const AVessel& Vessel, const astro::Vec3d& AirFlow)
+{
+	const vessel::VesselModel& Model = Vessel.GetModel();
+	uint32 Key = 1;
+	for (const vessel::CraftPart& Part : Model.GetCraft().parts)
+	{
+		Key = HashCombine(Key, GetTypeHash(Part.id));
+	}
+	if (Key != FlowKey || !FlowHull)
+	{
+		FlowKey = Key;
+		FlowHull = MakeShared<const vessel::FlowHull, ESPMode::ThreadSafe>(vessel::MakeFlowHull(Model));
+		FlowMap = vessel::FlowMap();
+		FlowJob = TFuture<vessel::FlowMap>();
+	}
+	if (FlowJob.IsValid() && FlowJob.IsReady())
+	{
+		FlowMap = FlowJob.Get();
+		FlowJob = TFuture<vessel::FlowMap>();
+		ShowFlowMap();
+	}
+	// A new one when the air comes from elsewhere, half a degree off. It takes a millisecond or two: a worker thread's job.
+	const astro::Vec3d Wanted = AirFlow * (1.0 / FMath::Max(AirFlow.Length(), 1.0e-6));
+	if (!FlowJob.IsValid() && (!FlowMap.IsValid() || Dot(FlowMap.downstream, Wanted) < 0.99996))
+	{
+		FlowJob = Async(EAsyncExecution::TaskGraph, [Hull = FlowHull, Wanted] { return vessel::BuildFlowMap(*Hull, Wanted); });
+	}
+	return FlowMap.IsValid();
+}
+
+void UVesselFxComponent::ShowFlowMap()
+{
+	constexpr int32 Size = vessel::FlowMap::kSize;
+	constexpr uint32 CellBytes = 4 * sizeof(float);
+	if (!FlowMap.IsValid() || FlowMap.cells.size() != static_cast<size_t>(4 * Size * Size))
+	{
+		return;
+	}
+	if (!FlowTexture)
+	{
+		FlowTexture = UTexture2D::CreateTransient(Size, Size, PF_A32B32G32R32F, NAME_None);
+		if (!FlowTexture)
+		{
+			return;
+		}
+		FlowTexture->SRGB = false;
+		FlowTexture->Filter = TF_Bilinear;
+		FlowTexture->AddressX = TA_Clamp;
+		FlowTexture->AddressY = TA_Clamp;
+		FlowTexture->CompressionSettings = TC_HDR_F32;
+		FlowTexture->NeverStream = true;
+		FlowTexture->UpdateResource();
+	}
+	uint8* Copy = static_cast<uint8*>(FMemory::Malloc(Size * Size * CellBytes));
+	FMemory::Memcpy(Copy, FlowMap.cells.data(), Size * Size * CellBytes);
+	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, Size, Size);
+	FlowTexture->UpdateTextureRegions(0, 1, Region, Size * CellBytes, CellBytes, Copy, [](uint8* Data, const FUpdateTextureRegion2D* Regions) {
+		FMemory::Free(Data);
+		delete Regions;
+	});
+}
+
 void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt)
 {
 	using namespace VesselFxPrivate;
+	constexpr double Cm = PlanetSim::UnrealUnitsPerMeter;
 	const AVessel::FFlightConditions& Conditions = Vessel.GetConditions();
 	PlasmaLevel = PlanetSimFx::PlasmaIntensity(Conditions.PeakHeatFlux);
 	const double AirSpeed = Air.AirVelocityWorld.Size();
-	if (PlasmaLevel <= 0.01 || AirSpeed < 1.0)
+	const FVector Motion = AirSpeed > 0.0 ? Air.AirVelocityWorld / AirSpeed : FVector::ForwardVector;
+	const FQuat HullTurn = Vessel.GetHull()->GetComponentQuat();
+	const FVector Downstream = HullTurn.UnrotateVector(-Motion);  // in the craft's own space
+	if (PlasmaLevel <= 0.0 || AirSpeed < 1.0 || !UpdateFlowMap(Vessel, PlanetSim::DirectionToAstro(Downstream)))
 	{
 		if (Plasma)
 		{
@@ -595,57 +793,48 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 		PlasmaSeed = Random(0.0f, 100.0f);
 	}
 
-	// The vessel as a cylinder: its extent along the flow and its half-width across it.
-	const vessel::VesselModel& Model = Vessel.GetModel();
-	double BodyRadius = 0.5;
-	for (int32 Index = 0; Index < Model.PartCount(); ++Index)
-	{
-		BodyRadius = FMath::Max(BodyRadius, Model.Definition(Index).MaxRadius());
-	}
-	const double BodyLength = Model.MaxZ() - Model.MinZ();
-	const FVector Motion = Air.AirVelocityWorld / AirSpeed;
-	const FVector Axis = Vessel.GetNoseDirection();
-	const double Cos = FMath::Abs(FVector::DotProduct(Axis, Motion));
-	const double Sin = FMath::Sqrt(FMath::Max(0.0, 1.0 - Cos * Cos));
-	const double Extent = 0.5 * BodyLength * Cos + BodyRadius * Sin;    // m, centre to front
-	const double HalfWidth = 0.5 * BodyLength * Sin + BodyRadius * Cos;  // m
+	const vessel::FlowMap& Map = FlowMap;
+	const double Thick = Map.thickness;
+	const PlanetSimFx::FReentryLook Look = PlanetSimFx::ReentryLook(Conditions.PeakHeatFlux, AirSpeed / astro::kTimeScale,  // it glows as at the real speed
+		Thick, Map.length, Map.reach);
 
-	// A shock layer standing off the front, enveloping the body and trailing a
-	// long, fading wake that grows with the heating.
-	const double Level = PlasmaLevel;
-	const double Standoff = 0.25 * HalfWidth + 0.3;
-	const double Wake = (2.0 * Extent + 10.0) * (1.0 + 3.0 * Level);
-	const double Total = Standoff + 2.0 * Extent + Wake;
-	const double Shell = 1.4 * HalfWidth + 0.4;
-	const FLinearColor Color = PlanetSimFx::PlasmaColor(AirSpeed);
-
-	// Local +X runs downstream from just ahead of the vessel's front; the material
-	// draws the shock layer, the sheath and the wake inside this cylinder.
-	UpdateVolumeMesh(Plasma, Shell * PlanetSim::UnrealUnitsPerMeter, Shell * PlanetSim::UnrealUnitsPerMeter, Total * PlanetSim::UnrealUnitsPerMeter);
-	const FVector Front = Vessel.GetCenterOfMassWorld() + Motion * ((Extent + Standoff) * PlanetSim::UnrealUnitsPerMeter);
-	Plasma->SetWorldLocationAndRotation(Front, FRotationMatrix::MakeFromX(-Motion).ToQuat());
+	// The glow's own space: x along the air's way from the craft's foremost point, y and z across as on the map,
+	// which may be a fraction of a degree behind: turned the rest of the way about the craft's middle.
+	const FVector MapX = PlanetSim::DirectionToUnreal(Map.downstream);
+	const FQuat Rest = FQuat::FindBetweenNormals(MapX, Downstream);
+	const FQuat Turn = Rest * FMatrix(MapX, PlanetSim::DirectionToUnreal(Map.across), PlanetSim::DirectionToUnreal(Map.other), FVector::ZeroVector).ToQuat();
+	const FVector Middle = PlanetSim::ToUnreal(Map.origin + Map.downstream * (0.5 * Map.length));
+	const FVector Front = Middle - Downstream * (0.5 * Map.length * Cm);
+	Plasma->SetRelativeLocationAndRotation(Front, Turn);
+	const double Side = 1.6 * Thick + 0.035 * Look.WakeLength;  // PSRSide and PSRBox in Reentry.ush
+	const FVector Hi((Map.length + Look.WakeLength) * Cm, (Map.halfAcross + Side) * Cm, (Map.halfOther + Side) * Cm);
+	UpdateBoxMesh(Plasma, FVector(-0.8 * Thick * Cm, -Hi.Y, -Hi.Z), Hi);
 	Plasma->SetVisibility(true);
-	UpdateHaze(Vessel, WakeHaze, Vessel.GetCenterOfMassWorld(), -Motion, 1.3 * HalfWidth, 2.5 * HalfWidth, 1.5 * Wake, 0.3 * HalfWidth + 0.1, 45.0,
-		0.003 * FMath::Min(1.0, 2.0 * Level));
+
+	const FVector FrontWorld = Vessel.GetHull()->GetComponentTransform().TransformPosition(Front);
+	const double Wide = FMath::Sqrt(Thick * Map.reach);  // m, its size seen from the front
+	UpdateHaze(Vessel, WakeHaze, FrontWorld, -Motion, 1.3 * Wide, 2.5 * Wide, 1.5 * Look.WakeLength, 0.3 * Wide + 0.1, 45.0,
+		0.003 * FMath::Min(1.0, 2.0 * PlasmaLevel));
 	if (UMaterialInstanceDynamic* M = PlasmaMaterial)
 	{
 		auto Set = [M](const TCHAR* Name, double Value) { M->SetScalarParameterValue(Name, static_cast<float>(Value)); };
-		Set(TEXT("Total"), Total);
-		Set(TEXT("Shell"), Shell);
-		Set(TEXT("Standoff"), Standoff);
-		Set(TEXT("HalfWidth"), HalfWidth);
-		Set(TEXT("Extent"), Extent);
-		Set(TEXT("Bright"), PlasmaGlow * FMath::Pow(Level, 1.2));
-		Set(TEXT("Steps"), PlanetSimQuality::VolumeSteps());
+		M->SetVectorParameterValue(TEXT("Box"), FLinearColor(static_cast<float>(Map.halfAcross), static_cast<float>(Map.halfOther),
+			static_cast<float>(Map.length), static_cast<float>(Thick)));
+		Set(TEXT("Wake"), Look.WakeLength);
+		Set(TEXT("Strength"), Look.Strength);
+		Set(TEXT("Bright"), Look.Brightness);
+		Set(TEXT("Steps"), 2.5 * PlanetSimQuality::VolumeSteps());
 		Set(TEXT("Seed"), PlasmaSeed);
-		// White-hot at the stagnation point (about 6000 K in the shock layer), orange
-		// off the shoulder, the speed-dependent glow of the ionised wake behind.
-		M->SetVectorParameterValue(TEXT("HotColor"), FMath::Lerp(PlanetSimFx::BlackBodyColor(5200.0), Color, 0.35f));
-		M->SetVectorParameterValue(TEXT("MidColor"), FMath::Lerp(FLinearColor(1.0f, 0.45f, 0.12f), Color, 0.35f));
-		M->SetVectorParameterValue(TEXT("WakeColor"), Color);
+		M->SetVectorParameterValue(TEXT("HotColor"), Look.Hot);
+		M->SetVectorParameterValue(TEXT("MidColor"), Look.Flames);
+		M->SetVectorParameterValue(TEXT("WakeColor"), Look.Wake);
+		if (FlowTexture)
+		{
+			M->SetTextureParameterValue(TEXT("FlowMap"), FlowTexture);
+		}
 	}
 
-	// The glow lights the hull orange from the front.
+	// The glow lights the craft from the front.
 	if (!PlasmaLight)
 	{
 		PlasmaLight = NewObject<UPointLightComponent>(&Vessel);
@@ -656,29 +845,48 @@ void UVesselFxComponent::UpdatePlasma(AVessel& Vessel, const FAtmosphereState& A
 	}
 	const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
 	PlasmaLight->SetVisibility(true);
-	PlasmaLight->SetWorldLocation(Vessel.GetCenterOfMassWorld() + Motion * ((Extent + 0.5 * Standoff) * PlanetSim::UnrealUnitsPerMeter));
-	PlasmaLight->SetAttenuationRadius(static_cast<float>((HalfWidth * 6.0 + 2.0 * Extent) * PlanetSim::UnrealUnitsPerMeter));
-	PlasmaLight->SetLightColor(FMath::Lerp(FLinearColor(1.0f, 0.5f, 0.2f), Color, 0.4f));
-	PlasmaLight->SetIntensity(static_cast<float>(4.0e3 * Level * HalfWidth * HalfWidth) * (0.9f + 0.1f * FMath::PerlinNoise1D(Time * 17.0f)));
+	const double Ahead = 1.2 * Thick + 0.3 * Map.reach;  // far enough to light all of the front alike
+	PlasmaLight->SetWorldLocation(FrontWorld + Motion * (Ahead * Cm));
+	PlasmaLight->SetAttenuationRadius(static_cast<float>((6.0 * Wide + Map.length + Map.reach) * Cm));
+	PlasmaLight->SetLightColor(FMath::Lerp(Look.Flames, Look.Hot, 0.5f));
+	PlasmaLight->SetIntensity(static_cast<float>(20.0 * Look.Brightness * Ahead * Ahead) * (0.9f + 0.1f * FMath::PerlinNoise1D(Time * 17.0f)));
 
-	// Sparks and flakes streaming off the hot side.
-	if (AFxManager* Particles = Fx(Vessel); Particles && PlasmaLevel > 0.3)
+	// Sparks and flakes that come off the hot side and fly off with the air, drawn out into streaks.
+	if (AFxManager* Particles = Fx(Vessel); Particles && PlasmaLevel > 0.3 && !FlowHull->points.empty())
 	{
-		const FVector AirWorld = Vessel.GetHull()->GetPhysicsLinearVelocity() - Air.AirVelocityWorld * PlanetSim::UnrealUnitsPerMeter;
-		SparkCarry += static_cast<float>(90.0 * PlasmaLevel * Dt);
+		const FVector Own = Vessel.GetHull()->GetPhysicsLinearVelocity();
+		const FTransform& Space = Vessel.GetHull()->GetComponentTransform();
+		SparkCarry += static_cast<float>(120.0 * Look.Strength * Dt);
 		for (; SparkCarry >= 1.0f; SparkCarry -= 1.0f)
 		{
+			// From the skin near its front edge.
+			astro::Vec3d From;
+			double Best = -1.0e9;
+			for (int32 Try = 0; Try < 12; ++Try)
+			{
+				const astro::Vec3d& Point = FlowHull->points[FMath::RandHelper(static_cast<int32>(FlowHull->points.size()))];
+				const astro::Vec3d At = Point - Map.origin;
+				double Cell[4];
+				Map.At(Dot(At, Map.across), Dot(At, Map.other), Cell);
+				const double Score = 2.0 * Cell[0] - (Dot(At, Map.downstream) - Cell[1]);
+				if (Score > Best)
+				{
+					Best = Score;
+					From = Point;
+				}
+			}
 			FFxParticle Spark;
 			Spark.bAdditive = true;
-			const FVector Lateral = FVector::VectorPlaneProject(FMath::VRand(), Motion).GetSafeNormal();
-			Spark.Position = Vessel.GetCenterOfMassWorld() + Motion * static_cast<float>(Extent * 60.0) + Lateral * Random(0.5f, 1.1f) * static_cast<float>(HalfWidth * 100.0);
-			Spark.Velocity = Vessel.GetHull()->GetPhysicsLinearVelocity() * Random(0.3f, 0.9f) + AirWorld * 0.1f + Lateral * Random(100.0f, 600.0f);
-			Spark.Life = Random(0.4f, 1.2f);
-			Spark.Size0 = Random(20.0f, 70.0f);
-			Spark.Size1 = 5.0f;
-			Spark.Color0 = FLinearColor(1.0f, 0.7f, 0.3f, 12.0f);
-			Spark.Color1 = FLinearColor(1.0f, 0.3f, 0.05f, 0.0f);
-			Spark.Drag = 3.0f;
+			Spark.Position = Space.TransformPosition(PlanetSim::ToUnreal(From));
+			const FVector Lateral = FVector::VectorPlaneProject(Spark.Position - FrontWorld, Motion).GetSafeNormal();
+			Spark.Velocity = Own - Motion * (Random(0.03f, 0.25f) * AirSpeed * Cm) + Lateral * Random(300.0f, 4000.0f) + FMath::VRand() * 800.0f;
+			Spark.Life = Random(0.08f, 0.35f);
+			Spark.Size0 = Random(3.0f, 9.0f);
+			Spark.Size1 = 2.0f;
+			Spark.Color0 = FLinearColor(1.0f, 0.62f, 0.25f, 14.0f);
+			Spark.Color1 = FLinearColor(1.0f, 0.22f, 0.04f, 0.0f);
+			Spark.Drag = Random(0.3f, 2.0f);
+			Spark.Streak = 0.012f;
 			Particles->Spawn(Spark);
 		}
 	}
@@ -706,8 +914,13 @@ void UVesselFxComponent::UpdateVaporCone(AVessel& Vessel, const FAtmosphereState
 		TArray<PlanetSimFx::FCollar> Stations;
 		if (bEndOn)
 		{
-			Stations = PlanetSimFx::CollarStations(Flow, OutlineStep, MaxCollars);
+			Stations = Vessel.GetAirplane() && Along >= 0.0 ? VesselFxPrivate::PlaneCollars(Vessel.GetModel(), OutlineTop, Flow, OutlineStep)
+															: PlanetSimFx::CollarStations(Flow, OutlineStep, MaxCollars);
 		}
+		// From the cockpit the pilot looks out of them, not through them.
+		const UOrbitCameraComponent* Camera = Vessel.GetCamera();
+		const bool bCockpit = Camera && Camera->GetView() == EFlightView::Cockpit && Vessel.GetAirplane();
+		const FVector Eye = bCockpit ? Camera->GetComponentLocation() : FVector::ZeroVector;
 		if (Stations.IsEmpty())
 		{
 			// Broadside, or a body without shoulders: one, round the front quarter.
@@ -734,12 +947,15 @@ void UVesselFxComponent::UpdateVaporCone(AVessel& Vessel, const FAtmosphereState
 			FCollarMesh& Collar = Collars[ShownCollars];
 			const bool bMain = ShownCollars == 0;
 			++ShownCollars;
-			// The strongest is the wide bell; the others are short rings close to the skin.
-			const double Width = (bMain ? 2.4 : 1.65 + 0.35 * Station.Strength) * Station.Radius;
-			const double Length = (bMain ? 5.0 : 1.2 + 1.2 * Station.Strength) * Station.Radius;
-			Collar.Mesh->SetWorldLocationAndRotation(Front + Axis.GetForwardVector() * (Station.X * PlanetSim::UnrealUnitsPerMeter), Axis);
+			// The strongest is the wide bell; the others are short rings close to the skin. Over a wing it is as wide as the wing.
+			const double Width = Station.Reach > 0.0 ? Station.Reach : (bMain ? 2.4 : 1.65 + 0.35 * Station.Strength) * Station.Radius;
+			const double Length = Station.Reach > 0.0 ? 1.3 * Station.Reach : (bMain ? 5.0 : 1.2 + 1.2 * Station.Strength) * Station.Radius;
+			const FVector Start = Front + Axis.GetForwardVector() * (Station.X * PlanetSim::UnrealUnitsPerMeter);
+			Collar.Mesh->SetWorldLocationAndRotation(Start, Axis);
 			Collar.Mesh->SetWorldScale3D(FVector(Length, Width, Width));
-			Collar.Mesh->SetVisibility(true);
+			const FVector EyeIn = Axis.UnrotateVector(Eye - Start) / PlanetSim::UnrealUnitsPerMeter;
+			const bool bAroundEye = bCockpit && EyeIn.X > -0.1 * Length && EyeIn.X < 1.05 * Length && FVector2D(EyeIn.Y, EyeIn.Z).Size() < 1.05 * Width;
+			Collar.Mesh->SetVisibility(!bAroundEye);
 			if (Collar.Material)
 			{
 				// The weaker ones come and go within a narrower band round Mach 1.
@@ -817,7 +1033,9 @@ void UVesselFxComponent::UpdateShockWave(AVessel& Vessel, const FAtmosphereState
 	const AVessel::FFlightConditions& Conditions = Vessel.GetConditions();
 	const double AirSpeed = Air.AirVelocityWorld.Size();
 	ShockLevel = AirSpeed > 1.0 ? PlanetSimFx::ShockWaveIntensity(Conditions.Mach, Air.Density) : 0.0;
-	if (ShockLevel <= 0.02 || !PlanetSimQuality::HeatHaze())
+	// The pilot sits inside them, where they bend nothing that can be seen.
+	const bool bCockpit = Vessel.GetCamera() && Vessel.GetCamera()->GetView() == EFlightView::Cockpit && Vessel.GetAirplane();
+	if (ShockLevel <= 0.02 || !PlanetSimQuality::HeatHaze() || bCockpit)
 	{
 		if (ShockWave)
 		{
@@ -1019,14 +1237,27 @@ void UVesselFxComponent::UpdateAudio(AVessel& Vessel, const FAtmosphereState& Ai
 	const double Thrust = FMath::Clamp(ThrustShare / 2.0e6, 0.0, 1.0);
 	const float ThrustLevel = static_cast<float>(FMath::Sqrt(Thrust));
 	EngineSoundLevel = ThrustLevel * static_cast<float>(FMath::Lerp(0.35, 1.0, FMath::Sqrt(PressureRatio)));
-	EnsureSynth(Vessel, EngineSynth, EngineAudio)->SetSound(EngineSoundLevel, static_cast<float>(250.0 + 2500.0 * FMath::Sqrt(PressureRatio)),
-		static_cast<float>(0.8 - 0.4 * SolidShare), 42.0f, 0.12f * ThrustLevel);
+	const FVesselAirplane* Plane = Vessel.GetAirplane();
+	if (Plane)
+	{
+		// A jet: hiss and a whine that rises with its speed, the afterburner's roar on top. Quieter in the cockpit.
+		const double Runs = Plane->GetReadings().thrust > 1.0 ? 1.0 : 0.0, Spool = Plane->GetState().spool, Reheat = Plane->GetState().reheat;
+		const bool bInside = Vessel.GetCamera() && Vessel.GetCamera()->GetView() == EFlightView::Cockpit;
+		EngineSoundLevel = static_cast<float>(Runs * (0.14 + 0.3 * Spool + 0.3 * Reheat) * (bInside ? 0.6 : 1.0) * FMath::Lerp(0.35, 1.0, FMath::Sqrt(PressureRatio)));
+		EnsureSynth(Vessel, EngineSynth, EngineAudio)->SetSound(EngineSoundLevel * PlanetSimSettings::Volume(PlanetSimSettings::ESound::Engine),
+			static_cast<float>((bInside ? 0.45 : 1.0) * (900.0 + 2600.0 * Spool)), static_cast<float>(0.35 + 0.3 * Reheat), static_cast<float>(620.0 + 1150.0 * Spool), static_cast<float>(0.035 - 0.02 * Reheat));
+	}
+	else
+	{
+		EnsureSynth(Vessel, EngineSynth, EngineAudio)->SetSound(EngineSoundLevel * PlanetSimSettings::Volume(PlanetSimSettings::ESound::Engine), static_cast<float>(250.0 + 2500.0 * FMath::Sqrt(PressureRatio)),
+			static_cast<float>(0.8 - 0.4 * SolidShare), 42.0f, 0.12f * ThrustLevel);
+	}
 
 	// Wind and plasma roar with dynamic pressure.
 	const AVessel::FFlightConditions& Conditions = Vessel.GetConditions();
 	const double Buffet = FMath::Clamp(Conditions.DynamicPressure / 30000.0, 0.0, 1.0);
-	WindSoundLevel = static_cast<float>(FMath::Clamp(0.6 * FMath::Pow(Buffet, 0.7) + 0.4 * PlasmaLevel, 0.0, 1.0));
-	EnsureSynth(Vessel, WindSynth, WindAudio)->SetSound(WindSoundLevel, static_cast<float>(350.0 + 1500.0 * FMath::Min(Conditions.Mach / 3.0, 1.0)), 0.35f);
+	WindSoundLevel = static_cast<float>(FMath::Clamp((Plane ? 0.3 : 0.6) * FMath::Pow(Buffet, 0.7) + 0.4 * PlasmaLevel, 0.0, 1.0));
+	EnsureSynth(Vessel, WindSynth, WindAudio)->SetSound(WindSoundLevel * PlanetSimSettings::Volume(PlanetSimSettings::ESound::Air), static_cast<float>(350.0 + 1500.0 * FMath::Min(Conditions.Mach / 3.0, 1.0)), 0.35f);
 }
 
 void UVesselFxComponent::TriggerEvent(float Level, float CutoffHz, float BrownShare, float ToneHz, float ToneLevel, float Decay)
@@ -1036,5 +1267,5 @@ void UVesselFxComponent::TriggerEvent(float Level, float CutoffHz, float BrownSh
 	{
 		return;
 	}
-	EnsureSynth(*Vessel, EventSynth, EventAudio)->Trigger(Level, CutoffHz, BrownShare, ToneHz, ToneLevel, Decay);
+	EnsureSynth(*Vessel, EventSynth, EventAudio)->Trigger(Level * PlanetSimSettings::Volume(PlanetSimSettings::ESound::Engine), CutoffHz, BrownShare, ToneHz, ToneLevel, Decay);
 }

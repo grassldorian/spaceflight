@@ -6,6 +6,9 @@ import math
 
 import numpy as np
 
+import cabin
+import cockpit
+import plane
 from kit import (TAU, Curve, Model, Piece, at_distance, bolt_ring, box, chamfered, cylinder, ellipsoid, extrude_outline, flange, fluted, foil, harness, hex_bolt, lathe, loft,
                  panel, pipe, polar, rao_bell, rim, ring, rot_z, rotation, rounded, sweep, turned)
 
@@ -588,12 +591,13 @@ def pod_c1():
         m.add(cylinder(o + f @ np.array([-0.39, y - 0.06, 0.05]), o + f @ np.array([-0.39, y + 0.06, 0.05]), 0.014, 'Metal', 14, 0.003))
     m.add([hex_bolt(o + f @ np.array([x, y, 0.03]), f[:, 2], 0.008, 0.005) for y in (-0.455, 0.455) for x in np.linspace(-0.2, 0.2, 5)])
     # Windows.
-    for a in (-0.92, 0.92, math.pi - 0.55, math.pi + 0.55):
-        f, o = cone.frame(at(0.24), a, 0.014)
-        m.add(rim(rounded(0.36, 0.46, 0.09, 7), rounded(0.26, 0.36, 0.06, 7), -0.01, 0.026, 'Dark', 0.006).moved(f, o))
-        m.add(extrude_outline(rounded(0.268, 0.368, 0.062, 7), -0.01, 0.006, 'Glass').moved(f, o))
-        m.add([hex_bolt(o + f @ np.array([x, y, 0.026]), f[:, 2], 0.007, 0.004) for x, y in ((-0.155, -0.14), (-0.155, 0.0), (-0.155, 0.14), (0.155, -0.14), (0.155, 0.0), (0.155, 0.14),
-                                                                                                   (-0.07, -0.205), (0.07, -0.205), (-0.07, 0.205), (0.07, 0.205))])
+    for window in cabin.C1_WINDOWS:  # where the cabin has them
+        f, o = window.m, window.o + window.m[:, 2] * 0.014
+        m.add(rim(window.outline(0.05), window.outline(), -0.01, 0.026, 'Dark', 0.006).moved(f, o))
+        m.add(extrude_outline(window.outline(0.004), -0.01, 0.006, 'Glass').moved(f, o))
+        x, y = 0.5 * window.w + 0.025, 0.5 * window.h + 0.025
+        bolts = [(i * x, j * 0.39 * window.h) for i in (-1, 1) for j in (-1, 0, 1)] + [(i * 0.27 * window.w, j * y) for i in (-1, 1) for j in (-1, 1)]
+        m.add([hex_bolt(o + f @ np.array([i, j, 0.026]), f[:, 2], 0.007, 0.004) for i, j in bolts])
     # Thruster pods.
     for i in range(4):
         a = TAU * (i + 0.5) / 4
@@ -636,6 +640,15 @@ def pod_c1():
     m.add(lathe(chamfered([(0.27, 1.03), (0.27, 1.06), (0.0, 1.07)], 0.01), 'Paint', 48))
     m.add(pipe([(-0.1, 0.0, 1.055), (-0.1, 0.0, 1.1), (0.1, 0.0, 1.1), (0.1, 0.0, 1.055)], 0.01, 'Red', 0.02, 10))
     return m
+
+
+# The insides, from the seats: the game shows them instead of the hull when the camera is in there.
+for pod, (inside, *_) in cabin.CABINS.items():
+    part(pod + '_cabin', reach=0.45, rays=32, inner=0.25, views={})(inside)
+part('cockpit_fc1_cabin', reach=0.30, rays=32, inner=0.25, views={})(cockpit.fighter_cockpit)
+part('cockpit_fc1', reach=0.45, rays=32, views={})(cockpit.fighter_hull)
+for plane_part, made in plane.PLANE_PARTS.items():
+    part(plane_part, reach=0.45, rays=32, views={})(made)
 
 
 # --- P-1 probe core ----------------------------------------------------------------------------------

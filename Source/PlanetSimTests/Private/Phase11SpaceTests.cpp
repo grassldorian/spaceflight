@@ -82,7 +82,7 @@ bool FEclipseTest::RunTest(const FString& Parameters)
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(0.5f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
 		TestTrue(TEXT("a ship behind the Moon is in its shadow"), Director.IsSunShadowed());
-		Director.PlaceActiveVesselInOrbit(400e3);
+		Director.PlaceActiveVesselInOrbit(150e3);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

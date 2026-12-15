@@ -59,7 +59,7 @@ public:
 
 	static constexpr int32 Width = 1024;
 	static constexpr int32 Height = 512;
-	static constexpr double UpdateInterval = 60.0;  // s of game time
+	static constexpr double UpdateInterval = 30.0;  // s of game time
 
 	// Seasons offset for screenshots (PsWeather): added to UT when building, in days.
 	double DayOffset = 0.0;

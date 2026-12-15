@@ -4,13 +4,15 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 
+#include "Flight/GameSettings.h"
+#include "Flight/KeyBindings.h"
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
 
 namespace MapViewPrivate
 {
-	constexpr double MaxDistance = 6.0e11;  // m: out past Mars's orbit
+	constexpr double MaxDistance = 1.2e11;  // m: out past Mars's orbit
 	constexpr double ZoomStep = 1.25;
 }
 
@@ -141,7 +143,8 @@ void AMapView::HandleInput()
 	{
 		float MouseX = 0.0f, MouseY = 0.0f;
 		PC->GetInputMouseDelta(MouseX, MouseY);
-		Rotate(MouseX * 3.0, -MouseY * 3.0);
+		const FPlanetSimSettings& Settings = PlanetSimSettings::Get();
+		Rotate(MouseX * 3.0 * Settings.MouseSpeed, MouseY * (Settings.bInvertMouse ? 3.0 : -3.0) * Settings.MouseSpeed);
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp))
 	{
@@ -151,7 +154,7 @@ void AMapView::HandleInput()
 	{
 		Zoom(MapViewPrivate::ZoomStep);
 	}
-	if (PC->WasInputKeyJustPressed(EKeys::Tab))
+	if (PlanetSimKeys::Pressed(PC, EPlanetSimKey::MapFocus))
 	{
 		CycleFocus();
 	}

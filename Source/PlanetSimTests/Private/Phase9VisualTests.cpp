@@ -5,6 +5,7 @@
 
 #include "Misc/AutomationTest.h"
 
+#include "Astro/SolarSystem.h"
 #include "Flight/QualitySettings.h"
 #include "FX/FxMath.h"
 #include "Vessels/PartMeshBuilder.h"
@@ -111,6 +112,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQualityPresetTest, "PlanetSim.Visual.QualityPr
 
 bool FQualityPresetTest::RunTest(const FString& Parameters)
 {
+	const FlightTestUtils::FOwnSettingsFile Own;
 	const int32 Saved = PlanetSimQuality::GetLevel();
 	PlanetSimQuality::SetLevel(1);
 	TestEqual(TEXT("Medium"), FString(PlanetSimQuality::LevelName(PlanetSimQuality::GetLevel())), FString(TEXT("Medium")));
@@ -122,6 +124,31 @@ bool FQualityPresetTest::RunTest(const FString& Parameters)
 	PlanetSimQuality::SetLevel(9);
 	TestEqual(TEXT("levels clamp"), PlanetSimQuality::GetLevel(), 3);
 	PlanetSimQuality::SetLevel(Saved);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAirViewTest, "PlanetSim.Visual.AirReachesTheHorizon",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAirViewTest::RunTest(const FString& Parameters)
+{
+	// The haze in front of the ground: there as far as the ground is in view, from any height in the air.
+	const double RadiusKm = astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0;
+	TestEqual(TEXT("on the ground the table keeps the engine's length"), PlanetSimQuality::AirTableKm(0.0, RadiusKm), 96.0);
+	double Before = 96.0, ShaftsBefore = 1.0;
+	for (double Height = 0.5; Height <= 64.5; Height += 0.5)
+	{
+		const double Horizon = FMath::Sqrt(Height * (2.0 * RadiusKm + Height)), Table = PlanetSimQuality::AirTableKm(Height, RadiusKm);
+		TestTrue(*FString::Printf(TEXT("the table reaches the horizon from %.1f km"), Height), Table >= Horizon);
+		TestTrue(*FString::Printf(TEXT("and grows smoothly (%.1f km)"), Height), Table >= Before && Table < Before * 1.35);
+		const double Shafts = PlanetSimQuality::SunShafts(Height);
+		TestTrue(*FString::Printf(TEXT("the Sun's shafts only fade with height (%.1f km)"), Height), Shafts <= ShaftsBefore && Shafts >= 0.0);
+		Before = Table;
+		ShaftsBefore = Shafts;
+	}
+	TestEqual(TEXT("full shafts on the ground"), PlanetSimQuality::SunShafts(0.0), 1.0);
+	TestEqual(TEXT("none above the haze"), PlanetSimQuality::SunShafts(10.0), 0.0);
+	TestTrue(TEXT("traced for each pixel from high up"), PlanetSimQuality::TracesAir(44.0) && !PlanetSimQuality::TracesAir(5.0));
 	return true;
 }
 

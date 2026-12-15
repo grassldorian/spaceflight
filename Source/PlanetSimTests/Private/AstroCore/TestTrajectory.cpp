@@ -14,7 +14,7 @@ using namespace astro;
 
 namespace {
 
-const double kStart = 849441600.0;  // 2026-12-01 12:00 UTC, roughly (seconds since J2000)
+const double kStart = 849441600.0 * kTimeScale;  // 2026-12-01 12:00 UTC, roughly (seconds since J2000)
 
 double EarthMu() { return GetBody(BodyId::Earth).mu; }
 double EarthRadius() { return GetBody(BodyId::Earth).meanRadius; }
@@ -106,9 +106,9 @@ ASTRO_TEST("Trajectory/an escape trajectory continues around the Sun") {
 }
 
 ASTRO_TEST("Trajectory/a transfer aimed at the Moon enters its SOI") {
-    // Hohmann-style transfer aimed 5000 km ahead of the Moon's arrival position.
+    // Hohmann-style transfer aimed 4000 km ahead of the Moon's arrival position.
     const double rp = EarthRadius() + 300e3;
-    double transferTime = 4.5 * 86400.0;
+    double transferTime = 4.5 * kSecondsPerDay;
     Vec3d moonAtArrival;
     double a = 0.0;
     for (int i = 0; i < 6; ++i) {
@@ -117,7 +117,7 @@ ASTRO_TEST("Trajectory/a transfer aimed at the Moon enters its SOI") {
         transferTime = kPi * std::sqrt(a * a * a / EarthMu());
     }
     const Vec3d moonNormal = BodyOrbit(BodyId::Moon, kStart).Normal();
-    const Vec3d apogee = Quatd::FromAxisAngle(moonNormal, 2.0e7 / moonAtArrival.Length()).Rotate(moonAtArrival.Normalized());
+    const Vec3d apogee = Quatd::FromAxisAngle(moonNormal, 4.0e6 / moonAtArrival.Length()).Rotate(moonAtArrival.Normalized());
     const Vec3d velocityDirection = Cross(moonNormal, -apogee).Normalized();
     const Orbit transfer = Orbit::FromStateVector(-apogee * rp, velocityDirection * VisVivaSpeed(rp, a, EarthMu()), EarthMu(), kStart);
 
@@ -148,14 +148,14 @@ ASTRO_TEST("Trajectory/a transfer aimed at the Moon enters its SOI") {
         ASTRO_CHECK(before && after && before->body == BodyId::Earth && after->body == BodyId::Moon);
     }
     // A low orbit never comes near the Moon, so the search exits early.
-    ASTRO_CHECK(!FindBodySoiEntryTime(CircularEquatorial(200e3, kStart), BodyId::Moon, kStart, kStart + 30.0 * 86400.0).has_value());
+    ASTRO_CHECK(!FindBodySoiEntryTime(CircularEquatorial(200e3, kStart), BodyId::Moon, kStart, kStart + 30.0 * kSecondsPerDay).has_value());
 }
 
 ASTRO_TEST("Trajectory/closest approach matches a fine brute-force scan") {
     const double rp = EarthRadius() + 300e3;
-    const double a = 0.5 * (rp + 380000e3);
+    const double a = 0.5 * (rp + 380000e3 * kUniverseScale);
     const Orbit transfer = Orbit::FromStateVector({rp, 0.0, 0.0}, {0.0, VisVivaSpeed(rp, a, EarthMu()), 0.0}, EarthMu(), kStart);
-    const double end = kStart + 10.0 * 86400.0;
+    const double end = kStart + 10.0 * kSecondsPerDay;
     const Approach approach = FindClosestApproach(transfer, BodyId::Moon, kStart, end);
     double best = 1e300;
     for (double t = kStart; t <= end; t += 5.0) {

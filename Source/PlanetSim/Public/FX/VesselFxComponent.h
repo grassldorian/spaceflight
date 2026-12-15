@@ -1,9 +1,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "Components/ActorComponent.h"
 
 #include "FX/FxMath.h"
+#include "Vessel/FlowMap.h"
 #include "Vessels/Vessel.h"
 
 #include "VesselFxComponent.generated.h"
@@ -14,6 +16,7 @@ class UPlanetSimSynth;
 class UMaterialInstanceDynamic;
 class UPointLightComponent;
 class UProceduralMeshComponent;
+class UTexture2D;
 struct FAtmosphereState;
 
 // The visible side of a vessel's flight, rebuilt every physics frame:
@@ -21,9 +24,9 @@ struct FAtmosphereState;
 //    shaped by the ambient pressure (a narrow column with shock cells and Mach
 //    disks at sea level, a wide faint cone in vacuum), coloured by the
 //    propellants, plus a flickering light at the engines;
-//  - the reentry plasma, ray-marched by M_Plasma: the white-hot shock layer ahead
-//    of the vessel, flame tongues off its shoulder and a long streaky wake,
-//    orange at orbital speed and violet near 11 km/s, with an orange light;
+//  - the reentry glow, ray-marched by M_Plasma round the craft's own shape as the air meets
+//    it (vessel::FlowMap): a thin white-hot layer ahead, flames off its edges, a ragged wake;
+//    pink at first, orange from low orbit, white and magenta from the Moon; with a light;
 //  - condensation collars (lit, noise-eroded) behind each shoulder of the vessel through the
 //    sound barrier in dense air;
 //  - on High and Epic, refraction: heat haze behind engines and reentry, and the shock waves
@@ -56,6 +59,7 @@ public:
 	double GetPlumeEndRadius() const { return PlumeEndRadius; }
 	double GetPlumeLength() const { return PlumeLength; }
 	double GetPlasmaIntensity() const { return PlasmaLevel; }
+	const vessel::FlowMap& GetFlowMap() const { return FlowMap; }
 	double GetVaporConeIntensity() const { return VaporLevel; }
 	int32 GetCollarCount() const { return VaporLevel > 0.02 ? ShownCollars : 0; }
 	bool IsHazeShown() const;
@@ -92,7 +96,12 @@ private:
 	// On the test stand: the flame after the bucket has turned it. Cut: where the bucket is (m down the first one).
 	void DeflectPlume(AVessel& Vessel, const AVessel::FEngineTest& Test, const PlanetSimFx::FPlumeShape& Shape, double ToBucket,
 		PlanetSimFx::EPropellantKind Kind, const vessel::EngineModule& Engine, TSet<int32>& Seen);
+	// The jets of a plane: afterburners, hot air, light. Returns how many are lit.
+	int32 UpdateJets(AVessel& Vessel, const FAtmosphereState& Air, TSet<int32>& Seen, FVector& LightLocation, FLinearColor& LightColor, double& LightPower);
 	void UpdatePlasma(AVessel& Vessel, const FAtmosphereState& Air, float Dt);
+	// Keeps FlowMap up to date for the air that goes past this way (craft space); false while there is none yet.
+	bool UpdateFlowMap(const AVessel& Vessel, const astro::Vec3d& AirFlow);
+	void ShowFlowMap();
 	void UpdateVaporCone(AVessel& Vessel, const FAtmosphereState& Air);
 	void UpdateShockWave(AVessel& Vessel, const FAtmosphereState& Air);
 	// Strength: how far it bends light, radians; 0 hides it. Radii, length and Size (of its swirls): m.
@@ -138,6 +147,13 @@ private:
 	TObjectPtr<UProceduralMeshComponent> Plasma;
 	TObjectPtr<UMaterialInstanceDynamic> PlasmaMaterial;
 	float PlasmaSeed = 0.0f;
+	// The craft as the air meets it, worked out on another thread, and as M_Plasma reads it.
+	TSharedPtr<const vessel::FlowHull, ESPMode::ThreadSafe> FlowHull;
+	uint32 FlowKey = 0;
+	vessel::FlowMap FlowMap;
+	TFuture<vessel::FlowMap> FlowJob;
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> FlowTexture;
 
 	struct FCollarMesh
 	{

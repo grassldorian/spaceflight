@@ -65,6 +65,7 @@ public:
 	// --- Files
 	void NewCraft();
 	bool SaveCraft(FString& OutError);
+	bool HasUnsavedChanges() const { return bUnsaved && !Craft.parts.empty(); }
 	bool LoadCraft(const FString& Name, FString& OutError);
 	void Launch();
 	// To the Engine Lab; the craft, saved or not, is open again on the way back.
@@ -153,6 +154,7 @@ private:
 	FString GhostSignature;
 	// Stages follow the structure automatically until the player moves one by hand.
 	bool bManualStaging = false;
+	bool bUnsaved = false;
 	// Craft before a live size edit started (pushed to undo when the edit is committed).
 	TOptional<vessel::Craft> SizeEditBase;
 	astro::Vec3d CentreOfMass;

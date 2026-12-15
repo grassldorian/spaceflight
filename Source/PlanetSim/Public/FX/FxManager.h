@@ -25,6 +25,7 @@ struct FFxParticle
 	float Drag = 0.0f;      // 1/s: how fast it slows to the surrounding air's speed
 	float Rise = 0.0f;      // cm/s^2 upwards (hot smoke)
 	bool bAdditive = false; // fire, sparks, glow; otherwise smoke and steam
+	float Streak = 0.0f;    // s: drawn out over the way it goes past the craft in this time, as a camera sees a spark
 	float Seed = 0.0f;      // 0..1, its own shape: given by Spawn
 };
 
@@ -63,7 +64,8 @@ public:
 	static constexpr int32 MaxParticles = 5000;
 
 private:
-	void UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAdditive, const FVector& CameraLocation);
+	// CameraVelocity: the camera goes along with the craft being flown.
+	void UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAdditive, const FVector& CameraLocation, const FVector& CameraVelocity);
 
 	UPROPERTY(VisibleAnywhere, Category = "Fx")
 	TObjectPtr<UInstancedStaticMeshComponent> Additive;

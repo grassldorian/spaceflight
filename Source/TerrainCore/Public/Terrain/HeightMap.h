@@ -5,12 +5,14 @@
 // their edge samples. height = sample * heightScale + heightOffset (m above the
 // body's reference radius). terrain.json next to it gives N, the scale and offset,
 // and a few probe heights read straight from the source data, for tests.
+// The file is mapped, not read: only the parts in use are in memory.
 #pragma once
 
 #include "Terrain/CubeSphere.h"
 #include "Terrain/TerrainApi.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,8 +54,10 @@ public:
 
 private:
     double At(int face, int i, int j) const;
+    void FindRange(size_t count);
 
-    std::vector<int16_t> samples_;
+    const int16_t* samples_ = nullptr;
+    std::shared_ptr<const void> keep_;  // what holds the samples: a mapped file or a vector
     int resolution_ = 0;
     double scale_ = 1.0;
     double offset_ = 0.0;

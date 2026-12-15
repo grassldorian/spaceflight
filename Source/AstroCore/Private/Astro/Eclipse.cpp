@@ -51,10 +51,10 @@ double Miss(BodyId occluder, BodyId target, double t) {
 }  // namespace
 
 std::optional<EclipseEvent> FindEclipse(BodyId occluder, BodyId target, double startTime, double days, double maxMiss) {
-    const double step = 0.25 * 86400.0;
+    const double step = 0.25 * kSecondsPerDay;
     const double radius = GetBody(target).meanRadius;
     double before = Miss(occluder, target, startTime - step), here = Miss(occluder, target, startTime);
-    for (double t = startTime; t < startTime + days * 86400.0; t += step) {
+    for (double t = startTime; t < startTime + days * kSecondsPerDay; t += step) {
         const double after = Miss(occluder, target, t + step);
         if (here <= before && here <= after && here < 60.0 * radius) {
             double low = t - step, high = t + step;

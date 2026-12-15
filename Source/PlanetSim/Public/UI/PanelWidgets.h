@@ -5,23 +5,56 @@
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SLeafWidget.h"
 
-// What the Engine Lab's and the test stand's panels are made of.
+class IToolTip;
+struct FCheckBoxStyle;
+struct FEditableTextBoxStyle;
+struct FScrollBarStyle;
+struct FSliderStyle;
+struct FSpinBoxStyle;
+
+// What the hangar's, the Engine Lab's and the test stand's panels are made of, in the look the menus
+// and the flight HUD have (PlanetSimUi).
 namespace PlanetSimPanel
 {
-	const FLinearColor TextColor(0.88f, 0.94f, 1.0f);
-	const FLinearColor DimColor(0.6f, 0.65f, 0.7f);
-	const FLinearColor WarningColor(1.0f, 0.62f, 0.3f);
-	const FLinearColor ErrorColor(1.0f, 0.36f, 0.3f);
-	const FLinearColor GoodColor(0.45f, 0.85f, 0.5f);
-	const FLinearColor PickedColor(0.4f, 0.72f, 1.0f);
-	const FLinearColor Backdrop(0.01f, 0.015f, 0.03f, 0.82f);
+	const FLinearColor TextColor(0.90f, 0.865f, 0.80f);
+	const FLinearColor DimColor(0.42f, 0.45f, 0.49f);
+	const FLinearColor WarningColor(1.0f, 0.50f, 0.12f);
+	const FLinearColor ErrorColor(1.0f, 0.22f, 0.13f);
+	const FLinearColor GoodColor(0.30f, 0.80f, 0.38f);
+	constexpr float Margin = 16.0f;  // between panels and the screen's edge
+
+	// A panel of that width, round what stands in it.
+	PLANETSIM_API TSharedRef<SWidget> Frame(float Width, TSharedRef<SWidget> Content);
+	PLANETSIM_API TSharedRef<SWidget> Title(const FString& Text);    // a panel's name
+	// A part's, with a line over it and, at its right, something else.
+	PLANETSIM_API TSharedRef<SWidget> Section(const FString& Text, TSharedPtr<SWidget> Right = nullptr);
+	PLANETSIM_API TSharedRef<SWidget> Caption(const FString& Text);
+	// Along the bottom of the screen: what the keys and the mouse do, and over it a message when there is one.
+	struct FHint
+	{
+		FString Key;
+		TFunction<FString()> Does;
+	};
+	constexpr float HintsHigh = 26.0f;
+	PLANETSIM_API TSharedRef<SWidget> Hints(const TArray<FHint>& Keys, TFunction<FString()> Message);
+
+	PLANETSIM_API const FEditableTextBoxStyle& TextBoxStyle();
+	PLANETSIM_API const FSpinBoxStyle& SpinBoxStyle();
+	PLANETSIM_API const FSliderStyle& SliderStyle();
+	PLANETSIM_API const FCheckBoxStyle& CheckStyle();
+	PLANETSIM_API const FScrollBarStyle& BarStyle();
+	PLANETSIM_API TSharedPtr<IToolTip> Tip(const FString& Text);  // none for no text
+	// One choice of several, or something to switch on: lit while it is picked.
+	PLANETSIM_API TSharedRef<SWidget> Choice(const FString& Text, TFunction<bool()> Picked, TFunction<void()> Pick, const FString& Hint = FString());
 
 	PLANETSIM_API FSlateFontInfo Font(int32 Size, bool bBold = false);
+	PLANETSIM_API FSlateFontInfo FigureFont(float Size = 9.5f);
 	PLANETSIM_API TSharedRef<SWidget> Label(const FString& Text, int32 Size = 10, const FLinearColor& Color = TextColor, bool bBold = false);
 	PLANETSIM_API TSharedRef<SWidget> LiveText(TFunction<FString()> Text, int32 Size = 10, const FLinearColor& Color = TextColor, bool bBold = false);
-	PLANETSIM_API TSharedRef<SWidget> Button(const FString& Text, TFunction<void()> Action, TFunction<bool()> Enabled = nullptr, const FString& Tip = FString());
+	PLANETSIM_API TSharedRef<SWidget> Button(const FString& Text, TFunction<void()> Action, TFunction<bool()> Enabled = nullptr, const FString& Hint = FString(),
+		bool bMain = false);  // bMain: the one to press
 	// "Name ........ value", for tables of figures.
-	PLANETSIM_API TSharedRef<SWidget> Figure(const FString& Name, TFunction<FString()> Value, const FString& Tip = FString());
+	PLANETSIM_API TSharedRef<SWidget> Figure(const FString& Name, TFunction<FString()> Value, const FString& Hint = FString());
 }
 
 // One line over one axis, with its name as the title. The value under the mouse is shown.

@@ -56,5 +56,5 @@ private:
 	astro::BodyId FocusedBody = astro::BodyId::Earth;
 	double YawDeg = -90.0;
 	double PitchDeg = 30.0;
-	double DistanceMeters = 3.0e7;
+	double DistanceMeters = 6.0e6;
 };

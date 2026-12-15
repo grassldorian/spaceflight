@@ -1,8 +1,11 @@
 """Builds PlanetSim's planet data from the raw downloads in Data/Raw.
 
-    python -I Tools/Terrain/make_tiles.py [moon] [earth] [coast] [earthcolor] [stars] [mars] [planets] [normals] [climate] [lights]
+    python -I Tools/Terrain/make_tiles.py [moon] [stars] [mars] [planets] [normals]
+    python -I Tools/Terrain/make_tiles.py realearth [earth] [coast] [earthcolor] [climate] [lights]
 
-With no arguments it builds everything. Outputs:
+With no arguments it builds the Moon, the stars, Mars, the planets and their normals. The home
+planet (Earth's place in the game) comes from Tools/PlanetGen/make_planet.py; the real Earth's
+steps would overwrite it, so they run only after 'realearth'. Outputs:
   Data/Terrain/<Body>/heights.r16    6 cube faces x N x N little-endian int16
   Data/Terrain/<Body>/terrain.json   resolution, height scale and offset, probe heights
   Data/Raw/derived/<Body>/*.png      colour face textures, imported into
@@ -417,7 +420,7 @@ def build_mars():
 # as rgb = ((n - r) * 255 + 128) / 255, so flat ground is exactly 128: slopes up to
 # about 30 degrees, twice the precision of a plain object-space normal.
 
-BODY_RADIUS = {'Moon': 1737400.0, 'Earth': 6371000.0, 'Mars': 3389500.0}
+BODY_RADIUS = {'Moon': 1737400.0, 'Earth': 6371000.0, 'Mars': 3389500.0}  # the bodies' own: the data are real
 NORMAL_RESOLUTION = {'Moon': 2048, 'Earth': 1024, 'Mars': 2048}
 
 
@@ -445,6 +448,8 @@ def sample_face(grid, u, v):
 
 def build_normals():
     for body, radius in BODY_RADIUS.items():
+        if body == 'Earth' and not REAL_EARTH:
+            continue  # the home planet's are from Tools/PlanetGen/make_planet.py
         if not os.path.exists(os.path.join(ROOT, 'Data', 'Terrain', body, 'heights.r16')):
             print('no heights for', body)
             continue
@@ -493,9 +498,6 @@ CLIMATE_VERSION = 1
 
 
 def build_climate():
-    import scipy.ndimage as ndimage
-    import scipy.spatial as spatial
-
     heights, n = read_heights('Earth')
     w, h = 360, 180
     land_sum = np.zeros(w * h)
@@ -515,6 +517,16 @@ def build_climate():
     land = (land_sum / count).reshape(h, w)
     # Mean height of the land samples (sea samples add nothing to the sum).
     elevation = (elev_sum / np.maximum(land_sum, 1e-3)).reshape(h, w) * (land > 0.0)
+    write_climate(land, elevation)
+
+
+def write_climate(land, elevation):
+    """The climate file from land fraction and mean land height on the 1 degree grid (row 0 at
+    latitude +89.5). Distances are measured on an Earth-size globe, as WeatherCore expects."""
+    import scipy.ndimage as ndimage
+    import scipy.spatial as spatial
+
+    h, w = land.shape
 
     # Distance to the coast: nearest cell of the other kind, along great circles.
     lats = np.radians(89.5 - np.arange(h))
@@ -605,8 +617,18 @@ def build_stars():
     print('stars', len(rows), 'brightest', min(r[3] for r in rows))
 
 
+REAL_EARTH = False
+
 if __name__ == '__main__':
-    steps = {'moon': build_moon, 'earth': build_earth, 'coast': build_coast, 'earthcolor': build_earth_color, 'stars': build_stars, 'mars': build_mars,
-             'planets': build_planets, 'normals': build_normals, 'climate': build_climate, 'lights': build_lights}
-    for key in (sys.argv[1:] or list(steps)):
+    steps = {'moon': build_moon, 'stars': build_stars, 'mars': build_mars, 'planets': build_planets, 'normals': build_normals}
+    earth_steps = {'earth': build_earth, 'coast': build_coast, 'earthcolor': build_earth_color, 'climate': build_climate, 'lights': build_lights}
+    keys = sys.argv[1:]
+    if keys[:1] == ['realearth']:
+        REAL_EARTH = True
+        steps.update(earth_steps)
+        keys = keys[1:]
+    for key in keys or list(steps):
+        if key not in steps:
+            sys.exit(key + (": the real Earth's step; it would overwrite the home planet, so it needs 'realearth' first"
+                            if key in earth_steps else ': no such step'))
         steps[key]()

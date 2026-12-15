@@ -1,16 +1,10 @@
 #include "UI/Navball.h"
 
-#include "CanvasItem.h"
-#include "Engine/Canvas.h"
-
 #include "UI/HudDraw.h"
+#include "UI/MenuWidgets.h"
 
 namespace NavballPrivate
 {
-	using namespace PlanetSimHud;
-
-	constexpr double CellDeg = 6.0;
-
 	struct FProjector
 	{
 		FVector Right;
@@ -25,7 +19,7 @@ namespace NavballPrivate
 			return FVector(FVector::DotProduct(Direction, Right), FVector::DotProduct(Direction, Up), FVector::DotProduct(Direction, Nose));
 		}
 
-		FVector2D Screen(const FVector& LocalDirection, bool bClampToRim) const
+		FVector2D Screen(const FVector& LocalDirection, bool bClampToRim = false) const
 		{
 			FVector2D Flat(LocalDirection.X, LocalDirection.Y);
 			if (bClampToRim && LocalDirection.Z < 0.0)
@@ -54,242 +48,283 @@ namespace NavballPrivate
 		return P;
 	}
 
-	// Polyline along the sky, drawn only on the front of the ball.
-	void SkyLine(UCanvas* Canvas, const FProjector& P, const FNavVectors& Nav, bool bConstantElevation, double Fixed, const FLinearColor& Color,
-		float Thickness)
+	// Lines and letters fade out towards the rim, where the ball turns away.
+	float RimFade(double Z, double Start = 0.0)
 	{
-		constexpr int32 Steps = 72;
-		bool bHavePrevious = false;
-		FVector2D Previous;
-		for (int32 Index = 0; Index <= Steps; ++Index)
-		{
-			const double Along = bConstantElevation ? 360.0 * Index / Steps : -90.0 + 180.0 * Index / Steps;
-			const FVector Local = P.Local(bConstantElevation ? SkyDirection(Nav, Fixed, Along) : SkyDirection(Nav, Along, Fixed));
-			if (Local.Z <= 0.0)
-			{
-				bHavePrevious = false;
-				continue;
-			}
-			const FVector2D Point = P.Screen(Local, false);
-			if (bHavePrevious)
-			{
-				// Fade lines towards the rim.
-				Line(Canvas, Previous, Point, Color * FLinearColor(1.0f, 1.0f, 1.0f, static_cast<float>(FMath::Clamp(Local.Z * 3.0, 0.0, 1.0))), Thickness);
-			}
-			Previous = Point;
-			bHavePrevious = true;
-		}
+		return static_cast<float>(FMath::Clamp((Z - Start) * 3.5, 0.0, 1.0));
 	}
 
-	enum class EMarker : uint8 { Prograde, Retrograde, Normal, AntiNormal, RadialOut, RadialIn, Maneuver, Target, AntiTarget };
-
-	void DrawMarker(UCanvas* Canvas, const FProjector& P, const FVector& Direction, EMarker Kind, float Scale)
+	// A line along the sky, on the front of the ball.
+	void SkyLine(FHudPaint& Paint, int32 Layer, const FProjector& P, TFunctionRef<FVector(double)> Along, int32 Steps, const FLinearColor& Color, float Thickness)
 	{
-		const FVector Local = P.Local(Direction);
-		if (Local.Z <= 0.02)
+		TArray<FVector2f> Points;
+		TArray<FLinearColor> Colors;
+		auto Finish = [&]() {
+			Paint.Lines(Layer, MoveTemp(Points), MoveTemp(Colors), Thickness);
+			Points.Reset();
+			Colors.Reset();
+		};
+		for (int32 Index = 0; Index <= Steps; ++Index)
 		{
-			return;
+			const FVector Local = P.Local(Along(static_cast<double>(Index) / Steps));
+			if (Local.Z <= 0.0)
+			{
+				Finish();
+				continue;
+			}
+			Points.Add(FVector2f(P.Screen(Local)));
+			Colors.Add(PlanetSimUi::Fade(Color, RimFade(Local.Z)));
 		}
-		const FVector2D C = P.Screen(Local, false);
-		const float R = 8.0f * Scale;
-		const float T = 2.0f * Scale;
-		const FLinearColor Yellow(1.0f, 0.85f, 0.15f);
-		const FLinearColor Magenta(0.85f, 0.35f, 1.0f);
-		const FLinearColor Cyan(0.3f, 0.9f, 1.0f);
-		const FLinearColor Blue(0.25f, 0.55f, 1.0f);
-		const FLinearColor Violet(1.0f, 0.3f, 0.75f);
-		switch (Kind)
+		Finish();
+	}
+
+	// The sphere, lit from the upper left: sky or ground, deeper away from the horizon.
+	void DrawHalf(FHudPaint& Paint, int32 Layer, const FProjector& P, const FNavVectors& Nav, bool bSky)
+	{
+		constexpr int32 Rows = 15, Columns = 60;  // 6 degrees each
+		const FLinearColor Horizon = bSky ? FLinearColor(0.17f, 0.36f, 0.58f) : FLinearColor(0.33f, 0.19f, 0.085f);
+		const FLinearColor Far = bSky ? FLinearColor(0.035f, 0.11f, 0.27f) : FLinearColor(0.085f, 0.045f, 0.022f);
+		const FVector Light = FVector(-0.35, 0.5, 1.0).GetSafeNormal();
+		TArray<FVector2f> Points;
+		TArray<FLinearColor> Colors;
+		TArray<double> Depths;
+		Points.Reserve((Rows + 1) * (Columns + 1));
+		Colors.Reserve(Points.Max());
+		Depths.Reserve(Points.Max());
+		for (int32 Row = 0; Row <= Rows; ++Row)
 		{
-		case EMarker::Prograde:
-			Circle(Canvas, C, R, Yellow, T, 16);
-			Line(Canvas, C + FVector2D(0, -R), C + FVector2D(0, -R * 1.8), Yellow, T);
-			Line(Canvas, C + FVector2D(-R, 0), C + FVector2D(-R * 1.8, 0), Yellow, T);
-			Line(Canvas, C + FVector2D(R, 0), C + FVector2D(R * 1.8, 0), Yellow, T);
-			Circle(Canvas, C, 1.5f * Scale, Yellow, T, 6);
-			break;
-		case EMarker::Retrograde:
-			Circle(Canvas, C, R, Yellow, T, 16);
-			Line(Canvas, C + FVector2D(-R, -R) * 0.6, C + FVector2D(R, R) * 0.6, Yellow, T);
-			Line(Canvas, C + FVector2D(-R, R) * 0.6, C + FVector2D(R, -R) * 0.6, Yellow, T);
-			Line(Canvas, C + FVector2D(0, -R), C + FVector2D(0, -R * 1.8), Yellow, T);
-			break;
-		case EMarker::Normal:
-		case EMarker::AntiNormal:
+			const double Elevation = 90.0 * Row / Rows;
+			const FLinearColor Color = FMath::Lerp(Horizon, Far, FMath::Pow(static_cast<float>(Row) / Rows, 0.65f));
+			for (int32 Column = 0; Column <= Columns; ++Column)
+			{
+				const FVector Local = P.Local(SkyDirection(Nav, bSky ? Elevation : -Elevation, 360.0 * Column / Columns));
+				const FVector Surface = Local.Z < 0.0 ? FVector(Local.X, Local.Y, 0.0).GetSafeNormal() : Local;
+				const float Shade = static_cast<float>(0.30 + 0.80 * FMath::Max(FVector::DotProduct(Surface, Light), 0.0));
+				Points.Add(FVector2f(P.Screen(Local, true)));
+				Colors.Add(FLinearColor(Color.R * Shade, Color.G * Shade, Color.B * Shade, 1.0f));
+				Depths.Add(Local.Z);
+			}
+		}
+		TArray<SlateIndex> Indices;
+		Indices.Reserve(6 * Rows * Columns);
+		for (int32 Row = 0; Row < Rows; ++Row)
 		{
-			const float Sign = Kind == EMarker::Normal ? 1.0f : -1.0f;
-			const FVector2D A = C + FVector2D(0, -R * 1.1f * Sign);
-			const FVector2D B = C + FVector2D(-R, R * 0.7f * Sign);
-			const FVector2D D = C + FVector2D(R, R * 0.7f * Sign);
-			Line(Canvas, A, B, Magenta, T);
-			Line(Canvas, B, D, Magenta, T);
-			Line(Canvas, D, A, Magenta, T);
-			if (Kind == EMarker::AntiNormal)
+			for (int32 Column = 0; Column < Columns; ++Column)
 			{
-				Circle(Canvas, C, 1.5f * Scale, Magenta, T, 6);
+				const int32 A = Row * (Columns + 1) + Column, B = A + 1, C = A + Columns + 1, D = C + 1;
+				if (FMath::Max(FMath::Max(Depths[A], Depths[B]), FMath::Max(Depths[C], Depths[D])) > 0.0)
+				{
+					for (const int32 Corner : {A, B, D, A, D, C})
+					{
+						Indices.Add(static_cast<SlateIndex>(Corner));
+					}
+				}
 			}
-			break;
 		}
-		case EMarker::RadialOut:
-		case EMarker::RadialIn:
-		{
-			Circle(Canvas, C, R * 0.8f, Cyan, T, 16);
-			const float Inner = Kind == EMarker::RadialOut ? R * 0.8f : R * 0.2f;
-			const float Outer = Kind == EMarker::RadialOut ? R * 1.6f : R * 0.8f;
-			for (int32 I = 0; I < 4; ++I)
-			{
-				const double Angle = UE_DOUBLE_PI * 0.25 + UE_DOUBLE_PI * 0.5 * I;
-				const FVector2D Dir(FMath::Cos(Angle), FMath::Sin(Angle));
-				Line(Canvas, C + Dir * Inner, C + Dir * Outer, Cyan, T);
-			}
-			break;
-		}
-		case EMarker::Maneuver:
-			Circle(Canvas, C, R * 1.2f, Blue, T * 1.5f, 20);
-			Circle(Canvas, C, R * 0.5f, Blue, T, 12);
-			break;
-		case EMarker::Target:
-		case EMarker::AntiTarget:
-			OutlineRect(Canvas, C - FVector2D(R, R), FVector2D(2 * R, 2 * R), Violet, T);
-			if (Kind == EMarker::AntiTarget)
-			{
-				Line(Canvas, C - FVector2D(R, R), C + FVector2D(R, R), Violet, T);
-				Line(Canvas, C + FVector2D(-R, R), C + FVector2D(R, -R), Violet, T);
-			}
-			else
-			{
-				Circle(Canvas, C, 1.5f * Scale, Violet, T, 6);
-			}
-			break;
-		}
+		Paint.Mesh(Layer, MoveTemp(Points), MoveTemp(Colors), MoveTemp(Indices));
 	}
 }
 
 void PlanetSimNavball::NoseAngles(const FInput& Input, double& OutHeading, double& OutPitch)
 {
 	const FVector Nose = Input.Attitude.GetUpVector();
-	OutPitch = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(Nose, Input.Nav.Up), -1.0, 1.0)));
-	OutHeading = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Nose, Input.Nav.East), FVector::DotProduct(Nose, Input.Nav.North)));
+	const double Rise = FMath::Clamp(FVector::DotProduct(Nose, Input.Nav.Up), -1.0, 1.0);
+	OutPitch = FMath::RadiansToDegrees(FMath::Asin(Rise));
+	// A craft on its pad sways by up to a tenth of a degree while it settles: none of that gets into the heading.
+	const FVector Lean = Nose - Input.Nav.Up * Rise;
+	const double Own = FMath::SmoothStep(0.2, 1.0, FMath::RadiansToDegrees(FMath::Asin(FMath::Min(Lean.Size(), 1.0))));
+	const FVector Level = Lean.GetSafeNormal() * Own + FVector::VectorPlaneProject(Input.Attitude.GetForwardVector(), Input.Nav.Up).GetSafeNormal() * (1.0 - Own);
+	OutHeading = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Level, Input.Nav.East), FVector::DotProduct(Level, Input.Nav.North)));
 	if (OutHeading < 0.0)
 	{
 		OutHeading += 360.0;
 	}
 }
 
-void PlanetSimNavball::Draw(UCanvas* Canvas, const FInput& Input)
+float PlanetSimNavball::VelocityOpacity(const FNavVectors& Nav)
+{
+	// On the ground a craft at rest is never quite still: it settles at up to 0.2 m/s and then trembles at some mm/s,
+	// in any direction. Beside a docking target, slower speeds than that are real.
+	const bool bGround = Nav.Mode == ENavSpeedMode::Surface;
+	return static_cast<float>(FMath::SmoothStep(bGround ? 0.3 : 0.01, bGround ? 0.6 : 0.03, FMath::Abs(Nav.Speed)));
+}
+
+FLinearColor PlanetSimNavball::MarkerColor(EMarker Kind)
+{
+	switch (Kind)
+	{
+	case EMarker::Prograde:
+	case EMarker::Retrograde: return FLinearColor(0.95f, 0.76f, 0.12f);
+	case EMarker::Normal:
+	case EMarker::AntiNormal: return FLinearColor(0.72f, 0.33f, 0.95f);
+	case EMarker::RadialOut:
+	case EMarker::RadialIn: return FLinearColor(0.20f, 0.80f, 0.88f);
+	case EMarker::Maneuver: return FLinearColor(0.25f, 0.55f, 1.0f);
+	case EMarker::Target:
+	case EMarker::AntiTarget: return FLinearColor(1.0f, 0.30f, 0.62f);
+	default: return PlanetSimUi::Ink;
+	}
+}
+
+void PlanetSimNavball::DrawMarker(FHudPaint& Paint, int32 Layer, EMarker Kind, const FVector2D& C, float R, const FLinearColor& Color, float T)
+{
+	auto Point = [&C, R](double X, double Y) { return FVector2f(C + FVector2D(X, Y) * R); };
+	auto Line = [&](double AX, double AY, double BX, double BY) { Paint.Lines(Layer, {Point(AX, AY), Point(BX, BY)}, Color, T); };
+	auto Dot = [&]() { Paint.Circle(Layer, C, 0.1f * R, Color, 0.24f * R); };
+	switch (Kind)
+	{
+	case EMarker::Prograde:
+		Paint.Circle(Layer, C, R, Color, T);
+		Line(0.0, -1.0, 0.0, -1.8);
+		Line(-1.0, 0.0, -1.8, 0.0);
+		Line(1.0, 0.0, 1.8, 0.0);
+		Dot();
+		break;
+	case EMarker::Retrograde:
+		Paint.Circle(Layer, C, R, Color, T);
+		Line(-0.7, -0.7, 0.7, 0.7);
+		Line(-0.7, 0.7, 0.7, -0.7);
+		Line(0.0, -1.0, 0.0, -1.8);
+		break;
+	case EMarker::Normal:
+	case EMarker::AntiNormal:
+	{
+		const double Sign = Kind == EMarker::Normal ? 1.0 : -1.0;
+		Paint.Lines(Layer, {Point(0.0, -1.15 * Sign), Point(1.05, 0.7 * Sign), Point(-1.05, 0.7 * Sign), Point(0.0, -1.15 * Sign)}, Color, T);
+		if (Kind == EMarker::AntiNormal)
+		{
+			Dot();
+		}
+		break;
+	}
+	case EMarker::RadialOut:
+	case EMarker::RadialIn:
+	{
+		Paint.Circle(Layer, C, 0.8f * R, Color, T);
+		const double Inner = Kind == EMarker::RadialOut ? 0.8 : 0.25, Outer = Kind == EMarker::RadialOut ? 1.55 : 0.8;
+		for (const FVector2D& Corner : {FVector2D(1.0, 1.0), FVector2D(-1.0, 1.0), FVector2D(-1.0, -1.0), FVector2D(1.0, -1.0)})
+		{
+			const FVector2D Way = Corner * UE_DOUBLE_INV_SQRT_2;
+			Line(Way.X * Inner, Way.Y * Inner, Way.X * Outer, Way.Y * Outer);
+		}
+		break;
+	}
+	case EMarker::Maneuver:
+		Paint.Circle(Layer, C, 1.2f * R, Color, 1.4f * T);
+		Paint.Circle(Layer, C, 0.5f * R, Color, T);
+		break;
+	case EMarker::Target:
+	case EMarker::AntiTarget:
+		Paint.Lines(Layer, {Point(-1.0, -1.0), Point(1.0, -1.0), Point(1.0, 1.0), Point(-1.0, 1.0), Point(-1.0, -1.0)}, Color, T);
+		if (Kind == EMarker::AntiTarget)
+		{
+			Line(-1.0, -1.0, 1.0, 1.0);
+			Line(-1.0, 1.0, 1.0, -1.0);
+		}
+		else
+		{
+			Dot();
+		}
+		break;
+	case EMarker::Nose:
+		Paint.Lines(Layer, {Point(-1.0, 0.0), Point(-0.36, 0.0), Point(0.0, 0.34), Point(0.36, 0.0), Point(1.0, 0.0)}, Color, T);
+		break;
+	}
+}
+
+void PlanetSimNavball::Draw(FHudPaint& Paint, int32 Layer, const FInput& Input)
 {
 	using namespace NavballPrivate;
+	using namespace PlanetSimUi;
 	const FProjector P = MakeProjector(Input);
 	const FNavVectors& Nav = Input.Nav;
-	const float S = Input.Scale;
+	const int32 Ball = Layer, Print = Layer + 1, Letters = Layer + 2, Markers = Layer + 3, Rim = Layer + 5, Nose = Layer + 6;
 
-	// Backing disc, then the sphere as shaded quads (sky above the horizon, ground below).
-	TArray<FCanvasUVTri> Triangles;
-	Triangles.Reserve(2 * static_cast<int32>(180.0 / CellDeg) * static_cast<int32>(360.0 / CellDeg));
-	const FLinearColor Sky(0.16f, 0.42f, 0.78f);
-	const FLinearColor Ground(0.42f, 0.27f, 0.12f);
-	for (double Elevation = -90.0; Elevation < 90.0 - 1e-6; Elevation += CellDeg)
+	DrawHalf(Paint, Ball, P, Nav, true);
+	DrawHalf(Paint, Ball, P, Nav, false);
+
+	// Headings and pitches every 30 degrees, the horizon, and ticks every 10 on the headings' lines.
+	for (int32 Heading = 0; Heading < 360; Heading += 30)
 	{
-		for (double Heading = 0.0; Heading < 360.0 - 1e-6; Heading += CellDeg)
+		const FLinearColor Color = Fade(FLinearColor::White, Heading % 90 == 0 ? 0.42f : 0.2f);
+		SkyLine(Paint, Print, P, [&](double T) { return SkyDirection(Nav, -90.0 + 180.0 * T, Heading); }, 36, Color, 1.0f);
+		for (int32 Elevation = -80; Elevation <= 80; Elevation += 10)
 		{
-			const FVector L00 = P.Local(SkyDirection(Nav, Elevation, Heading));
-			const FVector L10 = P.Local(SkyDirection(Nav, Elevation + CellDeg, Heading));
-			const FVector L01 = P.Local(SkyDirection(Nav, Elevation, Heading + CellDeg));
-			const FVector L11 = P.Local(SkyDirection(Nav, Elevation + CellDeg, Heading + CellDeg));
-			const double CentreZ = P.Local(SkyDirection(Nav, Elevation + 0.5 * CellDeg, Heading + 0.5 * CellDeg)).Z;
-			if (FMath::Max(FMath::Max(L00.Z, L10.Z), FMath::Max(L01.Z, L11.Z)) <= 0.0)
+			if (Elevation % 30 == 0 || (FMath::Abs(Elevation) > 60 && Heading % 90 != 0))
 			{
 				continue;
 			}
-			const bool bSky = Elevation + 0.5 * CellDeg > 0.0;
-			// Alternate cells slightly so the rotation reads clearly.
-			const bool bChecker = (FMath::FloorToInt32(Elevation / 30.0) + FMath::FloorToInt32(Heading / 30.0)) % 2 == 0;
-			const float Shade = static_cast<float>(0.45 + 0.55 * FMath::Clamp(CentreZ, 0.0, 1.0)) * (bChecker ? 1.0f : 0.92f);
-			const FLinearColor Color = (bSky ? Sky : Ground) * Shade;
-			FCanvasUVTri A, B;
-			A.V0_Pos = P.Screen(L00, true);
-			A.V1_Pos = P.Screen(L10, true);
-			A.V2_Pos = P.Screen(L11, true);
-			B.V0_Pos = A.V0_Pos;
-			B.V1_Pos = A.V2_Pos;
-			B.V2_Pos = P.Screen(L01, true);
-			A.V0_Color = A.V1_Color = A.V2_Color = Color;
-			B.V0_Color = B.V1_Color = B.V2_Color = Color;
-			Triangles.Add(A);
-			Triangles.Add(B);
+			const double Half = 2.6 / FMath::Cos(FMath::DegreesToRadians(static_cast<double>(Elevation)));
+			SkyLine(Paint, Print, P, [&](double T) { return SkyDirection(Nav, Elevation, Heading + Half * (2.0 * T - 1.0)); }, 1, Fade(FLinearColor::White, 0.5f), 1.0f);
 		}
 	}
-	FCanvasTriangleItem Ball(Triangles, GWhiteTexture);
-	Ball.BlendMode = SE_BLEND_Opaque;
-	Canvas->DrawItem(Ball);
-
-	// Pitch ladder, horizon and heading lines.
-	for (int32 Elevation = -80; Elevation <= 80; Elevation += 10)
+	for (const int32 Elevation : {-60, -30, 30, 60})
 	{
-		if (Elevation != 0)
-		{
-			SkyLine(Canvas, P, Nav, true, Elevation, FLinearColor(1.0f, 1.0f, 1.0f, 0.35f), 1.0f * S);
-		}
+		SkyLine(Paint, Print, P, [&](double T) { return SkyDirection(Nav, Elevation, 360.0 * T); }, 60, Fade(FLinearColor::White, 0.3f), 1.0f);
 	}
-	SkyLine(Canvas, P, Nav, true, 0.0, FLinearColor(1.0f, 1.0f, 1.0f, 0.95f), 2.5f * S);
-	for (int32 Heading = 0; Heading < 360; Heading += 30)
-	{
-		SkyLine(Canvas, P, Nav, false, Heading, FLinearColor(1.0f, 1.0f, 1.0f, Heading % 90 == 0 ? 0.6f : 0.3f), 1.0f * S);
-	}
+	SkyLine(Paint, Print, P, [&](double T) { return SkyDirection(Nav, 0.0, 360.0 * T); }, 72, Fade(Ink, 0.95f), 2.0f);
 
-	// Labels: headings on the horizon, pitch on the meridian under the nose.
-	double NoseHeading = 0.0, NosePitch = 0.0;
-	NoseAngles(Input, NoseHeading, NosePitch);
-	const float LabelScale = 0.9f * S;
+	// Headings under the horizon; pitches beside some of the crossings, always the same ones (beside the
+	// nose's own heading they would all swing round with it when it points straight up).
+	static const FSlateFontInfo LetterFont = [] {
+		FSlateFontInfo Font = PlanetSimUi::Font(EFace::FiguresStrong, 8.5f);
+		Font.OutlineSettings = FFontOutlineSettings(1, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+		return Font;
+	}();
 	for (int32 Heading = 0; Heading < 360; Heading += 30)
 	{
 		const FVector Local = P.Local(SkyDirection(Nav, 0.0, Heading));
-		if (Local.Z > 0.25)
+		if (const float Shown = RimFade(Local.Z, 0.2); Shown > 0.0f)
 		{
-			const FString Label = Heading == 0 ? TEXT("N") : Heading == 90 ? TEXT("E") : Heading == 180 ? TEXT("S") : Heading == 270 ? TEXT("W")
-																												   : FString::FromInt(Heading);
-			const FVector2D At = P.Screen(Local, false);
-			Text(Canvas, Label, At + FVector2D(0.0, 3.0 * S), FLinearColor::White, LabelScale, 0.5f);
+			const FString Label = Heading == 0 ? TEXT("N") : Heading == 90 ? TEXT("E") : Heading == 180 ? TEXT("S") : Heading == 270 ? TEXT("W") : FString::Printf(TEXT("%03d"), Heading);
+			Paint.Text(Letters, Label, P.Screen(Local) + FVector2D(0.0, 14.0), LetterFont, Fade(Ink, Shown), 0.5);
 		}
 	}
-	for (int32 Elevation = -60; Elevation <= 60; Elevation += 30)
+	for (const int32 Elevation : {-60, -30, 30, 60})
 	{
-		if (Elevation == 0)
+		for (int32 Heading = FMath::Abs(Elevation) == 60 ? 90 : 30; Heading < 360; Heading += FMath::Abs(Elevation) == 60 ? 180 : 60)
 		{
-			continue;
-		}
-		const FVector Local = P.Local(SkyDirection(Nav, Elevation, NoseHeading));
-		if (Local.Z > 0.3)
-		{
-			Text(Canvas, FString::FromInt(Elevation), P.Screen(Local, false) + FVector2D(4.0 * S, -14.0 * S), FLinearColor(1, 1, 1, 0.8f),
-				LabelScale);
+			const FVector Local = P.Local(SkyDirection(Nav, Elevation, Heading));
+			if (const float Shown = RimFade(Local.Z, 0.25); Shown > 0.0f)
+			{
+				Paint.Text(Letters, FString::FromInt(FMath::Abs(Elevation)), P.Screen(Local) + FVector2D(5.0, -4.0), LetterFont, Fade(Ink, 0.8f * Shown));
+			}
 		}
 	}
 
 	// Markers.
-	DrawMarker(Canvas, P, Nav.Prograde, EMarker::Prograde, S);
-	DrawMarker(Canvas, P, -Nav.Prograde, EMarker::Retrograde, S);
-	DrawMarker(Canvas, P, Nav.Normal, EMarker::Normal, S);
-	DrawMarker(Canvas, P, -Nav.Normal, EMarker::AntiNormal, S);
-	DrawMarker(Canvas, P, Nav.RadialOut, EMarker::RadialOut, S);
-	DrawMarker(Canvas, P, -Nav.RadialOut, EMarker::RadialIn, S);
+	auto Mark = [&](const FVector& Direction, EMarker Kind, float Opacity = 1.0f) {
+		const FVector Local = P.Local(Direction);
+		// (What is square to the nose, as prograde is when the nose points up from an orbit, sits on the rim.)
+		const float Shown = Opacity * static_cast<float>(FMath::Clamp((Local.Z + 0.07) * 20.0, 0.0, 1.0));
+		if (Shown > 0.0f)
+		{
+			const FVector2D At = Input.Centre + (P.Screen(Local, true) - Input.Centre) * 0.955;
+			DrawMarker(Paint, Markers, Kind, At, 7.5f, FLinearColor(0.0f, 0.0f, 0.0f, 0.45f * Shown), 3.8f);
+			DrawMarker(Paint, Markers + 1, Kind, At, 7.5f, Fade(MarkerColor(Kind), Shown), 1.8f);
+		}
+	};
+	const float Moving = VelocityOpacity(Nav);
+	Mark(Nav.Normal, EMarker::Normal);
+	Mark(-Nav.Normal, EMarker::AntiNormal);
+	Mark(Nav.RadialOut, EMarker::RadialOut);
+	Mark(-Nav.RadialOut, EMarker::RadialIn);
+	Mark(Nav.Prograde, EMarker::Prograde, Moving);
+	Mark(-Nav.Prograde, EMarker::Retrograde, Moving);
 	if (Nav.bHasTarget)
 	{
-		DrawMarker(Canvas, P, Nav.Target, EMarker::Target, S);
-		DrawMarker(Canvas, P, -Nav.Target, EMarker::AntiTarget, S);
+		Mark(Nav.Target, EMarker::Target);
+		Mark(-Nav.Target, EMarker::AntiTarget);
 	}
 	if (Nav.bHasManeuver)
 	{
-		DrawMarker(Canvas, P, Nav.Maneuver, EMarker::Maneuver, S);
+		Mark(Nav.Maneuver, EMarker::Maneuver);
 	}
 
 	// Rim and the fixed nose mark.
-	Circle(Canvas, Input.Centre, Input.Radius + 2.0f * S, FLinearColor(0.08f, 0.08f, 0.09f), 5.0f * S, 64);
-	const FLinearColor Orange(1.0f, 0.55f, 0.1f);
-	const FVector2D C = Input.Centre;
-	const float W = 22.0f * S;
-	Line(Canvas, C + FVector2D(-W, 0), C + FVector2D(-W * 0.4f, 0), Orange, 3.0f * S);
-	Line(Canvas, C + FVector2D(-W * 0.4f, 0), C + FVector2D(0, W * 0.35f), Orange, 3.0f * S);
-	Line(Canvas, C + FVector2D(0, W * 0.35f), C + FVector2D(W * 0.4f, 0), Orange, 3.0f * S);
-	Line(Canvas, C + FVector2D(W * 0.4f, 0), C + FVector2D(W, 0), Orange, 3.0f * S);
-	Circle(Canvas, C, 2.0f * S, Orange, 2.0f * S, 8);
+	Paint.Circle(Rim, Input.Centre, Input.Radius + 2.0f, FLinearColor(0.008f, 0.010f, 0.013f), 5.0f);
+	Paint.Circle(Rim, Input.Centre, Input.Radius + 4.5f, FLinearColor(1.0f, 1.0f, 1.0f, 0.16f), 1.0f);
+	DrawMarker(Paint, Nose, EMarker::Nose, Input.Centre, 24.0f, FLinearColor(0.0f, 0.0f, 0.0f, 0.55f), 5.0f);
+	DrawMarker(Paint, Nose + 1, EMarker::Nose, Input.Centre, 24.0f, Accent, 2.6f);
+	Paint.Circle(Nose + 1, Input.Centre, 1.0f, Accent, 2.4f);
 }

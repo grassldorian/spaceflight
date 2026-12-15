@@ -122,7 +122,7 @@ ReentryResult Reentry(const PartCatalog& catalog, bool bShield, double speed, do
     VesselModel model(catalog, Capsule(catalog, bShield));
     const std::vector<DragCube> cubes = ComputeVesselDragCubes(model);
     const astro::BodyInfo& earth = astro::GetBody(astro::BodyId::Earth);
-    double r = earth.meanRadius + 120e3;
+    double r = earth.meanRadius + 120e3 * astro::kAirScale;
     double x = 0.0;  // downrange angle not needed; track radial and horizontal speed
     const double gamma = flightPathDeg * astro::kDegToRad;
     double vr = speed * std::sin(gamma);
@@ -131,7 +131,7 @@ ReentryResult Reentry(const PartCatalog& catalog, bool bShield, double speed, do
     const double dt = 0.05;
     for (int step = 0; step < 200000 && r > earth.meanRadius; ++step) {
         const double altitude = r - earth.meanRadius;
-        const astro::AtmosphereSample air = astro::SampleUS76(altitude);
+        const astro::AtmosphereSample air = astro::SampleAtmosphere(earth, altitude);
         const double v = std::sqrt(vr * vr + vt * vt);
         AeroEnvironment env;
         env.airVelocity = {0.0, 0.0, -v};  // moving bottom first
@@ -260,7 +260,7 @@ ASTRO_TEST("Aero/drag force is q * CdA * Mach factor against the motion") {
 
 ASTRO_TEST("Aero/LEO reentry: the heat shield saves the capsule, without it the capsule burns up") {
     const PartCatalog catalog = CapsuleCatalog();
-    const ReentryResult shielded = Reentry(catalog, true, 7800.0, -1.2);
+    const ReentryResult shielded = Reentry(catalog, true, 3415.0, -2.2);
     std::printf("LEO with shield: peak %.1f g, q %.1f kPa, pod %.0f K, shield %.0f K, ablator %.1f kg, final %.1f m/s\n", shielded.peakG,
                 shielded.peakDynamicPressure / 1000.0, shielded.peakPodTemperature, shielded.peakShieldTemperature, shielded.ablatorUsed,
                 shielded.finalSpeed);
@@ -269,23 +269,23 @@ ASTRO_TEST("Aero/LEO reentry: the heat shield saves the capsule, without it the 
     ASTRO_CHECK(shielded.peakG > 3.0 && shielded.peakG < 12.0);
     ASTRO_CHECK(shielded.finalSpeed < 12.0);  // under the parachute at sea level
 
-    const ReentryResult bare = Reentry(catalog, false, 7800.0, -1.2);
+    const ReentryResult bare = Reentry(catalog, false, 3415.0, -2.2);
     std::printf("LEO without shield: destroyed %d at %.1f km, pod peak %.0f K\n", bare.podDestroyed ? 1 : 0, bare.destroyedAltitude / 1000.0,
                 bare.peakPodTemperature);
     ASTRO_CHECK(bare.podDestroyed);
-    ASTRO_CHECK(bare.destroyedAltitude > 40e3 && bare.destroyedAltitude < 90e3);
+    ASTRO_CHECK(bare.destroyedAltitude > 26e3 && bare.destroyedAltitude < 60e3);
 }
 
-ASTRO_TEST("Aero/11 km/s lunar return: survives with the shield, burns up without") {
+ASTRO_TEST("Aero/lunar return at 4.9 km/s: survives with the shield, burns up without") {
     const PartCatalog catalog = CapsuleCatalog();
-    const ReentryResult shielded = Reentry(catalog, true, 11000.0, -6.0);
+    const ReentryResult shielded = Reentry(catalog, true, 4840.0, -10.5);
     std::printf("Lunar return with shield: peak %.1f g, pod %.0f K, shield %.0f K, ablator %.1f kg, final %.1f m/s\n", shielded.peakG,
                 shielded.peakPodTemperature, shielded.peakShieldTemperature, shielded.ablatorUsed, shielded.finalSpeed);
     ASTRO_CHECK(!shielded.podDestroyed);
     ASTRO_CHECK(shielded.ablatorUsed > shielded.ablatorUsed * 0.0 + 5.0);
     ASTRO_CHECK(shielded.peakShieldTemperature < 3300.0);
 
-    const ReentryResult bare = Reentry(catalog, false, 11000.0, -6.0);
+    const ReentryResult bare = Reentry(catalog, false, 4840.0, -10.5);
     std::printf("Lunar return without shield: destroyed %d at %.1f km\n", bare.podDestroyed ? 1 : 0, bare.destroyedAltitude / 1000.0);
     ASTRO_CHECK(bare.podDestroyed);
 }
@@ -382,9 +382,10 @@ ASTRO_TEST("Aero/a Mars entry behind a 9 m aeroshell slows to parachute speed") 
     const std::vector<DragCube> cubes = ComputeVesselDragCubes(model);
     const astro::BodyInfo& mars = astro::GetBody(astro::BodyId::Mars);
     const double ground = -3700.0;  // northern plains
-    double r = mars.meanRadius + 125e3;
-    const double gamma = -11.0 * astro::kDegToRad;
-    double vr = 5750.0 * std::sin(gamma), vt = 5750.0 * std::cos(gamma);
+    double r = mars.meanRadius + 125e3 * astro::kAirScale;
+    const double gamma = -19.0 * astro::kDegToRad;
+    const double speed = 2500.0;
+    double vr = speed * std::sin(gamma), vt = speed * std::cos(gamma);
     double speedAt12 = 0.0, speedAt8 = 0.0, peakG = 0.0, peakShield = 0.0;
     const double dt = 0.05;
     for (int step = 0; step < 400000 && r > mars.meanRadius + ground; ++step) {
@@ -419,5 +420,5 @@ ASTRO_TEST("Aero/a Mars entry behind a 9 m aeroshell slows to parachute speed") 
     std::printf("Mars entry: %.0f m/s at 12 km above the ground, %.0f m/s at 8 km, %.0f m/s at the ground; peak %.1f g, shield %.0f K\n", speedAt12,
                 speedAt8, std::sqrt(vr * vr + vt * vt), peakG, peakShield);
     ASTRO_CHECK(speedAt8 < 600.0);   // inside the supersonic parachute's envelope by then
-    ASTRO_CHECK(peakG > 3.0 && peakG < 20.0);
+    ASTRO_CHECK(peakG > 1.2 && peakG < 20.0);
 }

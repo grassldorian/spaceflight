@@ -63,6 +63,171 @@ namespace VesselDataPrivate
 		return true;
 	}
 
+	FString ReadName(const TSharedPtr<FJsonObject>& Json, const TCHAR* Field)
+	{
+		FString Text;
+		Json->TryGetStringField(Field, Text);
+		return Text;
+	}
+
+	// Calls Read for every object in an array, if it is there.
+	void ForEachObject(const TSharedPtr<FJsonObject>& Json, const TCHAR* Field, TFunctionRef<void(const TSharedPtr<FJsonObject>&)> Read)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+		if (Json->TryGetArrayField(Field, Values))
+		{
+			for (const TSharedPtr<FJsonValue>& Value : *Values)
+			{
+				const TSharedPtr<FJsonObject>* Object = nullptr;
+				if (Value->TryGetObject(Object))
+				{
+					Read(*Object);
+				}
+			}
+		}
+	}
+
+	vessel::MassLump ReadLump(const TSharedPtr<FJsonObject>& Json)
+	{
+		return {ReadNumber(Json, TEXT("mass")), ReadVec3(Json, TEXT("position")), ReadVec3(Json, TEXT("size"))};
+	}
+
+	// Wings, wheels and jet of a plane (Vessel/Airframe.h); lengths in part space.
+	bool ParseAirframe(const TSharedPtr<FJsonObject>& Json, vessel::AirframeModule& Frame, FString& OutError)
+	{
+		static const TMap<FString, vessel::ControlKind> Kinds = {{TEXT("elevator"), vessel::ControlKind::Elevator}, {TEXT("aileron"), vessel::ControlKind::Aileron},
+			{TEXT("flap"), vessel::ControlKind::Flap}, {TEXT("slat"), vessel::ControlKind::Slat}, {TEXT("rudder"), vessel::ControlKind::Rudder}};
+		bool bKnown = true;
+		ForEachObject(Json, TEXT("wings"), [&](const TSharedPtr<FJsonObject>& Each) {
+			vessel::WingModule Wing;
+			Wing.name = TCHAR_TO_UTF8(*ReadName(Each, TEXT("name")));
+			Wing.root = ReadVec3(Each, TEXT("root"));
+			Wing.tip = ReadVec3(Each, TEXT("tip"));
+			Wing.rootChord = ReadNumber(Each, TEXT("rootChord"), Wing.rootChord);
+			Wing.tipChord = ReadNumber(Each, TEXT("tipChord"), Wing.tipChord);
+			Wing.strips = FMath::Clamp(static_cast<int>(ReadNumber(Each, TEXT("strips"), Wing.strips)), 1, 24);
+			Each->TryGetBoolField(TEXT("mirrored"), Wing.mirrored);
+			Wing.maxLift = ReadNumber(Each, TEXT("maxLift"), Wing.maxLift);
+			Wing.friction = ReadNumber(Each, TEXT("friction"), Wing.friction);
+			ForEachObject(Each, TEXT("controls"), [&](const TSharedPtr<FJsonObject>& Control) {
+				const FString Kind = ReadName(Control, TEXT("kind"));
+				const vessel::ControlKind* Found = Kinds.Find(Kind);
+				if (!Found)
+				{
+					OutError = FString::Printf(TEXT("unknown control surface '%s'"), *Kind);
+					bKnown = false;
+					return;
+				}
+				vessel::ControlSurface Surface;
+				Surface.kind = *Found;
+				Surface.from = ReadNumber(Control, TEXT("from"), Surface.from);
+				Surface.to = ReadNumber(Control, TEXT("to"), Surface.to);
+				Surface.chord = ReadNumber(Control, TEXT("chord"), Surface.chord);
+				Surface.up = ReadNumber(Control, TEXT("up"), Surface.up);
+				Surface.down = ReadNumber(Control, TEXT("down"), Surface.down);
+				Surface.rate = ReadNumber(Control, TEXT("rate"), Surface.rate);
+				Surface.rollShare = ReadNumber(Control, TEXT("rollShare"));
+				Surface.flapShare = ReadNumber(Control, TEXT("flapShare"));
+				Wing.controls.push_back(Surface);
+			});
+			Frame.wings.push_back(Wing);
+		});
+		ForEachObject(Json, TEXT("wheels"), [&](const TSharedPtr<FJsonObject>& Each) {
+			vessel::WheelModule Wheel;
+			Wheel.name = TCHAR_TO_UTF8(*ReadName(Each, TEXT("name")));
+			Wheel.contact = ReadVec3(Each, TEXT("contact"));
+			Each->TryGetBoolField(TEXT("mirrored"), Wheel.mirrored);
+			Wheel.load = ReadNumber(Each, TEXT("load"), Wheel.load);
+			Wheel.give = ReadNumber(Each, TEXT("give"), Wheel.give);
+			Wheel.travel = ReadNumber(Each, TEXT("travel"), Wheel.travel);
+			Wheel.damping = ReadNumber(Each, TEXT("damping"), Wheel.damping);
+			Wheel.radius = ReadNumber(Each, TEXT("radius"), Wheel.radius);
+			Wheel.steer = ReadNumber(Each, TEXT("steer"));
+			Wheel.brake = ReadNumber(Each, TEXT("brake"));
+			Wheel.breakSpeed = ReadNumber(Each, TEXT("breakSpeed"), Wheel.breakSpeed);
+			Wheel.foldPoint = ReadVec3(Each, TEXT("foldPoint"));
+			Wheel.foldAxis = ReadVec3(Each, TEXT("foldAxis"));
+			Wheel.foldAngle = ReadNumber(Each, TEXT("foldAngle"));
+			Wheel.slide = ReadVec3(Each, TEXT("slide"), Wheel.slide);
+			Frame.wheels.push_back(Wheel);
+		});
+		ForEachObject(Json, TEXT("doors"), [&](const TSharedPtr<FJsonObject>& Each) {
+			vessel::GearDoor Door;
+			Door.name = TCHAR_TO_UTF8(*ReadName(Each, TEXT("name")));
+			Door.point = ReadVec3(Each, TEXT("point"));
+			Door.axis = ReadVec3(Each, TEXT("axis"));
+			Door.angle = ReadNumber(Each, TEXT("angle"), Door.angle);
+			Each->TryGetBoolField(TEXT("mirrored"), Door.mirrored);
+			Frame.doors.push_back(Door);
+		});
+		ForEachObject(Json, TEXT("masses"), [&](const TSharedPtr<FJsonObject>& Each) { Frame.masses.push_back(ReadLump(Each)); });
+		const TSharedPtr<FJsonObject>* Fuel = nullptr;
+		if (Json->TryGetObjectField(TEXT("fuel"), Fuel))
+		{
+			Frame.fuel = ReadLump(*Fuel);
+		}
+		const TSharedPtr<FJsonObject>* Jet = nullptr;
+		if (Json->TryGetObjectField(TEXT("jet"), Jet))
+		{
+			vessel::JetModule Module;
+			Module.dryThrust = ReadNumber(*Jet, TEXT("dryThrust"));
+			Module.reheatThrust = ReadNumber(*Jet, TEXT("reheatThrust"), Module.dryThrust);
+			Module.idle = ReadNumber(*Jet, TEXT("idle"), Module.idle);
+			Module.dryUse = ReadNumber(*Jet, TEXT("dryUse"), Module.dryUse);
+			Module.reheatUse = ReadNumber(*Jet, TEXT("reheatUse"), Module.reheatUse);
+			Module.spoolTime = ReadNumber(*Jet, TEXT("spoolTime"), Module.spoolTime);
+			Module.bestRatio = ReadNumber(*Jet, TEXT("bestRatio"), Module.bestRatio);
+			Module.point = ReadVec3(*Jet, TEXT("point"));
+			Module.nozzleRadius = ReadNumber(*Jet, TEXT("nozzleRadius"), Module.nozzleRadius);
+			Frame.jet = Module;
+		}
+		if (Json->HasField(TEXT("eye")))
+		{
+			Frame.eye = ReadVec3(Json, TEXT("eye"));
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Hud = nullptr;
+		if (Json->TryGetArrayField(TEXT("hud"), Hud) && Hud->Num() == 4)
+		{
+			for (const TSharedPtr<FJsonValue>& Corner : *Hud)
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Xyz = nullptr;
+				if (Corner->TryGetArray(Xyz) && Xyz->Num() == 3)
+				{
+					Frame.hud.emplace_back((*Xyz)[0]->AsNumber(), (*Xyz)[1]->AsNumber(), (*Xyz)[2]->AsNumber());
+				}
+			}
+			if (Frame.hud.size() != 4)
+			{
+				Frame.hud.clear();
+			}
+		}
+		Frame.dragArea = ReadNumber(Json, TEXT("dragArea"), Frame.dragArea);
+		Frame.sideArea = ReadNumber(Json, TEXT("sideArea"), Frame.sideArea);
+		Frame.topArea = ReadNumber(Json, TEXT("topArea"), Frame.topArea);
+		Frame.pitchVolume = ReadNumber(Json, TEXT("pitchVolume"), Frame.pitchVolume);
+		Frame.yawVolume = ReadNumber(Json, TEXT("yawVolume"), Frame.yawVolume);
+		Frame.gearDragArea = ReadNumber(Json, TEXT("gearDragArea"), Frame.gearDragArea);
+		Frame.brakeDragArea = ReadNumber(Json, TEXT("brakeDragArea"), Frame.brakeDragArea);
+		Frame.gearTime = ReadNumber(Json, TEXT("gearTime"), Frame.gearTime);
+		Frame.maxLoad = ReadNumber(Json, TEXT("maxLoad"), Frame.maxLoad);
+		Frame.minLoad = ReadNumber(Json, TEXT("minLoad"), Frame.minLoad);
+		Frame.maxAngle = ReadNumber(Json, TEXT("maxAngle"), Frame.maxAngle);
+		Frame.rollRate = ReadNumber(Json, TEXT("rollRate"), Frame.rollRate);
+		const TArray<TSharedPtr<FJsonValue>>* Contacts = nullptr;
+		if (Json->TryGetArrayField(TEXT("contacts"), Contacts))
+		{
+			for (const TSharedPtr<FJsonValue>& Contact : *Contacts)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& At = Contact->AsArray();
+				if (At.Num() == 3)
+				{
+					Frame.contacts.push_back({At[0]->AsNumber(), At[1]->AsNumber(), At[2]->AsNumber()});
+				}
+			}
+		}
+		return bKnown;
+	}
+
 	bool ParsePart(const TSharedPtr<FJsonObject>& Json, vessel::PartDefinition& Part, FString& OutError)
 	{
 		Part.id = TCHAR_TO_UTF8(*Json->GetStringField(TEXT("id")));
@@ -222,6 +387,17 @@ namespace VesselDataPrivate
 			Module.travel = ReadNumber(*Leg, TEXT("travel"), Module.travel);
 			Module.moveTime = ReadNumber(*Leg, TEXT("moveTime"), Module.moveTime);
 			Part.leg = Module;
+		}
+
+		const TSharedPtr<FJsonObject>* Airframe = nullptr;
+		if (Json->TryGetObjectField(TEXT("airframe"), Airframe))
+		{
+			vessel::AirframeModule Module;
+			if (!ParseAirframe(*Airframe, Module, OutError))
+			{
+				return false;
+			}
+			Part.airframe = Module;
 		}
 
 		// "procedural": {"kind": "tank"|"adapter"|"nose", "diameter": [min, max, default],

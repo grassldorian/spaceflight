@@ -1,15 +1,13 @@
 #include "EngineLab/SEngineTestPanel.h"
 
-#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSlider.h"
-#include "Widgets/Layout/SBorder.h"
-#include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 
 #include "EngineLab/EngineTestDirector.h"
+#include "UI/MenuWidgets.h"
 #include "UI/PanelWidgets.h"
 
 namespace EngineTestPanelPrivate
@@ -37,28 +35,14 @@ void SEngineTestPanel::Construct(const FArguments& InArgs)
 {
 	using namespace PlanetSimPanel;
 	Director = InArgs._Director;
+	auto Says = [](const TCHAR* Text) { return [Text]() { return FString(Text); }; };
+	const TArray<FHint> Keys = {{TEXT("Space"), Says(TEXT("start and stop"))}, {TEXT("Shift Ctrl"), Says(TEXT("throttle"))}, {TEXT("Right-drag"), Says(TEXT("turn"))}, {TEXT("Wheel"), Says(TEXT("zoom"))}};
 	ChildSlot
 	[
 		SNew(SOverlay)
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(10.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(10.0f)[SNew(SBox).WidthOverride(300.0f)[MakeControls()]]
-		]
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(10.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(10.0f)[SNew(SBox).WidthOverride(340.0f)[MakeReadings()]]
-		]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.0f, 0.0f, 0.0f, 16.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(8.0f)
-			[
-				SNew(STextBlock).Font(Font(11)).ColorAndOpacity(TextColor).WrapTextAt(700.0f)
-				.Text_Lambda([this]() {
-					return FText::FromString(Director.IsValid() && !Director->GetMessage().IsEmpty() ? Director->GetMessage()
-						: FString(TEXT("Space: start and stop   Shift / Ctrl: throttle   Right drag: turn   Wheel: zoom")));
-				})
-			]
-		]
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(Margin, Margin, 0.0f, Margin + HintsHigh)[Frame(300.0f, MakeControls())]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0.0f, Margin, Margin, Margin + HintsHigh)[Frame(340.0f, MakeReadings())]
+		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Bottom)[Hints(Keys, [this]() { return Director.IsValid() ? Director->GetMessage() : FString(); })]
 	];
 }
 
@@ -68,24 +52,24 @@ TSharedRef<SWidget> SEngineTestPanel::MakeControls()
 	using namespace EngineTestPanelPrivate;
 	TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
 	// A named slider with its value. Get and Set: 0..1.
-	auto Slider = [Box](const FString& Name, const FString& Tip, TFunction<float()> Get, TFunction<void(float)> Set, TFunction<FString()> Shown, TFunction<bool()> Enabled) {
-		Box->AddSlot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)[Figure(Name, Shown, Tip)];
+	auto Slider = [Box](const FString& Name, const FString& Hint, TFunction<float()> Get, TFunction<void(float)> Set, TFunction<FString()> Shown, TFunction<bool()> Enabled) {
+		Box->AddSlot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 0.0f)[Figure(Name, Shown, Hint)];
 		Box->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
 		[
-			SNew(SSlider)
-			.ToolTipText(FText::FromString(Tip))
+			SNew(SSlider).Style(&SliderStyle()).IndentHandle(false)
+			.ToolTip(Tip(Hint))
 			.IsEnabled_Lambda([Enabled]() { return !Enabled || Enabled(); })
 			.Value_Lambda([Get]() { return Get(); })
 			.OnValueChanged_Lambda([Set](float Value) { Set(Value); })
 		];
 	};
-	auto Option = [](const FString& Name, TFunction<bool()> Get, TFunction<void(bool)> Set, const FString& Tip) {
-		return SNew(SCheckBox)
-			.ToolTipText(FText::FromString(Tip))
+	auto Option = [](const FString& Name, TFunction<bool()> Get, TFunction<void(bool)> Set, const FString& Hint) {
+		return SNew(SCheckBox).Style(&CheckStyle())
+			.ToolTip(Tip(Hint))
 			.IsChecked_Lambda([Get]() { return Get() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
 			.OnCheckStateChanged_Lambda([Set](ECheckBoxState State) { Set(State == ECheckBoxState::Checked); })
 			[
-				Label(TEXT("  ") + Name)
+				Label(Name)
 			];
 	};
 	// Runs something on the director, if there is one.
@@ -97,21 +81,21 @@ TSharedRef<SWidget> SEngineTestPanel::MakeControls()
 			}
 		};
 	};
-	Box->AddSlot().AutoHeight()[Label(TEXT("Test stand"), 14, FLinearColor::White, true)];
+	Box->AddSlot().AutoHeight()[Title(TEXT("Test stand"))];
 	Box->AddSlot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 8.0f)[LiveText([this]() {
 		return Director.IsValid() ? FString(UTF8_TO_TCHAR(Director->GetEngine().Design.name.c_str())) + TEXT(", ") + UTF8_TO_TCHAR(rocket::Name(Director->GetEngine().Design.propellants)) : FString();
 	}, 10, DimColor)];
 	Box->AddSlot().AutoHeight()
 	[
 		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Start"), With([](AEngineTestDirector& D) { D.Start(); }), [this]() {
+		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)[Button(TEXT("Start"), With([](AEngineTestDirector& D) { D.Start(); }), [this]() {
 			return Director.IsValid() && (Director->GetRun().State().phase == rocket::RunPhase::Ready || Director->GetRun().State().phase == rocket::RunPhase::Stopped);
-		})]
-		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Stop"), With([](AEngineTestDirector& D) { D.Stop(); }), [this]() {
+		}, FString(), true)]
+		+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("Stop"), With([](AEngineTestDirector& D) { D.Stop(); }), [this]() {
 			return Director.IsValid() && IsBurning(Director->GetRun().State().phase);
 		})]
 	];
-	Box->AddSlot().AutoHeight().Padding(0.0f, 2.0f)[Button(TEXT("Fit a new engine"), With([](AEngineTestDirector& D) { D.FitNewEngine(); }), [this]() {
+	Box->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)[Button(TEXT("Fit a new engine"), With([](AEngineTestDirector& D) { D.FitNewEngine(); }), [this]() {
 		return Director.IsValid() && !IsBurning(Director->GetRun().State().phase) && Director->GetRun().Starts() > 0;
 	}, TEXT("The next one of the series: no two wear quite alike."))];
 
@@ -142,35 +126,29 @@ TSharedRef<SWidget> SEngineTestPanel::MakeControls()
 		},
 		[this]() { return Director.IsValid() && Director->FitsCell(); });
 
-	Box->AddSlot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 2.0f)[Option(TEXT("Shut down before it fails"), [this]() { return Director.IsValid() && Director->GetAutoAbort(); },
+	Box->AddSlot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 3.0f)[Option(TEXT("Shut down before it fails"), [this]() { return Director.IsValid() && Director->GetAutoAbort(); },
 		[this](bool bOn) { if (Director.IsValid()) { Director->SetAutoAbort(bOn); } }, TEXT("The stand's computer watches the engine. Without it, it runs until you stop it, or it blows up."))];
-	Box->AddSlot().AutoHeight().Padding(0.0f, 2.0f)[Option(TEXT("By night"), [this]() { return Director.IsValid() && Director->IsNight(); }, [this](bool bOn) { if (Director.IsValid()) { Director->SetNight(bOn); } },
+	Box->AddSlot().AutoHeight().Padding(0.0f, 3.0f)[Option(TEXT("By night"), [this]() { return Director.IsValid() && Director->IsNight(); }, [this](bool bOn) { if (Director.IsValid()) { Director->SetNight(bOn); } },
 		TEXT("Moves the clock on."))];
 	TSharedRef<SHorizontalBox> Speeds = SNew(SHorizontalBox) + SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(TEXT("The run's clock"), 10, DimColor)];
 	for (const int32 Times : {1, 4, 10})
 	{
-		Speeds->AddSlot().AutoWidth().Padding(1.0f)
+		Speeds->AddSlot().AutoWidth().Padding(4.0f, 0.0f, 0.0f, 0.0f)
 		[
-			SNew(SButton)
-			.OnClicked_Lambda([this, Times]() {
+			Choice(FString::Printf(TEXT("%dx"), Times), [this, Times]() { return Director.IsValid() && Director->GetSpeed() == Times; }, [this, Times]() {
 				if (Director.IsValid())
 				{
 					Director->SetSpeed(Times);
 				}
-				return FReply::Handled();
 			})
-			[
-				SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%dx"), Times))).Font(Font(10))
-				.ColorAndOpacity_Lambda([this, Times]() { return FSlateColor(Director.IsValid() && Director->GetSpeed() == Times ? PickedColor : DimColor); })
-			]
 		];
 	}
 	Box->AddSlot().AutoHeight().Padding(0.0f, 6.0f)[Speeds];
 	Box->AddSlot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
 	[
 		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Engine Lab"), With([](AEngineTestDirector& D) { D.BackToLab(); }))]
-		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Main menu"), With([](AEngineTestDirector& D) { D.ToMenu(); }))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)[Button(TEXT("Engine Lab"), With([](AEngineTestDirector& D) { D.BackToLab(); }))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("Main menu"), With([](AEngineTestDirector& D) { D.ToMenu(); }))]
 	];
 	return Box;
 }
@@ -190,17 +168,17 @@ TSharedRef<SWidget> SEngineTestPanel::MakeReadings()
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1.0f)
 		[
-			SNew(STextBlock).Font(Font(14, true))
-			.Text_Lambda([this]() { return Director.IsValid() ? FText::FromString(PhaseName(Director->GetRun().State().phase)) : FText(); })
+			SNew(STextBlock).Font(PlanetSimUi::Font(PlanetSimUi::EFace::TitleStrong, 15.0f, 30))
+			.Text_Lambda([this]() { return Director.IsValid() ? FText::FromString(FString(PhaseName(Director->GetRun().State().phase)).ToUpper()) : FText(); })
 			.ColorAndOpacity_Lambda([this]() {
 				const rocket::RunPhase Phase = Director.IsValid() ? Director->GetRun().State().phase : rocket::RunPhase::Ready;
-				return FSlateColor(Phase == rocket::RunPhase::Failed ? ErrorColor : Phase == rocket::RunPhase::Running ? GoodColor : FLinearColor::White);
+				return FSlateColor(Phase == rocket::RunPhase::Failed ? ErrorColor : Phase == rocket::RunPhase::Running ? GoodColor : TextColor);
 			})
 		]
 		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 		[
-			SNew(STextBlock).Font(Font(11, true)).ColorAndOpacity(WarningColor)
-			.Text_Lambda([this]() { return Director.IsValid() && Director->GetRun().State().warning ? INVTEXT("Warning: shut down") : FText(); })
+			SNew(STextBlock).Font(PlanetSimUi::HeadingFont()).ColorAndOpacity(WarningColor)
+			.Text_Lambda([this]() { return Director.IsValid() && Director->GetRun().State().warning ? INVTEXT("WARNING: SHUT DOWN") : FText(); })
 		]
 	];
 	Add(TEXT("Burnt / rated"), [](const D& Test, const S& State) { return FString::Printf(TEXT("%.1f / %.0f s"), State.burnTime, Test.GetEngine().Performance.ratedBurnTime); });

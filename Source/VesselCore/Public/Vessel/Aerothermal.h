@@ -48,6 +48,10 @@ VESSELCORE_API double ProfileSurfaceArea(const std::vector<ProfilePoint>& profil
 // Area where two circles (radii r1, r2, centres d apart) overlap, m^2.
 VESSELCORE_API double CircleOverlap(double r1, double r2, double d);
 
+// The speed that decides heating, m/s. Orbits are slower here than in the real Solar System, and
+// their entries would hardly warm a shield: from 1 km/s on, air heats as if it were up to twice as fast.
+VESSELCORE_API double HeatingSpeed(double airSpeed);
+
 struct AeroEnvironment {
     astro::Vec3d airVelocity;           // vessel velocity relative to the air, craft space, m/s
     double density = 0.0;               // kg/m^3 (0 in vacuum)

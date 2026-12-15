@@ -15,6 +15,7 @@
 #include "Astro/ReferenceFrame.h"
 #include "PlanetSim.h"
 #include "Planets/LaunchPadActor.h"
+#include "Planets/Runway.h"
 #include "Universe/AstroConversions.h"
 #include "Vessel/VesselModel.h"
 
@@ -52,6 +53,15 @@ namespace SitePrivate
 	}
 }
 
+namespace SitePrivate
+{
+	bool IsOnRunway(const TSharedPtr<FJsonObject>& Item)
+	{
+		FString On;
+		return Item->TryGetStringField(TEXT("on"), On) && On == TEXT("runway");
+	}
+}
+
 bool FSiteLayout::Parse(const FString& Json, FSiteLayout& Out, FString& Error)
 {
 	TSharedPtr<FJsonObject> Object;
@@ -81,6 +91,7 @@ bool FSiteLayout::Parse(const FString& Json, FSiteLayout& Out, FString& Error)
 		const FVector2D At = SitePrivate::ReadPoint(Item, TEXT("at"), &Z);
 		Piece.Place = FVector(At, Z);
 		Item->TryGetNumberField(TEXT("yaw"), Piece.Yaw);
+		Piece.bOnRunway = SitePrivate::IsOnRunway(Item);
 		Out.Pieces.Add(Piece);
 	}
 	if (Object->TryGetArrayField(TEXT("rows"), List))
@@ -100,6 +111,7 @@ bool FSiteLayout::Parse(const FString& Json, FSiteLayout& Out, FString& Error)
 			const double Length = Way.Size();
 			Piece.Yaw = FMath::RadiansToDegrees(FMath::Atan2(Way.Y, Way.X));
 			Item->TryGetNumberField(TEXT("yaw"), Piece.Yaw);
+			Piece.bOnRunway = SitePrivate::IsOnRunway(Item);
 			for (int32 Index = 0; Index < FMath::FloorToInt32(Length / Spacing + 1e-6); ++Index)
 			{
 				Piece.Place = FVector(From + Way * (Index * Spacing / Length), 0.0);
@@ -276,6 +288,17 @@ void ASiteActor::Setup(astro::BodyId InBody, double LatitudeRad, double Longitud
 			FVector Place = Piece.Place;
 			Place.Z -= (Place.X * Place.X + Place.Y * Place.Y) / (2.0 * Radius);
 			FTransform Transform = PieceTransform(Place, Piece.Yaw);
+			if (Piece.bOnRunway)
+			{
+				// A kilometre off, level is no longer level here: it stands on the sphere where it is.
+				namespace Runway = PlanetSim::Runway;
+				const astro::Vec3d Up = Runway::Place(Piece.Place.X, Piece.Place.Y);
+				const astro::Vec3d Along = (Runway::AlongIt() - Up * astro::Dot(Runway::AlongIt(), Up)).Normalized();
+				const astro::Mat3d ToSite = BodyFixedAxes.Transposed();
+				const astro::Vec3d At = ToSite * (Up * (Radius + Runway::Height + Runway::Lift + Piece.Place.Z) - BodyFixedPosition);
+				const astro::Mat3d Axes = astro::Mat3d::FromColumns(ToSite * Along, ToSite * astro::Cross(Up, Along), ToSite * Up);
+				Transform = FTransform(PlanetSim::RotationToUnreal(Axes) * FRotator(0.0, -Piece.Yaw, 0.0).Quaternion(), PlanetSim::ToUnreal(At));
+			}
 			Transform.SetScale3D(FVector(Piece.Scale));
 			Places.FindOrAdd(Piece.Model).Add(Transform);
 		}
@@ -506,11 +529,11 @@ void ASiteActor::UpdateLights(double SunElevationDeg, double Seconds)
 		NightLevel = Level;
 		for (UMaterialInstanceDynamic* Lamp : Lamps)
 		{
-			Lamp->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.86f, 0.66f) * static_cast<float>(SitePrivate::LampGlow * Level));
+			Lamp->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.86f, 0.66f) * static_cast<float>(SitePrivate::LampGlow * Level * FMath::Sqrt(LightShare)));
 		}
 		for (UMaterialInstanceDynamic* Window : Windows)
 		{
-			Window->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.82f, 0.55f) * static_cast<float>(SitePrivate::WindowGlow * Level));
+			Window->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.82f, 0.55f) * static_cast<float>(SitePrivate::WindowGlow * Level * LightShare));
 		}
 		// The floodlight masts light the pad and what stands on it.
 		if (Level > 0.0 && Floods.IsEmpty())
@@ -553,12 +576,12 @@ void ASiteActor::UpdateLights(double SunElevationDeg, double Seconds)
 		for (int32 Index = 0; Index < Floods.Num(); ++Index)
 		{
 			Floods[Index]->SetVisibility(Level > 0.0);
-			Floods[Index]->SetIntensity(static_cast<float>(FloodCandelas[Index] * Level));
+			Floods[Index]->SetIntensity(static_cast<float>(FloodCandelas[Index] * Level * LightShare));
 		}
 		for (UPointLightComponent* Lamp : TowerLamps)
 		{
 			Lamp->SetVisibility(Level > 0.0);
-			Lamp->SetIntensity(static_cast<float>(SitePrivate::TowerCandelas * Level));
+			Lamp->SetIntensity(static_cast<float>(SitePrivate::TowerCandelas * Level * LightShare));
 		}
 	}
 	// Aircraft warning lights: on one second in two, and steady by day they can hardly be seen.
@@ -568,8 +591,17 @@ void ASiteActor::UpdateLights(double SunElevationDeg, double Seconds)
 		BeaconLevel = Blink;
 		for (UMaterialInstanceDynamic* Beacon : Beacons)
 		{
-			Beacon->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.03f, 0.015f) * static_cast<float>(SitePrivate::BeaconGlow * Blink));
+			Beacon->SetVectorParameterValue(TEXT("Emissive"), FLinearColor(1.0f, 0.03f, 0.015f) * static_cast<float>(SitePrivate::BeaconGlow * Blink * FMath::Sqrt(LightShare)));
 		}
+	}
+}
+
+void ASiteActor::DimLights(double Share)
+{
+	if (LightShare != Share)
+	{
+		LightShare = Share;
+		NightLevel = BeaconLevel = -1.0;
 	}
 }
 

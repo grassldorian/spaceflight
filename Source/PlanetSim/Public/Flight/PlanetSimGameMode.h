@@ -8,6 +8,7 @@
 class AEngineLabDirector;
 class AEngineTestDirector;
 class AHangarDirector;
+class AMenuDirector;
 class AUniverseDirector;
 
 // The game mode for both scenes, built entirely from code on any map (the
@@ -19,8 +20,9 @@ class AUniverseDirector;
 //    craft for editing;
 //  - mode=enginelab: the Engine Lab, with ?engine=<id> or the engine worked on last;
 //  - mode=teststand: the flight scene with that engine on the test stand;
-//  - mode=menu: the flight scene with the main menu over it (the default for the
-//    standalone game).
+//  - mode=menu: the main menu over a scene of its own (AMenuDirector; the default for the
+//    standalone game), ?scene=<number> for a certain one.
+// A flight can also start with ?mission=<id> (Flight/Missions) or ?time=morning, noon, evening or night.
 UCLASS()
 class PLANETSIM_API APlanetSimGameMode : public AGameModeBase
 {
@@ -39,6 +41,7 @@ public:
 	AHangarDirector* GetHangar() const { return Hangar; }
 	AEngineLabDirector* GetEngineLab() const { return EngineLab; }
 	AEngineTestDirector* GetEngineTest() const { return EngineTest; }
+	AMenuDirector* GetMenuDirector() const { return MenuDirector; }
 	bool IsHangarMode() const { return bHangarMode; }
 
 	// Reloads the world in the hangar, editing the given craft.
@@ -49,6 +52,11 @@ public:
 	static void TravelToEngineLab(const UObject* WorldContext);
 	static void TravelToTestStand(const UObject* WorldContext);
 	static void TravelToMenu(const UObject* WorldContext);
+
+	// Console: opens a page of the menu (launch, missions, flights, save, settings, display, sound, controls, credits),
+	// the pause menu (pause) or a loading screen (cover).
+	UFUNCTION(Exec)
+	void PsMenu(const FString& Page);
 
 	// Console, on the test stand: PsTest start | stop | throttle <share> | altitude <km> | gimbal <deg> | night <0/1>
 	// | speed <times> | abort <0/1> | run <seconds at once>.
@@ -65,6 +73,8 @@ public:
 
 private:
 	AUniverseDirector* EnsureDirector();
+	// A saved flight, a mission, or a craft on the pad.
+	void StartFlight(AUniverseDirector& Universe);
 
 	UPROPERTY()
 	TObjectPtr<AUniverseDirector> Director;
@@ -78,7 +88,13 @@ private:
 	UPROPERTY()
 	TObjectPtr<AEngineTestDirector> EngineTest;
 
+	UPROPERTY()
+	TObjectPtr<AMenuDirector> MenuDirector;
+
 	FString EngineOption;
+	FString MissionOption;
+	FString TimeOption;
+	int32 SceneOption = -1;
 
 	bool bHangarMode = false;
 	bool bMenuMode = false;

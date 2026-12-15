@@ -3,6 +3,7 @@ Texture3D ShapeNoise : register(t0);
 Texture3D DetailNoise : register(t1);
 Texture2D WeatherMapA : register(t2);
 Texture2D WeatherMapB : register(t3);
+Texture3D Patterns : register(t4);  // the cloud layer's (CloudVolume.ush reads them)
 SamplerState Wrap : register(s0);
 SamplerState LatLon : register(s1);
 RWTexture2D<float4> Target : register(u0);
@@ -16,8 +17,14 @@ cbuffer Constants : register(b0)
 
 @CLOUDS@
 
+#if defined(PSV_SCALED)  // the home planet at 1/5, its air 0.65 as tall (radius from cloudlab.py)
+#define EarthKm (Wind.w)
+#define BottomKm (Wind.w + 0.03)
+#define TopKm (Wind.w + 16.85 * kPslHeight)
+#else
 static const float EarthKm = 6371.0;
 static const float BottomKm = EarthKm + 0.05, TopKm = EarthKm + 16.85;
+#endif
 
 struct FMedium
 {
@@ -34,9 +41,17 @@ float PixelKm(float3 p)
 }
 float3 Bounds(float3 p)
 {
+#if defined(PSV_SCALED)
+    return PlanetSimCloudShapeScaled(p * 1e5, float3(1, 0, 0), float3(0, -1, 0), float3(0, 0, 1), EarthKm, Noise.w, float3(0, 0, 0), Wind.xyz,
+        Cyclone, WeatherMapA, LatLon, WeatherMapB, LatLon, ShapeNoise, Wrap, Patterns, Wrap, PixelKm(p));
+#else
     return PlanetSimCloudShape(p * 1e5, float3(1, 0, 0), float3(0, -1, 0), float3(0, 0, 1), EarthKm, float3(0, 0, 0), Wind.xyz,
         Cyclone, WeatherMapA, LatLon, WeatherMapB, LatLon, ShapeNoise, Wrap, PixelKm(p));
+#endif
 }
+#if defined(PSV_SCALED)
+#define PlanetSimCloudDetail PlanetSimCloudDetailScaled
+#endif
 FMedium Medium(float3 p, float3 bounds, float shadowKm)
 {
     FMedium m;

@@ -12,6 +12,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+#include "Flight/SavedFlights.h"
 #include "PlanetSim.h"
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseSubsystem.h"
@@ -70,12 +71,28 @@ namespace UniverseDirectorSavePrivate
 		bool bSas = true;
 		int32 SasMode = 0;
 		TArray<astro::ManeuverNode> Nodes;
+		TOptional<FVesselAirplane::FSaved> Plane;
 	};
+}
+
+namespace UniverseSavePrivate
+{
+	FString& Folder()
+	{
+		static FString Path;
+		return Path;
+	}
 }
 
 FString AUniverseDirector::GetSavePath(const FString& Name)
 {
-	return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Saves"), Name + TEXT(".json"));
+	const FString& Folder = UniverseSavePrivate::Folder();
+	return FPaths::Combine(Folder.IsEmpty() ? FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Saves")) : Folder, Name + TEXT(".json"));
+}
+
+void AUniverseDirector::SetSaveDirectory(const FString& Directory)
+{
+	UniverseSavePrivate::Folder() = Directory;
 }
 
 bool AUniverseDirector::SaveGame(const FString& Name)
@@ -86,6 +103,7 @@ bool AUniverseDirector::SaveGame(const FString& Name)
 	SaveRoot->SetNumberField(TEXT("version"), SaveVersion);
 	SaveRoot->SetNumberField(TEXT("ut"), Ut);
 	SaveRoot->SetStringField(TEXT("launchCraft"), LaunchCraftName);
+	SaveRoot->SetStringField(TEXT("situation"), PlanetSimSaves::DescribeSituation(*this));
 	SaveRoot->SetNumberField(TEXT("active"), Vessels.IndexOfByKey(ActiveVesselActor));
 	SaveRoot->SetNumberField(TEXT("navMode"), static_cast<int32>(NavSpeedMode));
 	if (Target.bValid)
@@ -122,6 +140,19 @@ bool AUniverseDirector::SaveGame(const FString& Name)
 		Json->SetNumberField(TEXT("throttle"), Vessel->GetThrottle());
 		Json->SetBoolField(TEXT("sas"), Vessel->IsSasEnabled());
 		Json->SetNumberField(TEXT("sasMode"), static_cast<int32>(Vessel->GetSasMode()));
+		if (const FVesselAirplane* Plane = Vessel->GetAirplane())
+		{
+			const FVesselAirplane::FSaved Now = Plane->Save();
+			const TSharedRef<FJsonObject> PlaneJson = MakeShared<FJsonObject>();
+			PlaneJson->SetNumberField(TEXT("flaps"), Now.Flaps);
+			PlaneJson->SetBoolField(TEXT("airBrake"), Now.bAirBrake);
+			PlaneJson->SetBoolField(TEXT("parkingBrake"), Now.bParkingBrake);
+			PlaneJson->SetBoolField(TEXT("gearBroken"), Now.bGearBroken);
+			PlaneJson->SetNumberField(TEXT("flap"), Now.Flap);
+			PlaneJson->SetNumberField(TEXT("spool"), Now.Spool);
+			PlaneJson->SetNumberField(TEXT("reheat"), Now.Reheat);
+			Json->SetObjectField(TEXT("plane"), PlaneJson);
+		}
 		TArray<TSharedPtr<FJsonValue>> NodeArray;
 		for (const astro::ManeuverNode& Node : Vessel->GetManeuverNodes())
 		{
@@ -197,6 +228,18 @@ bool AUniverseDirector::LoadGame(const FString& Name)
 		Entry.Throttle = Json->TryGetNumberField(TEXT("throttle"), Number) ? static_cast<float>(Number) : 0.0f;
 		Json->TryGetBoolField(TEXT("sas"), Entry.bSas);
 		Entry.SasMode = Json->TryGetNumberField(TEXT("sasMode"), Number) ? static_cast<int32>(Number) : 0;
+		const TSharedPtr<FJsonObject>* PlaneJson = nullptr;
+		if (Json->TryGetObjectField(TEXT("plane"), PlaneJson))
+		{
+			FVesselAirplane::FSaved& Plane = Entry.Plane.Emplace();
+			(*PlaneJson)->TryGetNumberField(TEXT("flaps"), Plane.Flaps);
+			(*PlaneJson)->TryGetBoolField(TEXT("airBrake"), Plane.bAirBrake);
+			(*PlaneJson)->TryGetBoolField(TEXT("parkingBrake"), Plane.bParkingBrake);
+			(*PlaneJson)->TryGetBoolField(TEXT("gearBroken"), Plane.bGearBroken);
+			(*PlaneJson)->TryGetNumberField(TEXT("flap"), Plane.Flap);
+			(*PlaneJson)->TryGetNumberField(TEXT("spool"), Plane.Spool);
+			(*PlaneJson)->TryGetNumberField(TEXT("reheat"), Plane.Reheat);
+		}
 		const TArray<TSharedPtr<FJsonValue>>* NodeArray = nullptr;
 		if (Json->TryGetArrayField(TEXT("nodes"), NodeArray))
 		{
@@ -240,6 +283,10 @@ bool AUniverseDirector::LoadGame(const FString& Name)
 		{
 			Vessel->SetThrottle(Entry.Throttle);
 			Vessel->SetSasEnabled(Entry.bSas);
+			if (Entry.Plane && Vessel->GetAirplane())
+			{
+				Vessel->GetAirplane()->Restore(*Entry.Plane);
+			}
 			if (Entry.bSas && Entry.SasMode > 0 && Entry.SasMode < static_cast<int32>(ESasMode::Count))
 			{
 				Vessel->SetSasMode(static_cast<ESasMode>(Entry.SasMode));

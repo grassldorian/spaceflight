@@ -15,6 +15,8 @@
 #include "Astro/SolarSystem.h"
 #include "EngineLab/SEngineTestPanel.h"
 #include "FX/FxManager.h"
+#include "Flight/KeyBindings.h"
+#include "UI/GameUiSubsystem.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/PlanetSimGameMode.h"
 #include "PlanetSim.h"
@@ -38,7 +40,7 @@ namespace EngineTestPrivate
 
 	double AirPressure(double Kilometres)
 	{
-		return astro::SampleUS76(Kilometres * 1000.0).pressure;
+		return astro::SampleAtmosphere(astro::GetBody(astro::BodyId::Earth), Kilometres * 1000.0).pressure;
 	}
 }
 
@@ -430,7 +432,12 @@ void AEngineTestDirector::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (const APlayerController* PC = GetWorld()->GetFirstPlayerController())
 	{
-		if (PC->WasInputKeyJustPressed(EKeys::SpaceBar))
+		if (UGameUiSubsystem* Ui = UGameUiSubsystem::WantsMenu(PC) ? UGameUiSubsystem::Get(this) : nullptr)
+		{
+			Ui->OpenPause();
+			return;
+		}
+		if (PlanetSimKeys::Pressed(PC, EPlanetSimKey::Stage))
 		{
 			const rocket::RunPhase Phase = Run.State().phase;
 			if (Phase == rocket::RunPhase::Starting || Phase == rocket::RunPhase::Running)
@@ -442,7 +449,7 @@ void AEngineTestDirector::Tick(float DeltaSeconds)
 				Start();
 			}
 		}
-		const double Change = (PC->IsInputKeyDown(EKeys::LeftShift) ? 1.0 : 0.0) - (PC->IsInputKeyDown(EKeys::LeftControl) ? 1.0 : 0.0);
+		const double Change = (PlanetSimKeys::Down(PC, EPlanetSimKey::ThrottleUp) ? 1.0 : 0.0) - (PlanetSimKeys::Down(PC, EPlanetSimKey::ThrottleDown) ? 1.0 : 0.0);
 		SetThrottle(Throttle + 0.5 * Change * DeltaSeconds);
 	}
 	StepRun(FMath::Min(DeltaSeconds, 0.1f) * Speed);

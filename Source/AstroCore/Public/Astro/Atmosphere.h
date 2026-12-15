@@ -24,8 +24,9 @@ ASTROCORE_API AtmosphereSample SampleUS76(double geometricAltitude);
 // 140 K or above in the upper atmosphere so density stays physical.
 ASTROCORE_API AtmosphereSample SampleMars(double altitude);
 
-// Samples a body's atmosphere model; returns vacuum above the atmosphere height
-// and for bodies without an atmosphere.
+// Samples a body's atmosphere model at an altitude in the game, where air reaches kAirScale
+// times as high as the models say; returns vacuum above the atmosphere height and for
+// bodies without an atmosphere.
 ASTROCORE_API AtmosphereSample SampleAtmosphere(const BodyInfo& body, double altitude);
 
 // Sutton-Graves stagnation heating constant k of a body's atmosphere gas, for

@@ -59,9 +59,12 @@ def main():
         rgb += layer[..., None] * weight
     rgb /= rgb.max(axis=(0, 1))
     rays = np.log1p(rgb * 1.0e8) / np.log1p(1.0e8)           # the huge range, as a film would show it
-    rays = np.clip((rays - 0.22) / 0.78, 0.0, 1.0) ** 2.4
-    halo = np.exp(-r * 9.0) * 0.12 + np.exp(-r * 30.0) * 0.5
-    glare = rays * np.clip(1.1 - r, 0.0, 1.0)[..., None] + halo[..., None] * np.array([1.0, 0.97, 0.92])
+    # Thin, faint rays that die away close to the Sun: a clean modern lens. (They were thick and
+    # reached across a quarter of the screen: a star filter.)
+    rays = np.clip((rays - 0.34) / 0.66, 0.0, 1.0) ** 3.2 * np.exp(-r * 6.0)[..., None]
+    # What scatters in the glass: a soft glow close to the disc, without an edge.
+    halo = np.exp(-r * 6.0) * 0.022 + np.exp(-r * 18.0) * 0.10 + np.exp(-r * 60.0) * 0.5
+    glare = 0.55 * rays + halo[..., None] * np.array([1.0, 0.975, 0.94])
     fade = np.clip((1.0 - r) / 0.4, 0.0, 1.0)                # nothing at the quad's edge
     glare *= (fade * fade * (3 - 2 * fade))[..., None]
     # Square root, so the faint outer glow doesn't band in 8 bits; the material squares it.

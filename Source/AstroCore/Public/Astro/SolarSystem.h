@@ -1,5 +1,6 @@
-// AstroCore: the real Solar System. Physical data, on-rails body positions and
-// body rotation.
+// AstroCore: the Solar System at a fifth of its size (Constants.h). Physical data,
+// on-rails body positions and body rotation. BodyId::Earth is the home planet: it has
+// Earth's orbit, mass and air in proportion, and a surface of its own.
 //
 // Frames:
 //  - Universe frame: heliocentric, ecliptic and mean equinox of J2000, metres.

@@ -154,6 +154,11 @@ double MachDragFactor(double mach) {
     return 1.2 + 0.4 * std::exp(-(mach - 1.1) / 1.2);
 }
 
+double HeatingSpeed(double airSpeed) {
+    const double t = std::clamp((airSpeed - 900.0) / 1500.0, 0.0, 1.0);
+    return airSpeed * (1.0 + t * t * (3.0 - 2.0 * t));
+}
+
 double ProfileSurfaceArea(const std::vector<ProfilePoint>& p) {
     if (p.size() < 2) {
         return 0.0;
@@ -218,7 +223,7 @@ AeroResult UpdateAerothermal(VesselModel& model, const std::vector<DragCube>& cu
         f.radius = std::sqrt(f.frontal / astro::kPi);
         f.along = astro::Dot(f.centre, motion);
 
-        if (bMoving) {
+        if (bMoving && !def.airframe) {  // (Airplane works out what the air does to a plane)
             // Pressure pushes each exposed face along its inward normal (Newtonian
             // flow), so a tilted body also gets a side force: blunt bodies fly
             // stably blunt end first and generate some lift. Skin friction acts
@@ -315,8 +320,9 @@ AeroResult UpdateAerothermal(VesselModel& model, const std::vector<DragCube>& cu
         h.skinCapacity = skinMass * def.specificHeat;
         h.interiorCapacity = std::max(mass - skinMass, skinMass) * def.specificHeat;
         if (bMoving && env.suttonGraves > 0.0) {
+            const double hot = HeatingSpeed(speed);
             auto stagnationFlux = [&](double noseRadius) {
-                return env.suttonGraves * std::sqrt(env.density / std::max(noseRadius, 0.25)) * speed * speed * speed;
+                return env.suttonGraves * std::sqrt(env.density / std::max(noseRadius, 0.25)) * hot * hot * hot;
             };
             const double shape = 0.4 + 0.6 * std::min(1.0, flow[i].cdFrontal);
             // The open part takes its own stagnation flux; the part in a wake takes a

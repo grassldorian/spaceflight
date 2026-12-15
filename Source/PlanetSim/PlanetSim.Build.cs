@@ -20,15 +20,23 @@ public class PlanetSim : ModuleRules
 			"AudioExtensions",
 			"Chaos",
 			"Json",
+			"ImageCore",
 			"Slate",
 			"SlateCore",
+			"UMG",  // FWidgetRenderer: the FC-1's screens (UI/CockpitScreens)
 			"AstroCore",
 			"VesselCore",
 			"TerrainCore",
 			"WeatherCore",
 			"EngineCore",
+			"PlanetSimShaders",
 			"MeshDescription",
 			"StaticMeshDescription",
 		});
+
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			PublicSystemLibraries.AddRange(new string[] { "dinput8.lib", "dxguid.lib", "user32.lib" });  // Flight/FlightStick
+		}
 	}
 }

@@ -1,0 +1,689 @@
+// PlanetSim cloud layer: the clouds seen from above (orbit, high flight), drawn on one sphere
+// shell round the planet instead of being ray-marched. Every pixel finds where its ray meets the
+// layers and evaluates the cloud field there, blurred to exactly what the pixel covers, so the
+// clouds are crisp at any distance, with no grain and nothing smeared over frames.
+//
+//   low   cumulus (popcorn in clusters, open cells), stratocumulus decks (closed cells),
+//         stratus with rifts, storms with anvils, hurricanes. A height field: the ray is traced
+//         into it (relief: clouds stand up towards the horizon), lit with a normal from its slope
+//         and shadowed by a short trace towards the Sun (long shadows at low Sun).
+//   mid   altocumulus and altostratus: one thin sheet
+//   high  cirrus: fibres drawn out along the parallels
+// The light: sunlight through the air at the cloud (red at the terminator), sky light, the air in
+// front (bluish towards the limb), the same air as the game's sky (UniverseDirector::ConfigureAtmosphere).
+//
+// Needs Clouds.ush (PSCTurn, PSCTurn3, PSCWander, PSCCyclone, PSCParallel) before it.
+// The patterns (Tools/Content/make_cloud_patterns.py): R popcorn, G closed cells, B open cells,
+// A billows, all even over 0..1 (the share of a pattern above 1 - c is c).
+// Distances are km, directions body-fixed (x to longitude 0, z north).
+#pragma once
+
+static const float PSL_PI = 3.14159265;
+
+// At 1/5 scale the clouds' heights shrink like the air's; single clouds and their patterns are
+// drawn from tiles of these sizes (every tile divides 360 km, as the drift wraps every 5400 km).
+static const float kPslHeight = 0.65;
+static const float kPslTile = 45.0;      // the main patterns: puffs 2-4 km, cells ~7 km
+static const float kPslFine = 15.0;      // finer puffs and the breakup of edges (read through PSCTurn3)
+
+// --- The air --------------------------------------------------------------------------------
+// As in ConfigureAtmosphere: the engine's Earth defaults, heights x0.65 (and that much denser),
+// haze by the weather. Per km at sea level; the air starts 0.45 km below sea level.
+static const float3 kPslRayleigh = float3(5.802, 13.558, 33.1) * (1e-3 / 0.65);
+static const float kPslRayleighH = 8.0 * 0.65;
+static const float kPslMie = 3.996e-3, kPslMieAbsorb = 4.44e-4, kPslMieH = 1.2;
+static const float3 kPslOzone = float3(0.650, 1.881, 0.085) * (1e-3 / 0.65);
+static const float kPslOzoneTip = 25.0 * 0.65 - 0.45, kPslOzoneWidth = 15.0 * 0.65;  // above sea level
+static const float kPslAirTop = 65.0;
+
+// Distances along a ray to a sphere round the centre (x > y: missed).
+float2 PslSphere(float3 o, float3 d, float r)
+{
+    float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
+    if (h < 0.0)
+    {
+        return float2(1e9, -1e9);
+    }
+    h = sqrt(h);
+    return float2(-b - h, -b + h);
+}
+
+// Optical depth of an exponential layer (scale height H) from radius r to space along a ray at
+// cos(zenith) mu, in sea-level densities x km (Schueler's approximation of the Chapman function).
+float PslChapman(float r, float mu, float H, float radius)
+{
+    float X = radius / H, h = (r - radius) / H;
+    float c = sqrt(X + h);
+    if (mu >= 0.0)
+    {
+        return H * c / (c * mu + 1.0) * exp(-h);
+    }
+    float x0 = sqrt(1.0 - mu * mu) * (X + h);
+    return H * (2.0 * sqrt(x0) * exp(min(X - x0, 80.0)) - c / (1.0 - c * mu) * exp(-h));
+}
+
+// How much of the Sun's light reaches a point (0 in the planet's shadow).
+float3 PslSunThroughAir(float3 p, float3 sun, float radius, float haze)
+{
+    float r = length(p);
+    float mu = dot(p, sun) / r;
+    float graze = r * sqrt(saturate(1.0 - mu * mu));  // the ray's nearest approach to the centre
+    if (mu < 0.0 && graze < radius - 0.6)
+    {
+        return 0.0;
+    }
+    float rayleigh = PslChapman(r, mu, kPslRayleighH, radius);
+    float mie = PslChapman(r, mu, kPslMieH, radius) * haze;
+    // The ozone as a thin shell at its peak, crossed once (from below it).
+    float shell = radius + kPslOzoneTip;
+    float s = r / shell;
+    float ozone = r < shell ? kPslOzoneWidth / max(sqrt(saturate(1.0 - s * s * (1.0 - mu * mu))), 0.03) : 0.0;
+    float3 depth = kPslRayleigh * rayleigh + (kPslMie + kPslMieAbsorb) * mie + kPslOzone * ozone;
+    // The Sun's disc sets behind the limb over half a degree.
+    return exp(-min(depth, 60.0)) * (mu >= 0.0 ? 1.0 : saturate((graze - radius + 0.6) / 1.2));
+}
+
+// The sunlight that lights a cloud. Through the air it is already warm at 25 deg (about
+// 4500 K), and the clouds came out peach, brown where the scene is dark; seen from orbit (and in
+// the references) they look white until the Sun is low. So above ~5 deg some of its colour is
+// taken out, keeping its brightness; the reds near the terminator stay.
+float3 PslSunOnCloud(float3 p, float3 sun, float radius, float haze)
+{
+    float3 t = PslSunThroughAir(p, sun, radius, haze);
+    float mu = dot(normalize(p), sun);
+    float grey = dot(t, float3(0.2126, 0.7152, 0.0722));
+    return lerp(t, grey, 0.65 * smoothstep(0.08, 0.45, mu));
+}
+
+float PslPhaseMie(float g, float c)
+{
+    float g2 = g * g;
+    return 3.0 / (8.0 * PSL_PI) * (1.0 - g2) * (1.0 + c * c) / ((2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
+}
+
+// The light the air between o and o + d * tMax adds (per unit of sunlight), and how much of what
+// is behind comes through. Single scattering, a share for the light scattered more than once.
+float3 PslAirBetween(float3 o, float3 d, float tMax, float3 sun, float radius, float haze, int steps, out float3 through)
+{
+    through = 1.0;
+    float2 s = PslSphere(o, d, radius + kPslAirTop);
+    float t0 = max(s.x, 0.0), t1 = min(s.y, tMax);
+    if (t1 <= t0)
+    {
+        return 0.0;
+    }
+    float c = dot(d, sun);
+    float phaseR = 3.0 / (16.0 * PSL_PI) * (1.0 + c * c);
+    float phaseM = PslPhaseMie(0.8, c);
+    float3 light = 0.0;
+    float dt = (t1 - t0) / steps;
+    for (int i = 0; i < steps; ++i)
+    {
+        float3 p = o + d * (t0 + (i + 0.5) * dt);
+        float r = length(p), altitude = r - radius;
+        float dr = exp(-max(altitude, -0.45) / kPslRayleighH);
+        float dm = exp(-max(altitude, -0.45) / kPslMieH) * haze;
+        float doz = saturate(1.0 - abs(altitude - kPslOzoneTip) / kPslOzoneWidth);
+        float3 sr = kPslRayleigh * dr;
+        float sm = kPslMie * dm;
+        float3 extinction = sr + (kPslMie + kPslMieAbsorb) * dm + kPslOzone * doz;
+        float3 sunlight = PslSunThroughAir(p, sun, radius, haze);
+        // Light scattered more than once: an even glow, while the Sun is up for the air there.
+        float lit = saturate(dot(p / r, sun) * 4.0 + 0.6);
+        float3 source = (sr * phaseR + sm * phaseM) * sunlight + (sr + sm) * (0.025 * lit);
+        float3 stepThrough = exp(-extinction * dt);
+        light += through * source * (1.0 - stepThrough) / max(extinction, 1e-7);
+        through *= stepThrough;
+    }
+    return light;
+}
+
+// Light from the sky on a surface facing up at p (per unit of sunlight; bluish, dimming through twilight).
+float3 PslSkyLight(float3 p, float3 sun, float radius)
+{
+    float r = length(p);
+    float elevation = asin(clamp(dot(p / r, sun), -1.0, 1.0)) + acos(saturate(radius / r));  // over the dipped horizon
+    float day = saturate(sin(max(elevation, 0.0)) * 3.0 + 0.25) * exp(min(elevation, 0.0) * 25.0);
+    float3 colour = lerp(float3(1.0, 0.55, 0.35), float3(0.42, 0.62, 1.0), saturate(elevation * 6.0 + 0.3));
+    return colour * (0.16 * day);
+}
+
+// --- The weather ----------------------------------------------------------------------------
+struct FPslWeather
+{
+    float low, depth, mid, high;  // the maps' covers and convective depth (WeatherModel.h)
+    float baseKm;                 // cloud base over sea level
+    float tropopause;             // km over sea level
+    float inEye, shield;          // a tropical cyclone's eye and overcast
+    float3 wind;                  // m/s
+};
+
+// The pattern blurred to what a pixel covers (footKm).
+float4 PslPattern(Texture3D Patterns, SamplerState Wrap, float3 p, float tileKm, float footKm)
+{
+    return Patterns.SampleLevel(Wrap, p / tileKm, clamp(log2(max(footKm * 128.0 / tileKm, 1.0)), 0.0, 7.0));
+}
+
+FPslWeather PslWeather(float3 d, float3 ground, float radius, FPSCCyclone cyclone, Texture2D WeatherA, Texture2D WeatherB, SamplerState LatLon,
+    Texture3D Patterns, SamplerState Wrap)
+{
+    FPslWeather w;
+    float lat = asin(clamp(d.z, -1.0, 1.0)), lon = atan2(d.y, d.x);
+    // The maps resolve ~8 km: read them up to 14 km off, so that the edges of cloud areas fray.
+    float2 warp = float2(Patterns.SampleLevel(Wrap, PSCTurn(ground) / 180.0, 2.0).a, Patterns.SampleLevel(Wrap, PSCTurn3(ground) / 180.0, 2.0).a) - 0.5;
+    float2 uv = float2(lon / (2.0 * PSL_PI) + 0.5, 0.5 - lat / PSL_PI);
+    uv += warp * 28.0 / radius * float2(1.0 / (2.0 * PSL_PI * max(cos(lat), 0.05)), -1.0 / PSL_PI);
+    float4 A = WeatherA.SampleLevel(LatLon, uv, 0);
+    float4 B = WeatherB.SampleLevel(LatLon, uv, 0);
+    w.low = A.r;
+    w.depth = A.g;
+    w.mid = A.b;
+    w.high = A.a;
+    w.inEye = cyclone.eye > 0.5 ? smoothstep(1.5, 0.9, cyclone.r / cyclone.eye) : 0.0;
+    w.shield = smoothstep(1.15, 0.75, cyclone.r / max(cyclone.reach, 0.5));
+    float outflow = smoothstep(3.2, 1.2, cyclone.r / max(cyclone.reach, 0.5));
+    w.low = lerp(max(w.low, 0.9 * w.shield), 0.0, w.inEye);
+    w.mid = lerp(w.mid, 0.0, w.inEye);
+    w.high = lerp(max(w.high, 0.9 * outflow), 0.0, w.inEye);
+    w.baseKm = max(B.a * 4.0, 0.15) * kPslHeight;
+    w.tropopause = (16.5 - 7.5 * smoothstep(15.0, 60.0, abs(lat) * 57.29578)) * kPslHeight;
+    float3 east = normalize(float3(-d.y, d.x, 0.0) + 1e-6), north = cross(d, east);
+    w.wind = (east * (B.r - 0.5) + north * (B.g - 0.5)) * 80.0;
+    return w;
+}
+
+// --- The low clouds -------------------------------------------------------------------------
+// Which kinds of low cloud a place has, from its weather and patterns too wide for the maps.
+struct FPslKinds
+{
+    float cover;    // the share of the sky the low clouds take
+    float cumulus;  // 0 a deck .. 1 cumulus
+    float open;     // cumulus in open cells rather than popcorn
+    float closed;   // a deck in closed cells rather than a sheet with rifts
+    float storm;    // how strongly storms grow (0: none)
+    float thick;    // how tall the low clouds get, km
+    float top;      // the highest any cloud here reaches over the base, km
+};
+
+FPslKinds PslKinds(float3 ground, FPslWeather w, float footKm, Texture3D Patterns, SamplerState Wrap)
+{
+    FPslKinds k;
+    // Clusters and clear patches (180 km tiles), and which pattern a field takes (360 km).
+    float4 meso = PslPattern(Patterns, Wrap, PSCTurn(ground + 91.0), 180.0, max(footKm, 3.0));
+    float4 org = PslPattern(Patterns, Wrap, PSCTurn3(ground + 47.0), 360.0, max(footKm, 6.0));
+    float broken = 1.0 - smoothstep(0.75, 1.0, w.low);
+    k.cover = saturate(w.low * (1.0 + (meso.a - 0.5) * 1.5 * broken));
+    k.cumulus = saturate((w.depth - 0.08) / 0.17);
+    k.storm = saturate((w.depth - 0.45) / 0.4) * smoothstep(0.2, 0.55, w.low);
+    // Open cells where the cover is broken (their middles are clear); fuller cover makes them popcorn or decks.
+    k.open = k.cumulus * (1.0 - k.storm) * smoothstep(0.45, 0.62, org.a) * smoothstep(0.15, 0.4, w.low) * (1.0 - smoothstep(0.5, 0.7, k.cover));
+    k.closed = 1.0 - smoothstep(0.92, 1.0, k.cover) * smoothstep(0.35, 0.6, org.r);
+    k.thick = lerp(lerp(0.4, 0.7, k.closed), lerp(1.2, 2.2, saturate((w.depth - 0.25) / 0.3)), k.cumulus) * kPslHeight;
+    k.top = max(k.thick, max(k.storm, w.shield) > 0.0 ? w.tropopause - w.baseKm + 0.6 : 0.0);
+    return k;
+}
+
+// The level of v = (1 - w) a + w b (a, b even over 0..1, w <= 0.5) above which lies the share c.
+float PslLevel(float c, float w)
+{
+    float q = 1.0 - c, w1 = 1.0 - w, corner = w / (2.0 * w1);
+    if (q < corner)
+    {
+        return sqrt(2.0 * w1 * w * q);
+    }
+    if (q > 1.0 - corner)
+    {
+        return 1.0 - sqrt(2.0 * w1 * w * (1.0 - q));
+    }
+    return q * w1 + 0.5 * w;
+}
+
+// How much of a pattern's spread a blur over footKm leaves, for features featureKm across.
+float PslKept(float footKm, float featureKm)
+{
+    float k = footKm / featureKm;
+    return rsqrt(1.0 + k * k);
+}
+
+// How much of the light a cloud of optical depth tau sends back up (two streams, g = 0.85): thick
+// cumulus ~0.75, a deck ~0.5, a thin veil a few hundredths.
+float PslReflect(float tau)
+{
+    return 0.15 * tau / (2.0 + 0.15 * tau);
+}
+
+// The low clouds at a place: x how much of it is cloud (0..1, soft at the edges), y how high the
+// top stands over the base (km), z how much of it is a storm's anvil or a cyclone's shield,
+// w the cloud's optical depth.
+//   above: the height over the base it is asked for (km): the finer patterns change with height,
+//   so that the sides of tall clouds have shapes of their own rather than the top's, drawn down
+// What all of a pixel's reads of the low clouds share (worked out once, not at every step):
+// the threshold for the cover, and how much of the clouds' spread the pixel's blur takes.
+struct FPslLowSet
+{
+    float share;     // the finer octave's weight
+    float level;     // the threshold
+    float soft;      // the edges' width
+    float invRise;   // 1 / the range above the threshold
+    float gate;      // no clouds where there is no cover
+    float lostTau;   // how far the depth goes to its mean (blurred)
+    float meanDeep;
+    float deepCu;    // the cumulus cores' depth
+    float softStorm;
+};
+
+FPslLowSet PslLowSetup(FPslKinds k, FPslWeather w, float footKm)
+{
+    FPslLowSet s;
+    const float fine = 0.3;
+    s.share = lerp(lerp(fine, fine * 0.5, k.closed), lerp(fine, fine * 0.6, k.open), k.cumulus);
+    // Crisp edges where the pixel resolves the clouds; softer as the blur takes their spread
+    // away, so that the area covered stays what the weather says.
+    float featureA = lerp(lerp(14.0, 7.0, k.closed), lerp(3.0, 7.0, k.open), k.cumulus);
+    float keptA = PslKept(footKm, featureA), keptB = PslKept(footKm, featureA / 3.0);
+    float lost = sqrt((1.0 - s.share) * (1.0 - s.share) * (1.0 - keptA * keptA) + s.share * s.share * (1.0 - keptB * keptB));
+    s.soft = max(lerp(0.06, 0.1, k.cumulus), lost);
+    s.level = PslLevel(k.cover, s.share);
+    s.invRise = 1.0 / max(1.0 - s.level, 0.2);
+    s.gate = saturate(k.cover * 30.0);
+    s.lostTau = saturate(lost * lost * 2.0);
+    float storminess = saturate((w.depth - 0.3) / 0.3);
+    s.meanDeep = lerp(lerp(7.0, 13.0, k.closed), lerp(20.0, 35.0, storminess), k.cumulus);
+    s.deepCu = lerp(28.0, 55.0, storminess);
+    s.softStorm = max(0.07, 1.0 - PslKept(footKm, 25.0));
+    return s;
+}
+
+//   detail: with the finer octave (where a pixel can see it); without, for tracing and shadows.
+//   footKm: what the pixel covers there (picks the patterns' mip).
+float4 PslLow(float3 ground, float above, FPslKinds k, FPslWeather w, FPslLowSet set, float footKm, FPSCCyclone cyclone, Texture3D Patterns,
+    SamplerState Wrap, bool detail)
+{
+    // The patterns change a little with height (no vertical walls): the coarse octave slowly all
+    // the way up, the fine one only up to the top of the cumulus (on the anvils it would draw terraces).
+    float z = min(above, k.thick);
+    float4 a = PslPattern(Patterns, Wrap, PSCTurn(ground) + float3(0.0, 0.0, 0.3 * above), kPslTile, footKm);
+    // The finer patterns only where a pixel can still see them (blurred away they are their mean).
+    float4 b = 0.5;
+    [branch] if (detail && footKm < kPslFine * 0.3)
+    {
+        b = PslPattern(Patterns, Wrap, PSCTurn3(ground) + float3(0.0, 0.0, 1.5 * z), kPslFine, footKm);
+    }
+    // Popcorn: few large cumulus, many small ones. Open cells: rings of puffs. Decks: closed
+    // cells with bumpy tops, or a sheet with rifts.
+    const float fine = 0.3;
+    float pop = lerp(a.r, b.r, fine);
+    float opened = lerp(a.b, b.r, fine * 0.6);
+    float closed = lerp(a.g, b.a, fine * 0.5);
+    float sheet = lerp(a.a, b.a, fine);
+    float v = lerp(lerp(sheet, closed, k.closed), lerp(pop, opened, k.open), k.cumulus);
+    float alpha = saturate((v - set.level) / set.soft + 0.5) * set.gate;
+    float rise = saturate((v - set.level) * set.invRise);
+    float top = k.thick * lerp(sqrt(rise), 0.3 + 0.7 * sqrt(rise), 1.0 - k.cumulus) * (0.7 + 0.3 * a.r);
+    // Optical depth: thin at the fringes, thick in the cores; decks thinner, thinnest in their
+    // lanes and rifts. Blurred, a field keeps the mean depth of its clouds.
+    float deep = lerp(lerp(lerp(3.0, 10.0, rise), lerp(3.5, 22.0, pow(rise, 0.7)), k.closed),
+        lerp(2.0, set.deepCu, sqrt(saturate(rise * 1.5))), k.cumulus);
+    float tau = lerp(deep, set.meanDeep, set.lostTau);
+    float anvil = 0.0;
+    [branch] if (k.storm > 0.0 || w.shield > 0.0)
+    {
+        // Storms: cells ~20 km apart, the strongest growing to the tropopause and spreading
+        // there into a flat anvil with a dome over the updraft. A cyclone's shield is one anvil.
+        float4 s = PslPattern(Patterns, Wrap, PSCTurn(ground + 211.0), 120.0, footKm);
+        // The cell's strength sets its height; the finer pattern only frays its edges (in the
+        // height it moved the domes by km, which the shadows, read without it, took for towers).
+        float strength = s.a - (1.0 - k.storm) * 0.45 + w.shield * 0.8;
+        anvil = saturate((strength + (b.a - 0.5) * 0.12 - 0.64) / set.softStorm + 0.5) * saturate(max(k.storm, w.shield) * 4.0);
+        // A wide dome over the whole cell, steepest half way, with overshooting tops over the
+        // cores. At the tropopause's full height (10 km at this scale) on cells 20-30 km wide,
+        // rising over a few km, the towers stood up as blocks with striped walls.
+        float x = saturate((strength - 0.64 + 0.5 * set.softStorm) / 0.4);  // from the cumulus tops where the storm begins (no rim wall)
+        float height = lerp(k.thick, 0.8 * (w.tropopause - w.baseKm), x * (2.0 - x)) + 0.8 * saturate((strength - 0.86) * 6.0) * a.r;
+        height -= w.shield * 1.2 * smoothstep(0.3, 1.0, cyclone.r / max(cyclone.reach, 0.5));
+        // An eyewall: the shield's inner edge rises; the eye is clear.
+        anvil *= 1.0 - w.inEye;
+        top = max(top, (height + (b.a - 0.5) * 0.25) * anvil);
+        tau = lerp(tau, 70.0 + 30.0 * b.a, anvil);
+        alpha = max(alpha, anvil);
+    }
+    return float4(alpha, top, anvil, tau);
+}
+
+// --- Mid and high -------------------------------------------------------------------------
+// Altocumulus where the cover is broken: small cells; altostratus where it is full: a sheet with
+// holes. x how much of it is cloud, y its optical depth.
+float2 PslMid(float3 ground, float mid, float footKm, Texture3D Patterns, SamplerState Wrap)
+{
+    float4 a = PslPattern(Patterns, Wrap, PSCTurn(ground + 333.0), 12.0, footKm);  // flecks ~1 km
+    float4 b = PslPattern(Patterns, Wrap, PSCTurn3(ground + 17.0), 90.0, footKm);  // sheets, holes ~15 km
+    float sheet = smoothstep(0.75, 1.0, mid);
+    float v = lerp(lerp(a.r, b.a, 0.45), lerp(a.a, b.a, 0.7), sheet);
+    float share = lerp(0.45, 0.3, sheet);
+    float kA = PslKept(footKm, 2.0), kB = PslKept(footKm, 15.0);
+    float lost = sqrt((1.0 - share) * (1.0 - share) * (1.0 - kA * kA) + share * share * (1.0 - kB * kB));
+    float level = PslLevel(mid, share);
+    float cover = saturate((v - level) / max(0.07, lost) + 0.5) * saturate(mid * 20.0);
+    float rise = saturate((v - level) / max(1.0 - level, 0.2));
+    float tau = lerp(lerp(0.6, 4.5, rise), 2.5, saturate(lost * 1.4)) * lerp(1.0, 1.3, sheet);
+    return float2(cover, tau);
+}
+
+// Cirrus: fibres drawn out along the parallels (the way of the jet), bent by wide eddies, in
+// patches. Moves east at 25 m/s on top of the drift.
+float2 PslHigh(float3 d, float3 ground, float radius, float time, float high, float footKm, Texture3D Patterns, SamplerState Wrap)
+{
+    float lat = asin(clamp(d.z, -1.0, 1.0)), lon = atan2(d.y, d.x) + time * 0.025 / radius;
+    float wander = PSCWander(ground * 5.0);
+    float bend = PslPattern(Patterns, Wrap, PSCTurn(ground + 500.0), 360.0, max(footKm, 20.0)).a - 0.5;
+    float3 p = PSCParallel(lat + bend * 18.0 / radius, lon, radius, 6.0, 160.0, 0.4 * wander);  // streaks 6 x 50 km
+    float fibre = Patterns.SampleLevel(Wrap, p, clamp(log2(max(footKm * 128.0 / 6.0, 1.0)), 0.0, 7.0)).a;
+    float3 q = PSCParallel(lat + bend * 10.0 / radius, lon, radius, 45.0, 37.0, 0.7 * wander);  // patches 45 x 220 km
+    float patch = Patterns.SampleLevel(Wrap, q, clamp(log2(max(footKm * 128.0 / 45.0, 1.0)), 0.0, 7.0)).a;
+    // Most of the sky's cirrus is too thin to see from above: what shows are patches of streaks.
+    float level = 1.0 - 0.45 * high;
+    float cover = saturate((patch - level) / max(0.12, 1.0 - PslKept(footKm, 40.0)) + 0.5) * saturate(high * 8.0);
+    float keep = PslKept(footKm, 4.0);
+    float streak = lerp(0.35, smoothstep(0.45, 0.85, fibre), keep);
+    float tau = (0.1 + 1.1 * streak) * smoothstep(level, level + 0.35, patch);
+    return float2(cover, tau);
+}
+
+// --- The layer ------------------------------------------------------------------------------
+struct FPslView
+{
+    float3 camera;      // km from the centre
+    float3 dir;         // the ray
+    float tMax;         // km to the ground or whatever stands in front
+    float radius;       // sea level, km
+    float3 sun;
+    float3 drift;       // km the clouds have moved (wraps every 5400 km)
+    float time;         // s
+    float4 cyclone;     // as PSCCyclone takes it
+    float pixel;        // radians a pixel spans
+    float steps;        // relief steps (0: flat)
+    float shadowSteps;
+    float haze;
+    int hidden;         // for tuning: 1 no cirrus, 2 no mid layer, 4 no low clouds
+};
+
+// Where to read the patterns for a point: twisted round a cyclone, drifted.
+float3 PslGround(float3 p, FPslView v, out FPSCCyclone cyclone)
+{
+    float3 d = normalize(p);
+    cyclone = PSCCyclone(d, v.cyclone, v.radius);
+    return cyclone.d * v.radius - v.drift;
+}
+
+// What a pixel's footprint covers at distance t where the ray meets a sphere at cos(incidence) mu.
+float PslFoot(float t, float mu, float pixel)
+{
+    return t * pixel * min(rsqrt(max(abs(mu), 1e-3)), 4.0);
+}
+
+// The clouds along a ray: rgb the light they send (per unit of sunlight, the air in front
+// included), a how much they hide what is behind (premultiplied: add rgb, scale what is behind by 1 - a).
+static float PslDebug = 0.0;  // CloudLab: what a debug view shows
+static float3 PslDebugKinds = 0.0;
+
+float4 PlanetSimCloudLayer(FPslView v, Texture2D WeatherA, Texture2D WeatherB, SamplerState LatLon, Texture3D Patterns, SamplerState Wrap)
+{
+    float3 o = v.camera, dir = v.dir;
+    float R = v.radius;
+    // Where the ray crosses the cloud levels decides the weather it sees.
+    float2 near = PslSphere(o, dir, R + 2.0);
+    if (near.x > near.y || near.y < 0.0)
+    {
+        return 0.0;
+    }
+    float tAnchor = near.x > 0.0 ? near.x : near.y;
+    if (tAnchor > v.tMax + 30.0)
+    {
+        return 0.0;
+    }
+    float3 anchor = o + dir * tAnchor;
+    FPSCCyclone cyclone;
+    float3 ground = PslGround(anchor, v, cyclone);
+    float3 up = normalize(anchor);
+    FPslWeather w = PslWeather(up, ground, R, cyclone, WeatherA, WeatherB, LatLon, Patterns, Wrap);
+    if (w.low + w.mid + w.high < 0.005)
+    {
+        return 0.0;
+    }
+    float footAnchor = PslFoot(tAnchor, dot(dir, up), v.pixel);
+    FPslKinds k = PslKinds(ground, w, footAnchor, Patterns, Wrap);
+    FPslLowSet lowSet = PslLowSetup(k, w, footAnchor);
+    PslDebugKinds = float3(k.cumulus * (1.0 - k.open), k.open, k.closed * (1.0 - k.cumulus));
+
+    float4 result = 0.0;  // front to back
+    float3 lightSum = 0.0;
+
+    // High, then mid (seen from above they are in front).
+    float rHigh = R + w.tropopause - 1.2;
+    float rMid = R + (3.0 + 0.8 * (1.0 - abs(up.z))) * kPslHeight;
+    float2 sh = PslSphere(o, dir, rHigh), sm = PslSphere(o, dir, rMid);
+    float tHigh = sh.x > 0.0 ? sh.x : sh.y, tMid = sm.x > 0.0 ? sm.x : sm.y;
+    float alphaMidAbove = 0.0;
+    float4 midLayer = 0.0;  // premultiplied; in front of the low clouds or, where a top rises through it, behind
+    [branch] if ((v.hidden & 1) == 0 && w.high > 0.01 && sh.x <= sh.y && tHigh > 0.0 && tHigh < v.tMax)
+    {
+        float3 p = o + dir * tHigh, n = normalize(p);
+        FPSCCyclone c;
+        float3 g = PslGround(p, v, c);
+        float2 f = PslHigh(c.d, g, R, v.time, w.high, PslFoot(tHigh, dot(dir, n), v.pixel), Patterns, Wrap);
+        float reflect = PslReflect(f.y / max(abs(dot(dir, n)), 0.15));
+        float3 sunlight = PslSunOnCloud(p, v.sun, R, v.haze);
+        float forward = 1.0 + 3.0 * pow(saturate(dot(dir, v.sun)), 8.0);
+        float3 light = (sunlight * forward * saturate(dot(n, v.sun) + 0.25) + PslSkyLight(p, v.sun, R)) / PSL_PI;
+        result.rgb += (1.0 - result.a) * f.x * reflect / 0.8 * light;
+        result.a += (1.0 - result.a) * f.x * (1.0 - (1.0 - reflect) * (1.0 - reflect));
+    }
+    [branch] if ((v.hidden & 2) == 0 && w.mid > 0.01 && sm.x <= sm.y && tMid > 0.0 && tMid < v.tMax)
+    {
+        float3 p = o + dir * tMid, n = normalize(p);
+        FPSCCyclone c;
+        float3 g = PslGround(p, v, c);
+        float foot = PslFoot(tMid, dot(dir, n), v.pixel);
+        float2 f = PslMid(g, w.mid, foot, Patterns, Wrap);
+        // A little relief from the sheet's slope towards the Sun.
+        float3 toSun = normalize(v.sun - n * dot(v.sun, n) + 1e-5);
+        float2 sunward = PslMid(g + toSun * max(0.6, foot), w.mid, foot, Patterns, Wrap);
+        float slope = clamp((f.x * f.y - sunward.x * sunward.y) * 0.08 / max(dot(n, v.sun), 0.15), -0.4, 0.3);
+        float reflect = PslReflect(f.y * lerp(1.0, 1.0 / max(abs(dot(dir, n)), 0.2), 0.5));
+        float3 sunlight = PslSunOnCloud(p, v.sun, R, v.haze);
+        float3 light = (sunlight * saturate(dot(n, v.sun) + 0.2) * (1.0 + slope) + PslSkyLight(p, v.sun, R)) / PSL_PI;
+        float hide = f.x * (1.0 - (1.0 - reflect) * (1.0 - reflect));
+        midLayer = float4(f.x * reflect / 0.8 * light, hide);
+        alphaMidAbove = hide;
+    }
+
+    // The low clouds: trace the ray into their height field.
+    float rBase = R + w.baseKm, rTop = rBase + k.top;
+    float2 st = PslSphere(o, dir, rTop), sb = PslSphere(o, dir, rBase);
+    [branch] if ((v.hidden & 4) == 0 && st.x <= st.y && st.y > 0.0 && k.cover + k.storm + w.shield > 0.005)
+    {
+        float t0 = max(st.x, 0.0);
+        float t1 = (sb.x <= sb.y && sb.x > 0.0) ? sb.x : st.y;
+        t1 = min(t1, v.tMax);
+        float3 hit = 0.0;
+        float4 field = 0.0;
+        float tHit = -1.0;
+        // As many steps as the layer's depth spans pixels on the screen (its parallax), up to the
+        // preset's; flat where that is less than one.
+        float muTop = abs(dot(dir, normalize(o + dir * t0)));
+        float parallax = k.top * sqrt(saturate(1.0 - muTop * muTop)) / max(t0 * v.pixel, 1e-4);
+        float steps = min(ceil(parallax / 2.0), v.steps);
+        PslDebug = steps;
+        [branch] if (steps < 1.5)
+        {
+            // Flat: the clouds where the ray crosses half their height.
+            float2 sMid = PslSphere(o, dir, rBase + 0.5 * k.thick);
+            tHit = sMid.x > 0.0 ? sMid.x : sMid.y;
+            hit = o + dir * tHit;
+            FPSCCyclone c;
+            field = PslLow(PslGround(hit, v, c), 0.5 * k.thick, k, w, lowSet, PslFoot(tHit, dot(dir, normalize(hit)), v.pixel), c, Patterns, Wrap, true);
+        }
+        else
+        {
+            // More steps where the ray runs long through the layer (towards the horizon).
+            float len = t1 - t0;
+            float n = steps;
+            float dt = len / n;
+            float prevT = t0;
+            for (float i = 0.0; i < n; i += 1.0)
+            {
+                float t = t0 + (i + 1.0) * dt;
+                float3 p = o + dir * t;
+                float r = length(p);
+                FPSCCyclone c;
+                float4 f = PslLow(PslGround(p, v, c), r - rBase, k, w, lowSet, PslFoot(t, dot(dir, p / r), v.pixel), c, Patterns, Wrap, true);
+                // Below 0: inside the cloud. (Smooth across the edges, where the cloud thins out.)
+                if (r - rBase - f.y * saturate(f.x * 3.0) < 0.0)
+                {
+                    // Halve the step where the ray went in, three times.
+                    float lo = prevT, hi = t;
+                    field = f;
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        float tm = 0.5 * (lo + hi);
+                        float3 pm = o + dir * tm;
+                        float rm = length(pm);
+                        FPSCCyclone cm;
+                        float4 fm = PslLow(PslGround(pm, v, cm), rm - rBase, k, w, lowSet, PslFoot(tm, dot(dir, pm / rm), v.pixel), cm, Patterns, Wrap, true);
+                        if (rm - rBase - fm.y * saturate(fm.x * 3.0) < 0.0)
+                        {
+                            hi = tm;
+                            field = fm;
+                        }
+                        else
+                        {
+                            lo = tm;
+                        }
+                    }
+                    tHit = hi;
+                    hit = o + dir * tHit;
+                    break;
+                }
+                prevT = t;
+            }
+        }
+        [branch] if (tHit > 0.0 && field.x > 0.002)
+        {
+            float3 n0 = normalize(hit);
+            float foot = PslFoot(tHit, dot(dir, n0), v.pixel);
+            // The surface's slope, from the height field across a step of at least a pixel.
+            float3 east = normalize(cross(float3(0, 0, 1), n0) + float3(1e-5, 0, 0)), north = cross(n0, east);
+            float e = max(foot, 0.25);
+            FPSCCyclone c;
+            float3 g0 = PslGround(hit, v, c);
+            float above = length(hit) - rBase;
+            float4 fe = PslLow(g0 + east * e, above, k, w, lowSet, foot, c, Patterns, Wrap, true);
+            float4 fn = PslLow(g0 + north * e, above, k, w, lowSet, foot, c, Patterns, Wrap, true);
+            float sharp = lerp(1.0, 0.35, field.z);  // anvils are smooth
+            float3 normal = normalize(n0 - (east * (fe.y - field.y) + north * (fn.y - field.y)) * sharp / e);
+            // Shadows from taller clouds towards the Sun.
+            float shadow = 1.0;
+            float sunUp = dot(n0, v.sun);
+            // Fewer steps with the Sun high, where shadows are short.
+            float shadowSteps = ceil(v.shadowSteps * saturate(1.4 - sunUp));
+            [branch] if (shadowSteps > 0.0 && sunUp > -0.05)
+            {
+                float exitKm = (rTop - length(hit)) / max(sunUp, 0.04) + 0.3;
+                float lit = 1.0;
+                for (float j = 0.0; j < shadowSteps; j += 1.0)
+                {
+                    float s = (j + 0.6) / shadowSteps;
+                    float ts = exitKm * s * s;
+                    float3 p = hit + v.sun * ts;
+                    float r = length(p);
+                    FPSCCyclone cs;
+                    float4 f = PslLow(PslGround(p, v, cs), r - rBase, k, w, lowSet, max(foot, ts * 0.15), cs, Patterns, Wrap, false);
+                    // Read without the finer octave, the tops differ from the drawn ones by up to
+                    // ~0.15 km: only what stands higher than that shades, and softly, more so
+                    // farther off (light gets round and through cloud edges).
+                    float over = rBase + f.y - r - 0.15;
+                    lit *= 1.0 - f.x * saturate(f.w / 10.0) * saturate(over / (0.3 + 0.15 * ts));
+                }
+                // (Light comes through and round the clouds: a shadow is never black.)
+                shadow = 1.0 - 0.6 * (1.0 - lit);
+            }
+            bool aboveMid = tHit < tMid || tMid <= 0.0;  // the top rises through the mid sheet
+            shadow *= 1.0 - 0.45 * alphaMidAbove * (aboveMid ? 0.0 : 1.0);
+            float3 sunlight = PslSunOnCloud(hit, v.sun, R, v.haze);
+            float wrap = saturate((dot(normal, v.sun) + 0.3) / 1.3);
+            float direct = shadow * (0.2 + 0.8 * wrap);
+            // Looked at slantwise a cloud is deeper; what it reflects, and what of the ground still
+            // shows through it (diffusely, twice).
+            float slant = field.w * lerp(1.0, 1.0 / max(abs(dot(dir, n0)), 0.2), 0.5);
+            float reflect = PslReflect(slant);
+            float hide = field.x * (1.0 - (1.0 - reflect) * (1.0 - reflect));
+            // Seen against the Sun, thin clouds and edges glow.
+            float silver = (1.0 - reflect) * 2.5 * pow(saturate(dot(dir, v.sun)), 6.0);
+            float low = saturate(field.y / max(k.thick, 0.1));
+            float3 sky = PslSkyLight(hit, v.sun, R) * (0.55 + 0.45 * dot(normal, n0)) * lerp(0.6, 1.0, low);
+            float3 bounce = sunlight * saturate(sunUp) * 0.06 * saturate(0.5 - 0.5 * dot(normal, n0));
+            // Down the side of a tower, less light gets in (from the sky, and through it from the Sun).
+            float depthDown = saturate((rBase + field.y - length(hit)) / max(field.y, 0.3));
+            float occluded = 1.0 - 0.55 * depthDown;
+            float3 light = (sunlight * (direct + silver) * lerp(1.0, occluded, 0.6) + sky * occluded + bounce) / PSL_PI;
+            float4 lowLayer = float4(field.x * reflect / 0.8 * light, hide);
+            float4 first = aboveMid ? lowLayer : midLayer, second = aboveMid ? midLayer : lowLayer;
+            result.rgb += (1.0 - result.a) * first.rgb;
+            result.a += (1.0 - result.a) * first.a;
+            result.rgb += (1.0 - result.a) * second.rgb;
+            result.a += (1.0 - result.a) * second.a;
+            midLayer = 0.0;
+        }
+    }
+    result.rgb += (1.0 - result.a) * midLayer.rgb;
+    result.a += (1.0 - result.a) * midLayer.a;
+    if (result.a <= 0.0)
+    {
+        return 0.0;
+    }
+    // The air in front of the clouds.
+    float3 through;
+    float3 air = PslAirBetween(o, dir, tAnchor, v.sun, R, v.haze, 4, through);
+    return float4(result.rgb * through + air * result.a, result.a);
+}
+
+// How much sunlight reaches a point on the ground through the clouds above it (0..1).
+float PlanetSimCloudShadow(float3 p, FPslView v, Texture2D WeatherA, Texture2D WeatherB, SamplerState LatLon, Texture3D Patterns, SamplerState Wrap)
+{
+    float R = v.radius;
+    float3 n = normalize(p);
+    float sunUp = dot(n, v.sun);
+    float h = length(p) - R;
+    // At night, or above the clouds (a craft in orbit, another body): their shadow can't reach.
+    if (sunUp <= 0.0 || h > 14.0)
+    {
+        return 1.0;
+    }
+    FPSCCyclone c;
+    float3 g = PslGround(p, v, c);
+    FPslWeather w = PslWeather(n, g, R, c, WeatherA, WeatherB, LatLon, Patterns, Wrap);
+    if (w.low + w.mid < 0.005)
+    {
+        return 1.0;
+    }
+    FPslKinds k = PslKinds(g, w, 1.0, Patterns, Wrap);
+    FPslLowSet lowSet = PslLowSetup(k, w, 0.4);
+    float low = 1.0;
+    float middle = w.baseKm + 0.5 * k.thick;
+    if (h < middle)
+    {
+        float2 s = PslSphere(p, v.sun, R + middle);
+        FPSCCyclone cq;
+        float4 f = PslLow(PslGround(p + v.sun * s.y, v, cq), 0.5 * k.thick, k, w, lowSet, 0.4, cq, Patterns, Wrap, false);
+        low = 1.0 - 0.85 * f.x * saturate(f.w / 10.0);
+    }
+    float high = 1.0;
+    if (h < 2.2)
+    {
+        float2 sMid = PslSphere(p, v.sun, R + 2.2);
+        FPSCCyclone cm;
+        float2 m = PslMid(PslGround(p + v.sun * sMid.y, v, cm), w.mid, 0.6, Patterns, Wrap);
+        high = 1.0 - 0.5 * m.x * saturate(m.y / 4.0);
+    }
+    return low * high;
+}

@@ -15,6 +15,7 @@ namespace PlanetSimFx
 		Methalox,    // LOX + LCH4: blue-violet
 		Hypergolic,  // NTO + UDMH/hydrazine: pale orange-pink
 		Solid,       // bright white-orange, thick smoke
+		Jet,         // a jet's afterburner: violet with yellow-white diamonds, no smoke
 		Other,
 	};
 
@@ -78,15 +79,27 @@ namespace PlanetSimFx
 	};
 	PLANETSIM_API FPlumeShape PlumeShape(double ExitRadius, double AmbientPressure, double ThrustFraction, EPropellantKind Kind,
 		double ExitPressure = 40000.0);
+	// A jet's afterburner, lit this far (0..1): short, with a close row of shock diamonds.
+	PLANETSIM_API FPlumeShape ReheatShape(double NozzleRadius, double AmbientPressure, double Reheat);
 	// Radius (m) at fraction S along the plume (0 nozzle, 1 end).
 	PLANETSIM_API double PlumeRadius(const FPlumeShape& Shape, double S);
 	// Brightness (0..1+) at fraction S, with shock diamonds as bright bands.
 	PLANETSIM_API double PlumeBrightness(const FPlumeShape& Shape, double S);
 
-	// Plasma sheath colour against air speed: orange below ~7 km/s, shifting
-	// through pink to violet towards 11 km/s.
-	PLANETSIM_API FLinearColor PlasmaColor(double AirSpeed);
-	// Sheath strength (0..1) from the stagnation heat flux (W/m^2).
+	// How the air round a falling craft glows (M_Plasma, Shaders/Public/Reentry.ush).
+	struct FReentryLook
+	{
+		double Strength = 0.0;    // 0 none, 1 full; it goes on above, slower
+		double Brightness = 0.0;
+		double WakeLength = 0.0;  // m
+		FLinearColor Hot;         // at the shock wave
+		FLinearColor Flames;      // off the edges
+		FLinearColor Wake;        // what stays behind
+	};
+	// From the heat flux where the air is stopped (W/m^2) and the air speed (m/s, as at the real planets' size);
+	// the craft as the air meets it (m): how thick, how long along the flow, how far out from its middle.
+	PLANETSIM_API FReentryLook ReentryLook(double HeatFlux, double AirSpeed, double Thickness, double Length, double Reach);
+	// The same as a level (0..1), for sound, shaking and the like.
 	PLANETSIM_API double PlasmaIntensity(double HeatFlux);
 	// Vapour cone strength (0..1): a transonic effect in dense air.
 	PLANETSIM_API double VaporConeIntensity(double Mach, double AirDensity);
@@ -98,6 +111,7 @@ namespace PlanetSimFx
 		double X = 0.0;         // m behind the front
 		double Radius = 0.0;    // m, of the body there
 		double Strength = 0.0;  // 0..1: how sharply the body turns away
+		double Reach = 0.0;     // m from the axis at its widest; 0: as far as its strength says
 	};
 	// Outline: the body's radius every Step metres from the front back. The strongest first, at most
 	// MaxCount, none where the body ends (the exhaust is there).

@@ -24,14 +24,13 @@
 #include "PlanetSim.h"
 #include "Hangar/HangarPawn.h"
 #include "UI/FlightHUD.h"
-#include "UI/MainMenuHUD.h"
+#include "Flight/GameSettings.h"
+#include "Flight/Missions.h"
+#include "UI/GameUiSubsystem.h"
+#include "UI/MenuDirector.h"
+#include "UI/SGameMenu.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
-
-namespace PlanetSimGameModePrivate
-{
-	const TCHAR* MapPath = TEXT("/Engine/Maps/Entry");
-}
 
 APlanetSimGameMode::APlanetSimGameMode()
 {
@@ -50,18 +49,17 @@ void APlanetSimGameMode::InitGame(const FString& MapName, const FString& Options
 	EngineOption = UGameplayStatics::ParseOption(Options, TEXT("engine"));
 	// The standalone game opens on the main menu; play-in-editor and tests go straight to flight.
 	bMenuMode = Mode.Equals(TEXT("menu"), ESearchCase::IgnoreCase) || (Mode.IsEmpty() && !GIsEditor);
+	MissionOption = UGameplayStatics::ParseOption(Options, TEXT("mission"));
+	TimeOption = UGameplayStatics::ParseOption(Options, TEXT("time"));
+	SceneOption = UGameplayStatics::GetIntOption(Options, TEXT("scene"), -1);
 	const FString Craft = UGameplayStatics::ParseOption(Options, TEXT("craft"));
 	if (!Craft.IsEmpty())
 	{
 		LaunchCraft = Craft;
 	}
-	if (bHangarMode || bLabMode || bTestMode)
+	if (bHangarMode || bLabMode || bTestMode || bMenuMode)
 	{
 		HUDClass = AHUD::StaticClass();
-	}
-	else if (bMenuMode)
-	{
-		HUDClass = AMainMenuHUD::StaticClass();
 	}
 }
 
@@ -129,27 +127,79 @@ void APlanetSimGameMode::HandleStartingNewPlayer_Implementation(APlayerControlle
 		}
 		return;
 	}
-	AVessel* Vessel = Universe->GetActiveVesselActor();
-	if (!Vessel)
+	if (bMenuMode)
 	{
-		Vessel = Universe->SpawnVesselOnPad(LaunchCraft);
+		if (!MenuDirector)
+		{
+			Universe->LaunchCraftName = LaunchCraft;
+			MenuDirector = GetWorld()->SpawnActor<AMenuDirector>(AMenuDirector::StaticClass(), FTransform::Identity, Params);
+			MenuDirector->Setup(Universe, static_cast<EMenuScene>(FMath::Clamp(SceneOption >= 0 ? SceneOption : PlanetSimSettings::Get().MenuScene, 0, static_cast<int32>(EMenuScene::Surprise))));
+		}
+		NewPlayer->Possess(MenuDirector);
+		return;
 	}
-	if (Vessel)
+	if (!Universe->GetActiveVesselActor())
+	{
+		StartFlight(*Universe);
+	}
+	if (AVessel* Vessel = Universe->GetActiveVesselActor())
 	{
 		NewPlayer->Possess(Vessel);
 	}
+}
+
+void APlanetSimGameMode::StartFlight(AUniverseDirector& Universe)
+{
+	UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this);
+	const FString Save = Ui ? Ui->TakePendingSave() : FString();
+	if (!Save.IsEmpty() && Universe.LoadGame(Save))
+	{
+		return;
+	}
+	Universe.LaunchCraftName = LaunchCraft;
+	const FMission* Mission = PlanetSimMissions::Find(MissionOption);
+	if (Mission && PlanetSimMissions::Start(*Mission, Universe))
+	{
+		return;
+	}
+	struct FTimeOfDay
+	{
+		const TCHAR* Name;
+		double Sun;  // degrees over the horizon
+		bool bMorning;
+	};
+	static const FTimeOfDay Times[] = {{TEXT("morning"), 15.0, true}, {TEXT("noon"), 38.0, true}, {TEXT("evening"), 5.0, false}, {TEXT("night"), -12.0, false}};
+	const FTimeOfDay* Time = Algo::FindByPredicate(Times, [this](const FTimeOfDay& Each) { return TimeOption.Equals(Each.Name, ESearchCase::IgnoreCase); });
+	if (Time && Universe.AdvanceToSun(Time->Sun, Time->bMorning, 0.0))
+	{
+		Universe.RelaunchCraft();  // the pad has moved on with the Earth
+		return;
+	}
+	Universe.SpawnVesselOnPad(LaunchCraft);
 }
 
 void APlanetSimGameMode::StartPlay()
 {
 	Super::StartPlay();
 	PlanetSimQuality::ApplySaved();
-	// Dev aid: -PsCommands="PsOrbit 200;PsMap" runs console commands once the scene is up.
+	PlanetSimSettings::Apply();
+	if (UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this))
+	{
+		Ui->SceneStarted(bMenuMode ? EGamePlace::Menu : bHangarMode ? EGamePlace::Hangar : bLabMode ? EGamePlace::EngineLab : bTestMode ? EGamePlace::TestStand : EGamePlace::Flight);
+		if (bMenuMode)
+		{
+			Ui->OpenMain();
+		}
+	}
+	// Dev aid: -PsCommands="PsOrbit 200;PsMap" runs console commands once the first scene is up. Only the
+	// first: a later flight (a rocket launched from the hangar, say) must not get "PsCraft FC-1" again.
+	static bool bCommandsRun = false;
 	FString Commands;
-	if (FParse::Value(FCommandLine::Get(), TEXT("PsCommands="), Commands, false))
+	if (!bCommandsRun && FParse::Value(FCommandLine::Get(), TEXT("PsCommands="), Commands, false))
 	{
 		FTimerHandle CommandTimer;
 		GetWorldTimerManager().SetTimer(CommandTimer, FTimerDelegate::CreateWeakLambda(this, [this, Commands]() {
+			bCommandsRun = true;
 			APlayerController* Controller = GetWorld()->GetFirstPlayerController();
 			TArray<FString> List;
 			Commands.TrimQuotes().ParseIntoArray(List, TEXT(";"));
@@ -229,6 +279,22 @@ void APlanetSimGameMode::StartPlay()
 			return true;
 		}));
 	});
+	// -PsLateCommands="ListTextures" runs console commands three seconds before the shot, with the scene loaded.
+	FString LateCommands;
+	if (FParse::Value(FCommandLine::Get(), TEXT("PsLateCommands="), LateCommands, false))
+	{
+		Schedule(FMath::Max(Delay - 3.0f, 0.1f), [this, LateCommands]() {
+			if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+			{
+				TArray<FString> List;
+				LateCommands.TrimQuotes().ParseIntoArray(List, TEXT(";"));
+				for (const FString& Command : List)
+				{
+					Controller->ConsoleCommand(Command);
+				}
+			}
+		});
+	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("PsProfileGPU")))
 	{
 		// Before the averaged frames: the profiled frame itself is slow.
@@ -247,7 +313,7 @@ void APlanetSimGameMode::StartPlay()
 		return nullptr;
 	};
 	TFunction<void()> Capture = [this, ShotPath, Average, GetVessel]() {
-		FScreenshotRequest::RequestScreenshot(ShotPath, /*bShowUI=*/true, /*bAddFilenameSuffix=*/false);
+		FScreenshotRequest::RequestScreenshot(ShotPath, /*bShowUI=*/!FParse::Param(FCommandLine::Get(), TEXT("PsNoUi")), /*bAddFilenameSuffix=*/false);
 		if (const APlayerController* Controller = GetWorld()->GetFirstPlayerController())
 		{
 			if (Controller->PlayerCameraManager)
@@ -338,29 +404,70 @@ void APlanetSimGameMode::PsTest(const FString& What, float Value)
 	UE_LOG(LogPlanetSim, Warning, TEXT("PsTest: no '%s'"), *What);
 }
 
+void APlanetSimGameMode::PsMenu(const FString& Page)
+{
+	UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this);
+	if (!Ui)
+	{
+		return;
+	}
+	if (Page.Equals(TEXT("cover"), ESearchCase::IgnoreCase))
+	{
+		const FMission& Mission = PlanetSimMissions::All()[3];
+		Ui->ShowCoverForPicture({FString(), Mission.Title, Mission.Place, Mission.Picture});
+		return;
+	}
+	if (!Ui->IsOpen())
+	{
+		Ui->OpenPause();
+	}
+	if (SGameMenu* Menu = Ui->GetMenu())
+	{
+		Menu->OpenByName(Page);
+	}
+}
+
+// --- Going somewhere else ---------------------------------------------------------------
+
+namespace PlanetSimGameModePrivate
+{
+	void Travel(const UObject* WorldContext, FGameTrip Trip)
+	{
+		if (UGameUiSubsystem* Ui = UGameUiSubsystem::Get(WorldContext))
+		{
+			Ui->Travel(Trip);
+		}
+		else
+		{
+			UGameplayStatics::OpenLevel(WorldContext, FName(TEXT("/Engine/Maps/Entry")), true, Trip.Options);
+		}
+	}
+}
+
 void APlanetSimGameMode::TravelToHangar(const UObject* WorldContext, const FString& CraftName)
 {
-	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true,
-		FString::Printf(TEXT("mode=hangar?craft=%s"), *CraftName));
+	PlanetSimGameModePrivate::Travel(WorldContext, {FString::Printf(TEXT("mode=hangar?craft=%s"), *CraftName), TEXT("Hangar"), TEXT("Assembly building"), TEXT("hangar.jpg")});
 }
 
 void APlanetSimGameMode::TravelToFlight(const UObject* WorldContext, const FString& CraftName)
 {
-	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true,
-		FString::Printf(TEXT("mode=flight?craft=%s"), *CraftName));
+	if (UGameUiSubsystem* Ui = UGameUiSubsystem::Get(WorldContext))
+	{
+		Ui->Launch(CraftName, FString());
+	}
 }
 
 void APlanetSimGameMode::TravelToEngineLab(const UObject* WorldContext)
 {
-	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=enginelab"));
+	PlanetSimGameModePrivate::Travel(WorldContext, {TEXT("mode=enginelab"), TEXT("Engine Lab"), TEXT("Space center"), TEXT("lab.jpg")});
 }
 
 void APlanetSimGameMode::TravelToTestStand(const UObject* WorldContext)
 {
-	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=teststand"));
+	PlanetSimGameModePrivate::Travel(WorldContext, {TEXT("mode=teststand"), TEXT("Test stand"), TEXT("Space center"), TEXT("stand.jpg")});
 }
 
 void APlanetSimGameMode::TravelToMenu(const UObject* WorldContext)
 {
-	UGameplayStatics::OpenLevel(WorldContext, FName(PlanetSimGameModePrivate::MapPath), true, TEXT("mode=menu"));
+	PlanetSimGameModePrivate::Travel(WorldContext, {TEXT("mode=menu"), FString(), FString(), FString()});
 }

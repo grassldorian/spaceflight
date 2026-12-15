@@ -6,16 +6,19 @@
 #include "ProceduralMeshComponent.h"
 #include "Tasks/Task.h"
 
+#include "Flight/QualitySettings.h"
+#include "Planets/ForestComponent.h"
 #include "Planets/SiteActor.h"
 #include "Terrain/Terrain.h"
+#include "Astro/Constants.h"
 #include "Universe/AstroConversions.h"
 
 #include <algorithm>
 
 namespace CelestialBodyPrivate
 {
-	TAutoConsoleVariable<float> CVarCloudShell(TEXT("ps.CloudShellKm"), 60000.0f,
-		TEXT("Camera altitude (km) from which the flat cloud shell takes over from Earth's volumetric clouds, fully at 1.5 times that."), ECVF_Default);
+	TAutoConsoleVariable<float> CVarCloudShell(TEXT("ps.CloudShellKm"), 1500.0f,
+		TEXT("Camera altitude (km) from which the far cloud layer (M_CloudLayer) takes over from Earth's own clouds (PlanetClouds), fully at twice that."), ECVF_Default);
 
 	constexpr int32 MaxJobs = 16;
 	constexpr int32 MaxUploadsPerFrame = 16;
@@ -23,7 +26,12 @@ namespace CelestialBodyPrivate
 	constexpr int32 KeepLevels = 4;       // levels this coarse are never evicted (fallbacks)
 	constexpr int32 ShadowLevels = 6;     // the deepest levels cast shadows
 	constexpr int32 CloudQuads = 96;
-	constexpr double CloudAltitude = 6000.0;      // m
+	constexpr double CloudAltitude = 6000.0;      // m, the old flat shell (M_Clouds)
+	constexpr double CloudLayerTop = 16000.0;     // m, above the highest cloud tops (CloudLayer.ush)
+
+	// The cloud layer's relief and shadow steps by the Clouds option (Low to Epic).
+	constexpr float CloudLayerSteps[4] = {4.0f, 6.0f, 12.0f, 24.0f};
+	constexpr float CloudLayerShadowSteps[4] = {1.0f, 2.0f, 3.0f, 6.0f};
 
 	terrain::ChunkKey Unpack(uint64 Packed)
 	{
@@ -68,8 +76,8 @@ namespace CelestialBodyPrivate
 
 double ACelestialBodyActor::CloudShellShare(double AltitudeKm)
 {
-	const double From = FMath::Max(CelestialBodyPrivate::CVarCloudShell.GetValueOnGameThread(), 100.0f);
-	return FMath::SmoothStep(From, 1.5 * From, AltitudeKm);
+	const double From = FMath::Max(CelestialBodyPrivate::CVarCloudShell.GetValueOnGameThread(), 5.0f);
+	return FMath::SmoothStep(From, 2.0 * From, AltitudeKm);
 }
 
 ACelestialBodyActor::ACelestialBodyActor()
@@ -104,6 +112,13 @@ void ACelestialBodyActor::Setup(astro::BodyId InBody, std::shared_ptr<const terr
 	{
 		BuildClouds();
 	}
+	if (Body == astro::BodyId::Earth && Terrain->Surfaces() && !Forest)
+	{
+		Forest = NewObject<UForestComponent>(this);
+		Forest->SetupAttachment(Root);
+		Forest->RegisterComponent();
+		Forest->Setup(Terrain);
+	}
 	if (Body == astro::BodyId::Saturn)
 	{
 		BuildRings();
@@ -121,7 +136,7 @@ void ACelestialBodyActor::BuildRings()
 	}
 	struct FBand
 	{
-		double Inner, Outer;  // km
+		double Inner, Outer;  // km at the real planet
 		float Opacity;
 		FLinearColor Color;
 	};
@@ -129,8 +144,9 @@ void ACelestialBodyActor::BuildRings()
 		{117580.0, 122170.0, 0.06f, FLinearColor(0.5f, 0.48f, 0.45f)}, {122170.0, 136780.0, 0.55f, FLinearColor(0.8f, 0.75f, 0.66f)}};
 	constexpr int32 Radial = 200;
 	constexpr int32 Around = 256;
-	const double Inner = Bands[0].Inner * 1000.0;
-	const double Outer = Bands[3].Outer * 1000.0;
+	constexpr double Km = 1000.0 * astro::kUniverseScale;
+	const double Inner = Bands[0].Inner * Km;
+	const double Outer = Bands[3].Outer * Km;
 	TArray<FVector> Vertices;
 	TArray<FVector> Normals;
 	TArray<FLinearColor> Colors;
@@ -142,10 +158,10 @@ void ACelestialBodyActor::BuildRings()
 		FLinearColor Color(0.0f, 0.0f, 0.0f, 0.0f);
 		for (const FBand& Band : Bands)
 		{
-			if (R >= Band.Inner * 1000.0 && R <= Band.Outer * 1000.0)
+			if (R >= Band.Inner * Km && R <= Band.Outer * Km)
 			{
 				// Fine ringlets within each band.
-				const float Ringlets = 0.8f + 0.2f * static_cast<float>(FMath::Sin(R / 1.3e6) * FMath::Sin(R / 0.37e6));
+				const float Ringlets = 0.8f + 0.2f * static_cast<float>(FMath::Sin(R / (1300.0 * Km)) * FMath::Sin(R / (370.0 * Km)));
 				Color = Band.Color;
 				Color.A = Band.Opacity * Ringlets;
 			}
@@ -227,6 +243,20 @@ void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 				Material->SetTextureParameterValue(TEXT("ReliefMap"), Relief);
 				Material->SetScalarParameterValue(TEXT("ReliefStrength"), 1.0f);
 			}
+			// Gullies (terrain::ErosionNoise, gridded): the shader draws the octaves too fine for a chunk.
+			const terrain::ErosionSettings& Gullies = Terrain->Settings().erosion;
+			Material->SetScalarParameterValue(TEXT("GullyOctaves"), 0.0f);  // UpdateTerrain, by the preset
+			Material->SetScalarParameterValue(TEXT("GullyWavelength"), static_cast<float>(Gullies.wavelength));
+			Material->SetScalarParameterValue(TEXT("GullyAmplitude"), static_cast<float>(Gullies.amplitude));
+			Material->SetScalarParameterValue(TEXT("GullyPersistence"), static_cast<float>(Gullies.persistence));
+			Material->SetScalarParameterValue(TEXT("GullySharpness"), static_cast<float>(Gullies.sharpness));
+			Material->SetScalarParameterValue(TEXT("GullySteer"), static_cast<float>(Gullies.steer));
+			Material->SetScalarParameterValue(TEXT("GullySalt"), static_cast<float>(Gullies.seed * 977u));
+			// Where the home planet's forests, dry steppe and dune seas are, for its ground textures.
+			if (UTexture* Surface = Body == astro::BodyId::Earth ? LoadBodyTexture(Body, TEXT("Surface"), Face) : nullptr)
+			{
+				Material->SetTextureParameterValue(TEXT("SurfaceMap"), Surface);
+			}
 			Material->SetScalarParameterValue(TEXT("Ember"), EclipseEmber);
 			Material->SetScalarParameterValue(TEXT("NightLight"), Body == astro::BodyId::Earth ? 1.0f : Body == astro::BodyId::Moon ? 2.0f : 0.0f);
 			// City lights on the night side.
@@ -247,7 +277,14 @@ void ACelestialBodyActor::BuildMaterials(const FLinearColor& FallbackColor)
 void ACelestialBodyActor::BuildClouds()
 {
 	using namespace CelestialBodyPrivate;
-	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Clouds.M_Clouds"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	// The cloud layer: drawn per pixel from the weather maps (M_CloudLayer, CloudLayer.ush); the mesh,
+	// outside the highest cloud tops, only says which pixels to shade. The old flat shell until it is made.
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_CloudLayer.M_CloudLayer"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	const bool bLayer = Base != nullptr;
+	if (!Base)
+	{
+		Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/PlanetSim/Materials/M_Clouds.M_Clouds"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
 	if (!Base || Body != astro::BodyId::Earth)
 	{
 		return;
@@ -256,8 +293,9 @@ void ACelestialBodyActor::BuildClouds()
 	Clouds->SetupAttachment(Root);
 	Clouds->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Clouds->SetCastShadow(false);
+	Clouds->SetTranslucentSortPriority(-10);  // behind the plumes and the rest
 	Clouds->RegisterComponent();
-	const double Radius = Terrain->Radius() + CloudAltitude;
+	const double Radius = Terrain->Radius() + (bLayer ? CloudLayerTop : CloudAltitude);
 	constexpr int32 N = CloudQuads;
 	for (int32 Face = 0; Face < terrain::kFaceCount; ++Face)
 	{
@@ -303,6 +341,7 @@ void ACelestialBodyActor::SetSite(const ASiteActor& Site)
 	{
 		return;
 	}
+	Ground->SetForceMipLevelsToBeResident(1.0e9f);  // (as in LoadBodyTexture)
 	// The shader's detail position repeats every 4096 m (see terrain::DetailOrigin); so does this.
 	const astro::Vec3d Place = Site.GetBodyFixedPosition();
 	const astro::Vec3d Origin = Place - terrain::DetailOrigin(Place);
@@ -332,6 +371,7 @@ void ACelestialBodyActor::SetWeatherMap(UTexture2D* Map, UTexture2D* WindMap)
 	for (UMaterialInstanceDynamic* Material : CloudMaterials)
 	{
 		Material->SetTextureParameterValue(TEXT("WeatherMap"), Map);
+		Material->SetTextureParameterValue(TEXT("WeatherWind"), WindMap);
 	}
 }
 
@@ -346,6 +386,36 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 	++FrameCounter;
 	CompleteBuilds(MaxUploadsPerFrame);
 	const astro::Vec3d Camera = CameraBodyFixed(CameraWorld);
+	if (Forest)
+	{
+		Forest->UpdateForest(Camera);
+		// The ground takes on the look of the canopy where the trees fade out.
+		const float CanopyFrom = static_cast<float>(0.8 * UForestComponent::DrawDistance());
+		if (CanopyFrom != ForestCanopyFrom)
+		{
+			ForestCanopyFrom = CanopyFrom;
+			for (UMaterialInstanceDynamic* Material : FaceMaterials)
+			{
+				Material->SetScalarParameterValue(TEXT("ForestFrom"), CanopyFrom);
+			}
+		}
+	}
+
+	// Gullies finer than the vertices, as many octaves as the preset allows.
+	const terrain::ErosionSettings& Gullies = Terrain->Settings().erosion;
+	const float GullyOctaves = Gullies.gridded && Gullies.amplitude > 0.0
+		? static_cast<float>(std::min(Gullies.octaves, PlanetSimQuality::GullyOctaves())) : 0.0f;
+	const float GullyDistance = PlanetSimQuality::GullyDistance();
+	if (GullyOctaves != GullyOctavesShown || GullyDistance != GullyDistanceShown)
+	{
+		GullyOctavesShown = GullyOctaves;
+		GullyDistanceShown = GullyDistance;
+		for (UMaterialInstanceDynamic* Material : FaceMaterials)
+		{
+			Material->SetScalarParameterValue(TEXT("GullyOctaves"), GullyOctaves);
+			Material->SetScalarParameterValue(TEXT("GullyDistance"), GullyDistance);
+		}
+	}
 
 	std::vector<terrain::ChunkKey> Wanted;
 	terrain::SelectChunks(*Terrain, Camera, Lod, Wanted, [this](const terrain::ChunkKey& Key, double& Lo, double& Hi) {
@@ -359,7 +429,9 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 		return true;
 	});
 
-	// Each wanted chunk, or its nearest built ancestor until it is ready.
+	// Each wanted chunk, or what stands there until it is ready: the finer ones shown now, else its nearest built ancestor.
+	// (That one covers everything round it, too: as one flew past, whole mountains went coarse for a moment.)
+	TSet<uint64> Split;  // all that the chunks shown now are parts of
 	TSet<uint64> Display;
 	TArray<terrain::ChunkKey> Missing;
 	for (const terrain::ChunkKey& Key : Wanted)
@@ -371,6 +443,43 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 			continue;
 		}
 		Missing.Add(Key);
+		if (Missing.Num() == 1)
+		{
+			for (const uint64 Shown : Displayed)
+			{
+				bool bKnown = false;
+				for (terrain::ChunkKey Ancestor = Unpack(Shown); Ancestor.level > 0 && !bKnown;)
+				{
+					Ancestor = Ancestor.Parent();
+					Split.Add(Ancestor.Packed(), &bKnown);
+				}
+			}
+		}
+		if (Split.Contains(Packed))
+		{
+			TArray<uint64> Parts;
+			double Share = 0.0;  // how much of it they cover
+			for (const uint64 Shown : Displayed)
+			{
+				terrain::ChunkKey Part = Unpack(Shown);
+				double PartShare = 1.0;
+				while (Part.level > Key.level)
+				{
+					Part = Part.Parent();
+					PartShare *= 0.25;
+				}
+				if (Part.Packed() == Packed)
+				{
+					Parts.Add(Shown);
+					Share += PartShare;
+				}
+			}
+			if (Share > 0.9999)
+			{
+				Display.Append(Parts);
+				continue;
+			}
+		}
 		for (terrain::ChunkKey Ancestor = Key; Ancestor.level > 0;)
 		{
 			Ancestor = Ancestor.Parent();
@@ -409,6 +518,7 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 			}
 		}
 	}
+	bool bChanged = Final.Num() != Displayed.Num();
 	for (const uint64 Packed : Final)
 	{
 		FChunk& Chunk = Chunks[Packed];
@@ -416,6 +526,21 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 		if (!Displayed.Contains(Packed))
 		{
 			ChunkComponents[Chunk.Component]->SetVisibility(true);
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+	{
+		// Beside a coarser chunk a chunk's shading fades to the coarser one's (M_Terrain, TILE_EDGE_HLSL).
+		const std::function<bool(const terrain::ChunkKey&)> IsShown = [&Final](const terrain::ChunkKey& Key) { return Final.Contains(Key.Packed()); };
+		for (const uint64 Packed : Final)
+		{
+			FChunk& Chunk = Chunks[Packed];
+			if (const uint32 Sides = terrain::CoarserNeighbours(Unpack(Packed), IsShown); Sides != Chunk.CoarserSides)
+			{
+				Chunk.CoarserSides = Sides;
+				ChunkComponents[Chunk.Component]->SetCustomPrimitiveDataFloat(11, static_cast<float>(Sides));
+			}
 		}
 	}
 	Displayed = MoveTemp(Final);
@@ -441,6 +566,15 @@ void ACelestialBodyActor::UpdateTerrain(const FVector& CameraWorld)
 			}
 			Clouds->SetVisibility(Fade > 0.0f);
 		}
+		if (const int32 Quality = FMath::Clamp(PlanetSimQuality::GetLevel(EQualityOption::Clouds), 0, 3); Quality != CloudQuality)
+		{
+			CloudQuality = Quality;
+			for (UMaterialInstanceDynamic* Material : CloudMaterials)
+			{
+				Material->SetScalarParameterValue(TEXT("Steps"), CloudLayerSteps[Quality]);
+				Material->SetScalarParameterValue(TEXT("ShadowSteps"), CloudLayerShadowSteps[Quality]);
+			}
+		}
 	}
 }
 
@@ -451,7 +585,7 @@ void ACelestialBodyActor::FlushTerrain(const FVector& CameraWorld, double Timeou
 	{
 		CompleteBuilds(1000);
 		UpdateTerrain(CameraWorld);
-		if (WantedMissing == 0 && Jobs.Num() == 0)
+		if (WantedMissing == 0 && Jobs.Num() == 0 && (!Forest || Forest->IsSettled()))
 		{
 			return;
 		}
@@ -524,17 +658,27 @@ void ACelestialBodyActor::UploadChunk(FBuildJob& Job)
 	TArray<FVector> Vertices;
 	TArray<FVector> Normals;
 	TArray<FVector2D> Uvs;
+	TArray<FVector2D> GullyAlong, GullyRest;  // the gullies' slope (x, y; z) and strength, body-fixed axes
 	TArray<FColor> Colors;
+	TArray<FProcMeshTangent> Tangents;  // not a tangent: the part of the parent chunk's normal that is across this one's
 	Vertices.SetNumUninitialized(Count);
 	Normals.SetNumUninitialized(Count);
 	Uvs.SetNumUninitialized(Count);
+	GullyAlong.SetNumUninitialized(Count);
+	GullyRest.SetNumUninitialized(Count);
 	Colors.SetNumUninitialized(Count);
+	Tangents.SetNumUninitialized(Count);
+	const bool bGullies = Mesh.gullies.size() == static_cast<size_t>(Count) * 4;
 	for (int32 V = 0; V < Count; ++V)
 	{
 		Vertices[V] = PlanetSim::ToUnreal(astro::Vec3d(Mesh.positions[V * 3], Mesh.positions[V * 3 + 1], Mesh.positions[V * 3 + 2]));
 		Normals[V] = PlanetSim::DirectionToUnreal(astro::Vec3d(Mesh.normals[V * 3], Mesh.normals[V * 3 + 1], Mesh.normals[V * 3 + 2]));
+		const FVector Coarser = PlanetSim::DirectionToUnreal(astro::Vec3d(Mesh.parentNormals[V * 3], Mesh.parentNormals[V * 3 + 1], Mesh.parentNormals[V * 3 + 2]));
+		Tangents[V] = FProcMeshTangent(Coarser - Normals[V] * FVector::DotProduct(Coarser, Normals[V]), false);
 		Uvs[V] = FVector2D(Mesh.uvs[V * 2], Mesh.uvs[V * 2 + 1]);
 		Colors[V] = FColor(Mesh.colors[V * 4], Mesh.colors[V * 4 + 1], Mesh.colors[V * 4 + 2], Mesh.colors[V * 4 + 3]);
+		GullyAlong[V] = bGullies ? FVector2D(Mesh.gullies[V * 4], Mesh.gullies[V * 4 + 1]) : FVector2D::ZeroVector;
+		GullyRest[V] = bGullies ? FVector2D(Mesh.gullies[V * 4 + 2], Mesh.gullies[V * 4 + 3]) : FVector2D::ZeroVector;
 	}
 	TArray<int32> Triangles;
 	AppendTriangles(Vertices, Mesh.indices, PlanetSim::DirectionToUnreal(Mesh.origin.Normalized()), Triangles);
@@ -556,11 +700,20 @@ void ACelestialBodyActor::UploadChunk(FBuildJob& Job)
 	}
 	UProceduralMeshComponent* Component = ChunkComponents[ComponentIndex];
 	Component->SetRelativeLocation(PlanetSim::ToUnreal(Mesh.origin));
-	Component->CreateMeshSection(0, Vertices, Triangles, Normals, Uvs, Colors, TArray<FProcMeshTangent>(), false);
+	Component->CreateMeshSection(0, Vertices, Triangles, Normals, Uvs, GullyAlong, GullyRest, TArray<FVector2D>(), Colors, Tangents, false);
 	// Ground detail (M_Terrain): the chunk's offset from its snapped detail origin, m,
 	// Unreal axes. The shader adds each pixel's position in the chunk.
 	Component->SetCustomPrimitiveDataVector3(0, PlanetSim::DirectionToUnreal(Mesh.origin - terrain::DetailOrigin(Mesh.origin)));
 	Component->SetCustomPrimitiveDataFloat(3, static_cast<float>(Mesh.shoreWidth));
+	// For the gullies' cells: the detail origin in whole periods (body-fixed axes, exact in floats)
+	// and the vertex spacing the heights were taken at (which octaves the vertices already have).
+	const astro::Vec3d Periods = terrain::DetailOrigin(Mesh.origin) / terrain::kDetailPeriod;
+	Component->SetCustomPrimitiveDataVector4(4, FVector4(std::round(Periods.x), std::round(Periods.y), std::round(Periods.z), Mesh.vertexSpacing));
+	// Where the chunk is on its face's texture (its corner of low u and v, and how many of it make a
+	// face), which neighbours are coarser (UpdateTerrain), and how much its vertices decide the shading, and its parent's.
+	const double TilesPerFace = static_cast<double>(1 << Job.Key.level);
+	Component->SetCustomPrimitiveDataVector4(8, FVector4(Job.Key.x / TilesPerFace, 1.0 - Job.Key.y / TilesPerFace, TilesPerFace, 0.0));
+	Component->SetCustomPrimitiveDataVector4(12, FVector4(Mesh.nearWeight, Mesh.parentNearWeight, 0.0, 0.0));
 	Component->SetMaterial(0, FaceMaterials.IsValidIndex(Job.Key.face) ? FaceMaterials[Job.Key.face] : nullptr);
 	Component->SetCastShadow(Job.Key.level >= Lod.maxLevel - ShadowLevels);
 	Component->SetVisibility(false);

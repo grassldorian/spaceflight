@@ -11,6 +11,7 @@
 
 #include "Astro/AstroApi.h"
 
+#include "Astro/Constants.h"
 #include "Astro/Orbit.h"
 #include "Astro/SolarSystem.h"
 #include "Astro/Trajectory.h"
@@ -25,9 +26,9 @@ ASTROCORE_API ManeuverNode PlanCircularize(const Orbit& orbit, double ut);
 
 struct PlannerSettings {
     double minLeadTime = 300.0;                // s from now before a planned burn
-    double windowSearchSpan = 30.0 * 86400.0;  // s; how far ahead to look for a transfer window
+    double windowSearchSpan = 30.0 * kSecondsPerDay;  // s; how far ahead to look for a transfer window
     double maxCorrection = 300.0;              // m/s; largest mid-course correction
-    double planetSearchSpan = 800.0 * 86400.0; // s; how far ahead to look for a window to another planet
+    double planetSearchSpan = 800.0 * kSecondsPerDay; // s; how far ahead to look for a window to another planet
 };
 
 struct TransferPlan {

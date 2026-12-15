@@ -41,14 +41,14 @@ ASTRO_TEST("SolarSystem/body table is consistent") {
 
 ASTRO_TEST("SolarSystem/Earth perihelion and aphelion distances in 2024") {
     // Perihelion 2024-01-03 00:39 UTC at 147,100,632 km; aphelion 2024-07-05 05:06 UTC at 152,099,968 km.
-    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Sun, At(2024, 1, 3, 0, 39)), 147100632e3 / kAU, 2e-4);
-    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Sun, At(2024, 7, 5, 5, 6)), 152099968e3 / kAU, 2e-4);
+    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Sun, At(2024, 1, 3, 0, 39)), 147100632e3 * kUniverseScale / kAU, 2e-4);
+    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Sun, At(2024, 7, 5, 5, 6)), 152099968e3 * kUniverseScale / kAU, 2e-4);
 }
 
 ASTRO_TEST("SolarSystem/Mars close approaches of 2003 and 2018") {
     // 2003-08-27 09:51 UTC: 55,758,006 km. 2018-07-31 07:50 UTC: 57,590,630 km.
-    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Mars, At(2003, 8, 27, 9, 51)), 55758006e3 / kAU, 1e-3);
-    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Mars, At(2018, 7, 31, 7, 50)), 57590630e3 / kAU, 1e-3);
+    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Mars, At(2003, 8, 27, 9, 51)), 55758006e3 * kUniverseScale / kAU, 1e-3);
+    ASTRO_CHECK_NEAR(DistanceAU(BodyId::Earth, BodyId::Mars, At(2018, 7, 31, 7, 50)), 57590630e3 * kUniverseScale / kAU, 1e-3);
 }
 
 ASTRO_TEST("SolarSystem/Earth heliocentric longitude and speed at J2000") {
@@ -56,7 +56,7 @@ ASTRO_TEST("SolarSystem/Earth heliocentric longitude and speed at J2000") {
     const double longitude = std::atan2(earth.position.y, earth.position.x) * kRadToDeg;
     ASTRO_CHECK_NEAR(longitude, 100.380, 0.01);  // mean longitude 100.465 minus the equation of centre
     ASTRO_CHECK_NEAR(earth.position.z / kAU, 0.0, 1e-4);
-    ASTRO_CHECK_NEAR(earth.velocity.Length() / 1000.0, 30.28, 0.05);  // near perihelion in early January
+    ASTRO_CHECK_NEAR(earth.velocity.Length() / 1000.0, 30.28 * kTimeScale, 0.025);  // near perihelion in early January
 }
 
 ASTRO_TEST("SolarSystem/planet distances stay within their orbits") {
@@ -74,12 +74,12 @@ ASTRO_TEST("SolarSystem/planet distances stay within their orbits") {
 ASTRO_TEST("SolarSystem/Moon distance and sidereal month") {
     double minKm = 1e12, maxKm = 0.0;
     for (int hour = 0; hour < 24 * 60; ++hour) {
-        const double km = BodyStateRelativeToParent(BodyId::Moon, hour * 3600.0).position.Length() / 1000.0;
+        const double km = BodyStateRelativeToParent(BodyId::Moon, hour * 3600.0 * kTimeScale).position.Length() / 1000.0;
         minKm = std::min(minKm, km);
         maxKm = std::max(maxKm, km);
     }
-    ASTRO_CHECK(minKm > 356000.0 && minKm < 370000.0);
-    ASTRO_CHECK(maxKm > 400000.0 && maxKm < 407000.0);
+    ASTRO_CHECK(minKm > 356000.0 * kUniverseScale && minKm < 370000.0 * kUniverseScale);
+    ASTRO_CHECK(maxKm > 400000.0 * kUniverseScale && maxKm < 407000.0 * kUniverseScale);
 
     const double siderealMonth = 27.321661 * kSecondsPerDay;
     const Vec3d a = BodyStateRelativeToParent(BodyId::Moon, 0.0).position;
@@ -106,7 +106,7 @@ ASTRO_TEST("SolarSystem/Earth and Moon orbit the barycentre") {
 
 ASTRO_TEST("Rotation/Earth axis, sidereal day and prime meridian") {
     ASTRO_CHECK_NEAR(AngleBetween(BodySpinAxis(BodyId::Earth), {0.0, 0.0, 1.0}) * kRadToDeg, kObliquityJ2000 * kRadToDeg, 1e-9);
-    ASTRO_CHECK_NEAR(BodySiderealPeriod(BodyId::Earth), 86164.0905, 0.01);
+    ASTRO_CHECK_NEAR(BodySiderealPeriod(BodyId::Earth), 86164.0905 * kTimeScale, 0.01);
 
     // At J2000 the Greenwich meridian is at right ascension 90 + 190.147 = 280.147 deg (IAU),
     // close to the classical GMST of 280.46 deg.
@@ -142,7 +142,7 @@ ASTRO_TEST("Rotation/launch site surface speed and lat-lon round-trip") {
     const Vec3d siteBodyFixed = LatLonAltToBodyFixed(latitude, -80.6 * kDegToRad, 0.0, earth.meanRadius);
     const Vec3d siteEcliptic = BodyFixedToEcliptic(BodyId::Earth, 0.0) * siteBodyFixed;
     const double surfaceSpeed = Cross(BodyAngularVelocity(BodyId::Earth), siteEcliptic).Length();
-    ASTRO_CHECK_NEAR(surfaceSpeed, 408.3, 0.5);
+    ASTRO_CHECK_NEAR(surfaceSpeed, 408.3 * kTimeScale, 0.3);
 
     const LatLonAlt back = BodyFixedToLatLonAlt(LatLonAltToBodyFixed(-0.3, 2.5, 1234.0, earth.meanRadius), earth.meanRadius);
     ASTRO_CHECK_NEAR(back.latitude, -0.3, 1e-12);

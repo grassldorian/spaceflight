@@ -1,0 +1,165 @@
+// The volumetric clouds (UE's cloud renderer, below ~40 km) at the planet's scale, drawn from
+// the cloud layer's field (Phase 17). Needs Clouds.ush and CloudLayer.ush first.
+//
+// Two things change against PlanetSimCloudShape / PlanetSimCloudDetail (Clouds.ush):
+//  - Heights. Clouds.ush is written for full-size air (bases up to 4 km, a 16.5 km tropopause);
+//    the air and the layer are 0.65 as tall. Its code runs here on the height divided by
+//    kPslHeight, so every height it knows scales with them.
+//  - Where the low clouds are, and how tall. Each cumulus, deck and storm dome takes its
+//    outline and top from the layer's field (PslLow), so between 20 and 40 km, where one hands
+//    over to the other, both draw the same clouds in the same places. The billows that carve
+//    them near the ground stay those of Clouds.ush.
+//
+// Pos, Axis*: as Clouds.ush takes them (cm from the planet's centre, its axes in the world).
+#pragma once
+
+#define PSV_SCALED 1
+
+// Pos with its height over sea level stretched to full size.
+float3 PsvStretch(float3 Pos, float EarthRadiusKm)
+{
+    float r = length(Pos) * 1e-5;
+    return Pos * ((EarthRadiusKm + (r - EarthRadiusKm) / kPslHeight) / max(r, 1.0));
+}
+
+float3 PlanetSimCloudShapeScaled(float3 Pos, float3 AxisX, float3 AxisY, float3 AxisZ, float EarthRadiusKm, float Time, float3 Drift,
+    float3 WindDir, float4 Cyclone, Texture2D WeatherA, SamplerState WeatherASampler, Texture2D WeatherB, SamplerState WeatherBSampler,
+    Texture3D ShapeNoise, SamplerState ShapeNoiseSampler, Texture3D Patterns, SamplerState PatternsSampler, float PixelKm)
+{
+    float3 bf = float3(dot(Pos, AxisX), -dot(Pos, AxisY), dot(Pos, AxisZ)) * 1e-5;
+    float r = length(bf);
+    float above = r - EarthRadiusKm;        // km over sea level
+    float altitude = above / kPslHeight;    // the same at full size, as Clouds.ush measures it
+    if (altitude < 0.05 || altitude > 16.8)
+    {
+        return 0.0;
+    }
+    float3 d = bf / r;
+    FPSCCyclone cyclone = PSCCyclone(d, Cyclone, EarthRadiusKm);
+    float3 ground = cyclone.d * EarthRadiusKm - Drift;  // where the layer reads its patterns (PslGround)
+    FPslWeather w = PslWeather(d, ground, EarthRadiusKm, cyclone, WeatherA, WeatherB, WeatherASampler, Patterns, PatternsSampler);
+    float low = w.low, depth = w.depth, mid = w.mid, high = w.high;
+    if (low + mid + high < 0.01)
+    {
+        return 0.0;
+    }
+    float latDeg = abs(asin(clamp(d.z, -1.0, 1.0))) * 57.29578;
+    float baseKm = w.baseKm / kPslHeight, tropopause = w.tropopause / kPslHeight;
+    // The noise of Clouds.ush in full-size heights too.
+    float3 q = cyclone.d * (EarthRadiusKm + altitude) - Drift;
+    float4 warp = ShapeNoise.SampleLevel(ShapeNoiseSampler, PSCTurn(q) / 360.0, 1.0);
+    float outflow = smoothstep(3.2, 1.2, cyclone.r / max(cyclone.reach, 1.0));
+
+    float midBase = 3.0 + 0.8 * (1.0 - latDeg / 90.0);
+    float hfMid = (altitude - midBase) / 1.6;
+    float highBase = tropopause - 3.4;
+    float hfHigh = (altitude - highBase) / 2.8;
+    // The mid and high layers where the layer draws them, from its own patterns: the weather's
+    // cirrus cover (0.7 over much of the planet) made a veil from above, where the layer shows
+    // the patches thick enough to see.
+    [branch] if (mid > 0.01 && hfMid > -0.3 && hfMid < 1.3)
+    {
+        mid = PslMid(ground, w.mid, max(PixelKm, 0.05), Patterns, PatternsSampler).x * saturate(w.mid * 2.0);
+    }
+    [branch] if (high > 0.01 && hfHigh > -0.4 && hfHigh < 1.4)
+    {
+        high = PslHigh(cyclone.d, ground, EarthRadiusKm, Time, w.high, max(PixelKm, 0.05), Patterns, PatternsSampler).x * saturate(w.high * 2.0);
+    }
+
+    // The layer's low clouds: how tall any of them get here (km over the base, real size).
+    FPslKinds k = (FPslKinds)0;
+    [branch] if (low > 0.01)
+    {
+        k = PslKinds(ground, w, max(PixelKm, 0.05), Patterns, PatternsSampler);
+    }
+    float tower = saturate((depth - 0.45) / 0.4) * smoothstep(0.2, 0.55, low) * (1.0 - w.shield);
+    bool mayStorm = tower > 0.0 && altitude > baseKm && altitude < tropopause + 0.2;
+    bool mayLow = low > 0.01 && above > w.baseKm && above < w.baseKm + k.top + kPscReach * kPslHeight;
+    float wander = 0.0;
+    [branch] if (mayStorm || mayLow)
+    {
+        wander = PSCWander(ground);
+    }
+    float cumulus = k.cumulus;
+    // The layer's field here: (how much of the place is cloud, its top over the base in km,
+    // storm, optical depth).
+    float4 f = 0.0;
+    float3 lumps = 0.0;
+    [branch] if (mayStorm || mayLow)
+    {
+        // The outline bulges at 2 km to 500 m near the camera (finer than the layer shows).
+        [branch] if (PixelKm < 0.15 && cumulus > 0.0)
+        {
+            lumps = PSCNoise(ShapeNoise, ShapeNoiseSampler, PSCTurn3(q), 9.0, 128.0, PixelKm).gba - 0.5;
+            lumps = (lumps + 0.6 * lumps.yzx) * 0.6 * cumulus * saturate(2.0 - PixelKm / 0.075);
+        }
+        FPslLowSet set = PslLowSetup(k, w, PixelKm);
+        f = PslLow(ground + lumps, max(above - w.baseKm, 0.0), k, w, set, PixelKm, cyclone, Patterns, PatternsSampler, true);
+    }
+    tower *= saturate(f.z * 1.5);
+    mayStorm = mayStorm && tower > 0.0;
+
+    float body = -1e3, hf = 0.0, ragged = 0.0, flare = 0.0, rim = 0.0, fringe = 0.0;
+    if (mayStorm)
+    {
+        // Towers with anvils, for the views from below and from the side, only where the
+        // layer has a storm; seen from above, its dome (the low clouds below) is what shows.
+        float3 windH = normalize(WindDir - d * dot(WindDir, d) + 1e-5);
+        float cluster = 0.45 * (warp.r - 0.5) + 0.22 * saturate((mid - 0.6) * 2.5) * saturate((high - 0.5) * 2.5) + 0.06 * outflow;
+        float thick = lerp(0.5, 2.2, saturate(depth / 0.35)) + 1.8 * tower;
+        body = PSCStorm(q, ground + d * (30.0 * wander), windH, altitude, baseKm, tropopause, baseKm + thick, tower, cluster, PixelKm, ShapeNoise,
+            ShapeNoiseSampler, flare, rim, fringe);
+        hf = saturate((altitude - baseKm) / (tropopause - baseKm));
+        ragged = 0.4 * flare + 1.2 * rim;
+        high = max(high, 0.9 * fringe);
+    }
+    [branch] if (cyclone.r < 1.9 * cyclone.reach && altitude > baseKm && altitude < tropopause + 1.5)
+    {
+        float canopy, silk;
+        float core = PSCShield(cyclone, ground, q, altitude, baseKm, tropopause, PixelKm, ShapeNoise, ShapeNoiseSampler, canopy, silk);
+        if (core > body)
+        {
+            body = core;
+            hf = saturate((altitude - baseKm) / (tropopause - baseKm));
+            ragged = max(0.9 * canopy, 0.25 * silk);
+            cumulus = 1.0 - 0.9 * silk;
+        }
+    }
+    if (mayLow && body < 1.0)
+    {
+        float top = (w.baseKm + f.y) / kPslHeight;
+        float rise = saturate(f.y / max(k.thick, 0.05));
+        // Small clouds and thin decks fray; big ones are crisp.
+        ragged = saturate(0.3 + (warp.a - 0.5) * 1.6 - 2.5 * rise);
+        float side = (f.x - 0.5) * lerp(1.2, 2.0, cumulus);
+        float under = (altitude - baseKm) * lerp(3.0, 1.5, saturate(ragged)) - 0.3 * cumulus * saturate(ragged);
+        float over = (top - altitude) * 0.8;
+        float cloud = min(PSCSmoothMin(side, over, 0.25 * cumulus + 0.12), under);
+        float outside = length(min(float3(side, over, under), 0.0));
+        cloud = outside > 0.0 ? min(cloud, -outside) : cloud;
+        cloud -= 0.3 * (1.0 - saturate(k.cover * 8.0));
+        if (cloud > body)
+        {
+            body = cloud;
+            hf = saturate((altitude - baseKm) / max(top - baseKm, 0.1));
+        }
+    }
+    float bound = max(body + kPscReach, 0.0);
+    float gMid = saturate(4.0 * hfMid) * saturate(2.5 * (1.0 - hfMid)) * mid;
+    float gHigh = saturate(3.0 * hfHigh) * saturate(3.0 * (1.0 - hfHigh)) * high;
+    if (bound + gMid + gHigh <= 0.0)
+    {
+        return 0.0;
+    }
+    return float3(max(bound, 1e-3), round(hf * 255.0) + 0.9 * gMid,
+        round(cumulus * 15.0) + 16.0 * round(saturate(ragged / 1.6) * 63.0) + (depth > 0.85 && body > 0.0 ? 1024.0 : 0.0) + 0.9 * gHigh);
+}
+
+// The second stage: Clouds.ush's billows, mid layer and cirrus, in full-size heights.
+float4 PlanetSimCloudDetailScaled(float3 Bounds, float3 Pos, float3 AxisX, float3 AxisY, float3 AxisZ, float EarthRadiusKm, float Time,
+    float3 Drift, float3 SunDir, float CameraTwilight, float3 ShadowCentre, float ShadowExtentKm, float4 Cyclone, Texture3D ShapeNoise,
+    SamplerState ShapeNoiseSampler, Texture3D DetailNoise, SamplerState DetailNoiseSampler, float PixelKm, float ShadowKm)
+{
+    return PlanetSimCloudDetail(Bounds, PsvStretch(Pos, EarthRadiusKm), AxisX, AxisY, AxisZ, EarthRadiusKm, Time, Drift, SunDir, CameraTwilight,
+        ShadowCentre, ShadowExtentKm, Cyclone, ShapeNoise, ShapeNoiseSampler, DetailNoise, DetailNoiseSampler, PixelKm, ShadowKm);
+}

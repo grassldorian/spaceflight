@@ -10,6 +10,7 @@
 #include "Vessel/Aerothermal.h"
 #include "Vessel/VesselModel.h"
 #include "Vessels/PartModels.h"
+#include "Vessels/VesselAirplane.h"
 
 #include "Vessel.generated.h"
 
@@ -52,6 +53,7 @@ PLANETSIM_API const TCHAR* SasModeName(ESasMode Mode);
 // Z full, X cut, Space stage, T SAS, comma/period/slash warp, [ ] switch vessel,
 // M map, R relaunch, H hangar, F5 quicksave, F9 quickload, F8 ascent autopilot,
 // F6 400 km orbit, F7 lunar transfer, right mouse drag + wheel camera.
+// A vessel with wings (GetAirplane) also flies by them, and then A/D roll and Q/E are the pedals.
 UCLASS()
 class PLANETSIM_API AVessel : public APawn
 {
@@ -74,6 +76,8 @@ public:
 	FString GetVesselName() const;
 	bool HasCommand() const;
 	FVector GetCenterOfMassWorld() const;
+	// Its wings, wheels and jets; null without wings.
+	FVesselAirplane* GetAirplane() const { return Airplane.Get(); }
 
 	// --- Controls
 	float GetThrottle() const { return Throttle; }
@@ -111,6 +115,12 @@ public:
 	void SetLegs(bool bDown);
 	bool HasLegs() const;
 	bool AreLegsDown() const;
+	// What the key does: not while a plane stands on its wheels. Says so in the status line.
+	void ToggleLegs();
+	// Planes only.
+	void StepFlaps(int32 Stops);
+	void ToggleAirBrake();
+	void ToggleParkingBrake();
 	int32 GetNextStage() const { return Model ? Model->NextStage() : -1; }
 	// True when every lit engine has run dry (or none is lit yet).
 	bool AreEnginesStarved() const;
@@ -236,10 +246,11 @@ public:
 	UFUNCTION(Exec)
 	void PsWarpToNode();
 
-	// Puts the active vessel on a reentry path: entry interface 120 km, speed (m/s)
-	// and flight-path angle (degrees, negative = descending), heat shield first.
+	// Puts the active vessel on a reentry path: 78 km up (or HeightKm), speed (m/s)
+	// and flight-path angle (degrees, negative = descending), heat shield first; or with its nose
+	// NoseDeg off the way it moves (90 broadside, 360 nose first), for trying the glow on any craft.
 	UFUNCTION(Exec)
-	void PsReentry(float Speed, float FlightPathDeg);
+	void PsReentry(float Speed, float FlightPathDeg, float HeightKm = 0.0f, float NoseDeg = 0.0f);
 
 	// Relaunches with another craft (Data/Crafts/<Name>.craft.json).
 	UFUNCTION(Exec)
@@ -272,6 +283,25 @@ public:
 	// Landing legs out (1) or in (0).
 	UFUNCTION(Exec)
 	void PsLegs(int32 Out);
+
+	// Planes: flaps 0 (up), 1 or 2, air brake, wheel brakes (0..1), parking brake, stability help (-1: leave it).
+	UFUNCTION(Exec)
+	void PsPlane(int32 Flaps, int32 AirBrake, float WheelBrake, int32 ParkingBrake, int32 Help);
+
+	// Puts a plane in level flight at this height over the ground (m) and speed (m/s), wheels up.
+	UFUNCTION(Exec)
+	void PsFly(float HeightMeters, float Speed);
+	// Planes: about to land, this far (m) from the runway.
+	UFUNCTION(Exec)
+	void PsApproach(float DistanceMeters = 5000.0f);
+
+	// Planes: 0 behind it, 1 from the cockpit, 2 free.
+	UFUNCTION(Exec)
+	void PsView(int32 View);
+
+	// From the cockpit: look this far round (deg, + right) and up (deg, - down), as the stick's hat does.
+	UFUNCTION(Exec)
+	void PsLookAround(float YawDeg, float PitchDeg);
 
 	// Graphics preset: 0 Low, 1 Medium, 2 High, 3 Epic.
 	UFUNCTION(Exec)
@@ -328,6 +358,11 @@ public:
 	// Hovers the vessel above a body where it is afternoon, the Sun SunElevationDeg above the horizon.
 	UFUNCTION(Exec)
 	void PsLandSunlit(const FString& BodyName, float SunElevationDeg, float HeightMeters);
+
+	// Moves the clock on to an afternoon when the Sun is SunElevationDeg high over that place on Earth
+	// (with less cloud than MaxCover there; 0: any), and hovers the vessel above it.
+	UFUNCTION(Exec)
+	void PsLandLit(float LatitudeDeg, float LongitudeDeg, float SunElevationDeg, float HeightMeters, float MaxCover = 0.0f);
 
 	// Hovers the vessel at rest above any body: "PsLandOn Mars 18.4 77.5 500".
 	UFUNCTION(Exec)
@@ -391,8 +426,20 @@ private:
 	void UpdateNozzles(double Dt);
 	double LastLegAltitude = -1.0;
 	void UpdateLegs(double Dt);
+	TUniquePtr<FVesselAirplane> Airplane;
+	// Wings, jets and wheels; returns the force (N, world).
+	FVector UpdateAirplane(double Dt);
+	void HandlePlaneKeys(class APlayerController* PlayerController);
+	// The flight stick (Flight/FlightStick): planes, and rockets too.
+	void HandleStick(float RealDeltaSeconds);
+	float StickLever = -1.0f;     // where its throttle lever last was; it takes over when it moves
+	uint32 StickButtons = ~0u;    // held last time (all: nothing counts as pressed at first)
+	bool bStickBrake = false, bStickLook = false;
+	float HeldWheelBrake = 0.0f;  // PsPlane
 	// Soot and char (0..1) by part id; it only ever builds up.
 	TMap<int32, float> PartChar;
+	// Where the air has been heating the craft from (its own space); shorter than 1 when it came from all sides.
+	FVector HeatFrom = FVector::ZeroVector;
 	float GlowGameSeconds = 0.0f;
 
 	TUniquePtr<vessel::VesselModel> Model;

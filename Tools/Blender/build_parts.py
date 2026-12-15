@@ -49,7 +49,7 @@ def main():
             if not piece.pieces:
                 continue
             name = part_id + suffix
-            obj = kit.build(piece, 'SM_' + name, around=around, inner=0.55, **options)
+            obj = kit.build(piece, 'SM_' + name, around=around, **{'inner': 0.55, **options})
             low = [min(c[i] for c in obj.bound_box) for i in range(3)]
             high = [max(c[i] for c in obj.bound_box) for i in range(3)]
             triangles = sum(len(p.vertices) - 2 for p in obj.data.polygons)

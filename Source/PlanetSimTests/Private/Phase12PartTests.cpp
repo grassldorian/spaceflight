@@ -12,6 +12,7 @@
 #include "Engine/StaticMesh.h"
 #include "Planets/AuroraActor.h"
 #include "ProceduralMeshComponent.h"
+#include "Astro/Constants.h"
 #include "Universe/AstroConversions.h"
 #include "Vessels/CanopyMesh.h"
 #include "Vessels/PartMeshBuilder.h"
@@ -166,7 +167,7 @@ bool FInterstageTest::RunTest(const FString& Parameters)
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		TestEqual(TEXT("a section per part and one interstage"), Vessel->GetHull()->GetNumSections(), Vessel->GetModel().PartCount() + 1);
 		TestEqual(TEXT("pod, decoupler, both engines and their ten swinging nozzles are models"), Phase12TestsPrivate::CountModels(*Vessel), 14);
-		Director.PlaceActiveVesselInOrbit(300e3);
+		Director.PlaceActiveVesselInOrbit(120e3);
 		Vessel->ActivateNextStage();
 		Vessel->ActivateNextStage();
 		TestEqual(TEXT("three parts left"), Vessel->GetModel().PartCount(), 3);
@@ -266,7 +267,7 @@ bool FLegsTest::RunTest(const FString& Parameters)
 		if (*Phase == 1)
 		{
 			TestEqual(TEXT("it stands on its legs on the pad"), Deploy, 1.0);
-			Director.PlaceActiveVesselInOrbit(300e3);
+			Director.PlaceActiveVesselInOrbit(120e3);
 			Vessel->SetLegs(false);
 			*Phase = 2;
 			return false;
@@ -310,7 +311,7 @@ bool FAuroraVisibilityTest::RunTest(const FString& Parameters)
 {
 	auto At = [](double Latitude, double Longitude, double AltitudeKm) {
 		const double B = FMath::DegreesToRadians(Latitude), L = FMath::DegreesToRadians(Longitude);
-		return (6371.0 + AltitudeKm) * FVector(FMath::Cos(B) * FMath::Cos(L), FMath::Cos(B) * FMath::Sin(L), FMath::Sin(B));
+		return (astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0 + AltitudeKm) / astro::kAirScale * FVector(FMath::Cos(B) * FMath::Cos(L), FMath::Cos(B) * FMath::Sin(L), FMath::Sin(B));
 	};
 	const FVector Midnight = -At(0.0, 105.0, 0.0).GetSafeNormal();  // the Sun over the other side
 	TestTrue(TEXT("northern Siberia at midnight"), AAuroraActor::CouldBeSeen(At(72.0, 105.0, 0.1), Midnight, 0.5));
@@ -319,10 +320,12 @@ bool FAuroraVisibilityTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("in the south too"), AAuroraActor::CouldBeSeen(At(-66.0, 105.0, 0.1), Midnight, 0.5));
 	TestTrue(TEXT("from any low orbit"), AAuroraActor::CouldBeSeen(At(0.0, 105.0, 400.0), Midnight, 0.5));
 	TestFalse(TEXT("not from the Moon's distance"), AAuroraActor::CouldBeSeen(At(0.0, 105.0, 380000.0), Midnight, 0.5));
-	// A great storm brings it to where a quiet night has none.
-	const FVector Between = At(45.0, 105.0, 0.1);
+	// A great storm brings it to where a quiet night has none. On a planet a fifth of Earth's size the
+	// curtains' tops clear the horizon from 31 degrees away (18 on Earth), so that is further south.
+	const FVector Between = At(38.0, 105.0, 0.1);
 	TestTrue(TEXT("storms reach further from the pole"), weather::AuroraColatitudeDeg(1.0, 1.0) > weather::AuroraColatitudeDeg(0.2, 1.0) + 5.0);
-	TestFalse(TEXT("quiet: not at 45 degrees on this side"), AAuroraActor::CouldBeSeen(Between, Midnight, 0.1));
+	TestFalse(TEXT("quiet: not at 38 degrees on this side"), AAuroraActor::CouldBeSeen(Between, Midnight, 0.1));
+	TestTrue(TEXT("a great storm: low in the north there"), AAuroraActor::CouldBeSeen(Between, Midnight, 1.0));
 	return true;
 }
 

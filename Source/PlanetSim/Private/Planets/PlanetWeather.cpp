@@ -5,6 +5,9 @@
 #include "Misc/Paths.h"
 #include "RenderingThread.h"
 
+#include "Astro/Constants.h"
+#include "Astro/SolarSystem.h"
+#include "Astro/Time.h"
 #include "PlanetSim.h"
 #include "Vessels/VesselData.h"
 #include "Weather/Aurora.h"
@@ -44,7 +47,7 @@ UTexture2D* UPlanetWeather::MakeTexture(const TCHAR* Name)
 
 void UPlanetWeather::Build(double Ut, TArray<uint8>& OutA, TArray<uint8>& OutB, weather::WeatherContext& OutContext) const
 {
-	const double When = Ut + DayOffset * 86400.0;
+	const double When = astro::ClockSeconds(Ut) + DayOffset * astro::kRealSecondsPerDay;
 	OutContext = Model->MakeContext(When);
 	OutA.SetNumUninitialized(Width * Height * 4);
 	OutB.SetNumUninitialized(Width * Height * 4);
@@ -56,6 +59,8 @@ void UPlanetWeather::Build(double Ut, TArray<uint8>& OutA, TArray<uint8>& OutB, 
 	ParallelFor(Height / RowsPerTask, [M, C, A, B](int32 Chunk) {
 		M->BuildMapRows(*C, Width, Height, Chunk * RowsPerTask, (Chunk + 1) * RowsPerTask, A, B);
 	}, EParallelForFlags::BackgroundPriority);
+	std::vector<uint8_t> Scratch;
+	weather::WeatherModel::SmoothMaps(Width, Height, Scratch, A, B);
 }
 
 void UPlanetWeather::Rebuild(double Ut)
@@ -90,7 +95,7 @@ void UPlanetWeather::Update(double Ut)
 		Upload();
 	}
 	// A jump of more than a few hours (a loaded save, a long warp): rebuild at once.
-	if (FMath::Abs(Ut - MapUt) > 6.0 * 3600.0 && !bJobRunning)
+	if (FMath::Abs(Ut - MapUt) > 0.25 * astro::kSecondsPerDay && !bJobRunning)
 	{
 		Rebuild(Ut);
 		return;
@@ -151,7 +156,8 @@ FVector4 UPlanetWeather::NearestCyclone(const FVector& Here, uint64& Id) const
 		{
 			Best = Distance;
 			BestId = Storm.id;
-			Nearest = FVector4(Centre * Core.reach, Core.eye);
+			// Its size is an Earth's: the same share of this globe.
+			Nearest = FVector4(Centre * (Core.reach * astro::kUniverseScale), Core.eye * astro::kUniverseScale);
 		}
 	}
 	Id = BestId;
@@ -209,7 +215,7 @@ bool UPlanetWeather::FindWeather(const FString& Kind, double& OutLatitudeDeg, do
 			}
 			else  // fair-weather cumulus: broken cover, nothing above
 			{
-				Score = S.convective > 0.2 && S.convective < 0.45 ? 1.0 - FMath::Abs(S.low - 0.45) - S.mid - S.high : -1.0;
+				Score = S.convective > 0.2 && S.convective < 0.35 ? 1.0 - FMath::Abs(S.low - 0.45) - S.mid - S.high : -1.0;
 			}
 			if (Score > Best)
 			{
@@ -292,6 +298,7 @@ bool UPlanetWeather::FindStormVantage(double& OutLatitudeDeg, double& OutLongitu
 		OutLat = FMath::Asin(FMath::Sin(Lat) * FMath::Cos(Angle) + FMath::Cos(Lat) * FMath::Sin(Angle) * FMath::Cos(Bearing));
 		OutLon = Lon + FMath::Atan2(FMath::Sin(Bearing) * FMath::Sin(Angle) * FMath::Cos(Lat), FMath::Cos(Angle) - FMath::Sin(Lat) * FMath::Sin(OutLat));
 	};
+	const double RadiusKm = astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0;
 	double Best = -1.0;
 	for (double Lat = -45.0; Lat <= 45.0; Lat += 1.0)
 	{
@@ -316,14 +323,14 @@ bool UPlanetWeather::FindStormVantage(double& OutLatitudeDeg, double& OutLongitu
 			for (int32 Step = -4; Step <= 4; ++Step)
 			{
 				const double Bearing = SunAzimuth + FMath::DegreesToRadians(20.0 * Step);
-				for (double DistanceKm = 60.0; DistanceKm <= 120.0; DistanceKm += 15.0)
+				for (double DistanceKm = 25.0; DistanceKm <= 65.0; DistanceKm += 10.0)
 				{
 					// No storm or thick cloud in the near half of the view.
 					bool bOpen = true;
 					for (double Part = 0.5; Part < 1.0 && bOpen; Part += 0.25)
 					{
 						double NearLat = 0.0, NearLon = 0.0;
-						Destination(La, Lo, Bearing, Part * DistanceKm / 6371.0, NearLat, NearLon);
+						Destination(La, Lo, Bearing, Part * DistanceKm / RadiusKm, NearLat, NearLon);
 						const weather::WeatherSample Near = Model->Sample(FMath::RadiansToDegrees(NearLat), FMath::RadiansToDegrees(NearLon), Context);
 						bOpen = Near.low < 0.5;
 					}
@@ -332,14 +339,14 @@ bool UPlanetWeather::FindStormVantage(double& OutLatitudeDeg, double& OutLongitu
 						continue;
 					}
 					double ViewLat = 0.0, ViewLon = 0.0;
-					Destination(La, Lo, Bearing, DistanceKm / 6371.0, ViewLat, ViewLon);
+					Destination(La, Lo, Bearing, DistanceKm / RadiusKm, ViewLat, ViewLon);
 					const weather::WeatherSample View = Model->Sample(FMath::RadiansToDegrees(ViewLat), FMath::RadiansToDegrees(ViewLon), Context);
 					const double Clear = 1.0 - FMath::Max3(View.low, View.mid, View.high);
 					if (Clear < 0.6)
 					{
 						continue;
 					}
-					const double Score = Storm.low + Clear + 0.3 * FMath::Cos(FMath::DegreesToRadians(20.0 * Step)) - DistanceKm / 600.0;
+					const double Score = Storm.low + Clear + 0.3 * FMath::Cos(FMath::DegreesToRadians(20.0 * Step)) - DistanceKm / 300.0;
 					if (Score > Best)
 					{
 						Best = Score;

@@ -7,6 +7,9 @@
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
 #include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
@@ -21,6 +24,26 @@ namespace FlightTestUtils
 {
 	constexpr int32 HundredThousandX = 9;  // index of 100,000x in UUniverseSubsystem::GetWarpRates()
 	constexpr int32 FourX = 3;             // fastest physics warp
+
+	// Settings changed in a test's own scope go to a file of their own, not to the player's.
+	class FOwnSettingsFile
+	{
+	public:
+		FOwnSettingsFile() : Players(GGameUserSettingsIni)
+		{
+			GGameUserSettingsIni = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("SettingsTest.ini"));
+			GConfig->Add(GGameUserSettingsIni, FConfigFile());
+		}
+		~FOwnSettingsFile()
+		{
+			GConfig->UnloadFile(GGameUserSettingsIni);
+			IFileManager::Get().Delete(*GGameUserSettingsIni, false, true, true);
+			GGameUserSettingsIni = Players;
+		}
+
+	private:
+		FString Players;
+	};
 
 	inline UWorld* FindPieWorld()
 	{

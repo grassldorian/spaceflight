@@ -91,13 +91,14 @@ ASTRO_TEST("Weather/the climate grid knows land, sea and cool coasts") {
     const auto climate = EarthClimate();
     ASTRO_CHECK(climate->Valid());
     ASTRO_CHECK(climate->Width() == 360 && climate->Height() == 180);
-    ASTRO_CHECK(climate->Sample(23.0, 10.0).land > 0.9);          // Sahara
-    ASTRO_CHECK(climate->Sample(0.0, -150.0).land < 0.01);         // mid Pacific
+    // The home planet (Data/Planet/home.txt); distances as on an Earth-size globe.
+    ASTRO_CHECK(climate->Sample(40.0, -100.0).land > 0.9);          // the home continent
+    ASTRO_CHECK(climate->Sample(0.0, -150.0).land < 0.01);          // the western ocean
     ASTRO_CHECK(climate->Sample(0.0, -150.0).coast > 1500.0);
-    ASTRO_CHECK(climate->Sample(23.0, 10.0).coast < -800.0);        // far inland
-    ASTRO_CHECK(climate->Sample(-20.0, -77.0).upwelling > 0.3);     // off Peru
-    ASTRO_CHECK(climate->Sample(25.0, -60.0).upwelling < 0.05);     // open Atlantic, far from Africa
-    ASTRO_CHECK(climate->Sample(31.0, 88.0).elevation > 3500.0);    // Tibet
+    ASTRO_CHECK(climate->Sample(69.5, 29.5).coast < -1200.0);       // deep in the northern lands
+    ASTRO_CHECK(climate->Sample(-22.5, -68.5).upwelling > 0.3);     // off the red land's west coast
+    ASTRO_CHECK(climate->Sample(25.0, -60.0).upwelling < 0.05);     // the open central ocean
+    ASTRO_CHECK(climate->Sample(10.5, 32.5).elevation > 3500.0);    // Sunland's Spine
 }
 
 ASTRO_TEST("Weather/the same time gives the same sky") {
@@ -134,26 +135,34 @@ ASTRO_TEST("Weather/the rain belt follows the sun") {
 }
 
 ASTRO_TEST("Weather/the subtropics are clearer than the rain belt") {
+    // Over the year: on a single day a front can fill one side's subtropics (0.9 to 5 times as much, whatever the seed).
     const WeatherModel model(EarthClimate());
-    for (int day : {15, 105, 195, 285}) {
+    double belt = 0.0, north = 0.0, south = 0.0;
+    for (int day = 15; day < 365; day += 30) {
         const WeatherContext context = model.MakeContext(Ut2027(day));
         const auto deepAndHigh = [](const WeatherSample& s) { return Deep(s) + s.high; };
-        const double belt = BoxMean(model, context, 0.0, 12.0, -180.0, 180.0, deepAndHigh);
-        const double north = BoxMean(model, context, 20.0, 32.0, -180.0, 180.0, deepAndHigh);
-        const double south = BoxMean(model, context, -32.0, -20.0, -180.0, 180.0, deepAndHigh);
-        ASTRO_CHECK(belt > 1.4 * north);
-        ASTRO_CHECK(belt > 1.4 * south);
+        belt += BoxMean(model, context, 0.0, 12.0, -180.0, 180.0, deepAndHigh);
+        north += BoxMean(model, context, 20.0, 32.0, -180.0, 180.0, deepAndHigh);
+        south += BoxMean(model, context, -32.0, -20.0, -180.0, 180.0, deepAndHigh);
     }
+    std::printf("  rain belt: %.2f times the northern subtropics' cloud, %.2f times the southern\n", belt / north, belt / south);
+    ASTRO_CHECK(belt > 1.8 * north);
+    ASTRO_CHECK(belt > 1.8 * south);
 }
 
 ASTRO_TEST("Weather/about two thirds of the Earth is cloudy") {
     const WeatherModel model(EarthClimate());
-    for (int day : {15, 105, 195, 285}) {
+    double mean = 0.0;
+    const int days = 8;
+    for (int i = 0; i < days; ++i) {
+        const int day = 15 + 45 * i;
         const WeatherContext context = model.MakeContext(Ut2027(day, 6.0));
         const double cover = BoxMean(model, context, -90.0, 90.0, -180.0, 180.0, [](const WeatherSample& s) { return s.TotalCover(); }, 3.0);
         std::printf("  day %d: global cloud cover %.2f, %zu storms\n", day, cover, context.storms.size());
-        ASTRO_CHECK(cover > 0.55 && cover < 0.78);
+        ASTRO_CHECK(cover > 0.5 && cover < 0.78);
+        mean += cover / days;
     }
+    ASTRO_CHECK(mean > 0.55 && mean < 0.78);
     DumpIfAsked(model, Ut2027(253, 15.0), "september");
     DumpIfAsked(model, Ut2027(15, 15.0), "january");
 }
@@ -184,7 +193,13 @@ ASTRO_TEST("Weather/storms drift east and live for days") {
 }
 
 ASTRO_TEST("Weather/tropical cyclones come in season") {
-    const WeatherModel model(EarthClimate());
+    // (Out of the game for now: the settings leave them out unless asked.)
+    for (const Storm& s : WeatherModel(EarthClimate()).StormsAt(Ut2027(250))) {
+        ASTRO_CHECK(s.kind != StormKind::Tropical);
+    }
+    WeatherSettings settings;
+    settings.tropicalCyclones = true;
+    const WeatherModel model(EarthClimate(), settings);
     int september = 0, march = 0, atlanticMarch = 0;
     for (int d = 0; d < 20; ++d) {
         for (const Storm& s : model.StormsAt(Ut2027(245 + d))) {
@@ -222,13 +237,20 @@ ASTRO_TEST("Weather/strong cyclones have an eye") {
 ASTRO_TEST("Weather/stratocumulus decks lie off the cool west coasts") {
     const WeatherModel model(EarthClimate());
     const WeatherContext context = model.MakeContext(Ut2027(250, 12.0));
-    const double peru = BoxMean(model, context, -25.0, -10.0, -88.0, -78.0, [](const WeatherSample& s) { return s.low; }, 1.0);
-    const double peruDepth = BoxMean(model, context, -25.0, -10.0, -88.0, -78.0, [](const WeatherSample& s) { return s.convective; }, 1.0);
-    const double sahara = BoxMean(model, context, 20.0, 30.0, 0.0, 20.0, [](const WeatherSample& s) { return s.TotalCover(); }, 1.0);
-    std::printf("  off Peru: low cover %.2f, depth %.2f; Sahara total cover %.2f\n", peru, peruDepth, sahara);
-    ASTRO_CHECK(peru > 0.5);
-    ASTRO_CHECK(peruDepth < 0.25);
-    ASTRO_CHECK(sahara < 0.3);
+    // Off the red land's west coast (the home planet's Peru), and the dry south-west of the home
+    // continent (its Sahara).
+    const double deck = BoxMean(model, context, -25.0, -18.0, -76.0, -68.0, [](const WeatherSample& s) { return s.low; }, 1.0);
+    const double deckDepth = BoxMean(model, context, -25.0, -18.0, -76.0, -68.0, [](const WeatherSample& s) { return s.convective; }, 1.0);
+    // (A desert has its cloudy days too: the mean of twelve, spread over the year.)
+    double desert = 0.0;
+    for (int day = 10; day < 370; day += 30) {
+        const WeatherContext then = model.MakeContext(Ut2027(day, 12.0));
+        desert += BoxMean(model, then, 22.0, 30.0, -125.0, -110.0, [](const WeatherSample& s) { return s.TotalCover(); }, 1.0) / 12.0;
+    }
+    std::printf("  off the red land: low cover %.2f, depth %.2f; desert total cover %.2f\n", deck, deckDepth, desert);
+    ASTRO_CHECK(deck > 0.5);
+    ASTRO_CHECK(deckDepth < 0.25);
+    ASTRO_CHECK(desert < 0.3);
 }
 
 ASTRO_TEST("Weather/clouds change smoothly from minute to minute") {

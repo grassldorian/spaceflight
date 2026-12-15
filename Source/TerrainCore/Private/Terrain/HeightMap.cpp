@@ -1,5 +1,7 @@
 #include "Terrain/HeightMap.h"
 
+#include "Terrain/MappedFile.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -93,28 +95,45 @@ bool ReadTerrainInfo(const std::string& path, TerrainInfo& out, std::string* err
 }
 
 bool HeightMap::Load(const std::string& heightsPath, const TerrainInfo& info, std::string* error) {
-    std::ifstream file(heightsPath, std::ios::binary);
-    if (!file) {
-        return Fail(error, "cannot open " + heightsPath);
+    auto file = std::make_shared<MappedFile>();
+    if (!file->Open(heightsPath, error)) {
+        return false;
     }
     const size_t count = static_cast<size_t>(kFaceCount) * static_cast<size_t>(info.resolution) * static_cast<size_t>(info.resolution);
-    std::vector<int16_t> samples(count);
-    file.read(reinterpret_cast<char*>(samples.data()), static_cast<std::streamsize>(count * sizeof(int16_t)));
-    if (static_cast<size_t>(file.gcount()) != count * sizeof(int16_t)) {
+    if (file->Size() < count * sizeof(int16_t)) {
         return Fail(error, heightsPath + " is shorter than 6 faces of the stated resolution");
     }
-    Assign(std::move(samples), info.resolution, info.heightScale, info.heightOffset);
+    samples_ = static_cast<const int16_t*>(file->Data());
+    keep_ = std::move(file);
+    resolution_ = info.resolution;
+    scale_ = info.heightScale;
+    offset_ = info.heightOffset;
+    FindRange(count);
     return true;
 }
 
 void HeightMap::Assign(std::vector<int16_t> samples, int resolution, double scale, double offset) {
-    samples_ = std::move(samples);
+    auto owned = std::make_shared<std::vector<int16_t>>(std::move(samples));
+    samples_ = owned->data();
+    const size_t count = owned->size();
+    keep_ = std::move(owned);
     resolution_ = resolution;
     scale_ = scale;
     offset_ = offset;
-    const auto [lo, hi] = std::minmax_element(samples_.begin(), samples_.end());
-    minHeight_ = samples_.empty() ? 0.0 : *lo * scale_ + offset_;
-    maxHeight_ = samples_.empty() ? 0.0 : *hi * scale_ + offset_;
+    FindRange(count);
+}
+
+void HeightMap::FindRange(size_t count) {
+    int16_t lo = 0, hi = 0;
+    if (count > 0) {
+        lo = hi = samples_[0];
+        for (size_t k = 1; k < count; ++k) {
+            lo = std::min(lo, samples_[k]);
+            hi = std::max(hi, samples_[k]);
+        }
+    }
+    minHeight_ = count == 0 ? 0.0 : lo * scale_ + offset_;
+    maxHeight_ = count == 0 ? 0.0 : hi * scale_ + offset_;
 }
 
 double HeightMap::At(int face, int i, int j) const {

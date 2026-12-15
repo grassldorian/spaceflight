@@ -95,6 +95,7 @@ void AHangarDirector::InitializeHangar(const FString& CraftName)
 	if (HangarDirectorPrivate::bCraftWaits && PlanetSim::LoadCraftFile(HangarDirectorPrivate::WaitingCraftPath(), GetCatalog(), Waiting, Error))
 	{
 		Craft = MoveTemp(Waiting);
+		bUnsaved = true;  // perhaps: it wasn't written to the player's file
 	}
 	else if (!CraftName.IsEmpty() && !LoadCraft(CraftName, Error))
 	{
@@ -305,6 +306,7 @@ FVector AHangarDirector::GetCameraPivot() const
 
 void AHangarDirector::PushUndo()
 {
+	bUnsaved = true;
 	UndoStack.Add(Craft);
 	if (UndoStack.Num() > HangarDirectorPrivate::MaxUndo)
 	{
@@ -852,6 +854,7 @@ void AHangarDirector::Undo()
 {
 	if (UndoStack.Num() > 0)
 	{
+		bUnsaved = true;
 		RedoStack.Add(Craft);
 		Craft = UndoStack.Pop();
 		SelectedPart = INDEX_NONE;
@@ -863,6 +866,7 @@ void AHangarDirector::Redo()
 {
 	if (RedoStack.Num() > 0)
 	{
+		bUnsaved = true;
 		UndoStack.Add(Craft);
 		Craft = RedoStack.Pop();
 		SelectedPart = INDEX_NONE;
@@ -957,6 +961,7 @@ void AHangarDirector::NewCraft()
 
 void AHangarDirector::SetCraftName(const FString& Name)
 {
+	bUnsaved |= GetCraftName() != Name;
 	Craft.name = TCHAR_TO_UTF8(*Name);
 	++Revision;
 }
@@ -990,6 +995,7 @@ bool AHangarDirector::SaveCraft(FString& OutError)
 		StatusMessage = OutError;
 		return false;
 	}
+	bUnsaved = false;
 	StatusMessage = FString::Printf(TEXT("Saved %s"), *FPaths::GetCleanFilename(Path));
 	return true;
 }
@@ -1008,6 +1014,7 @@ bool AHangarDirector::LoadCraft(const FString& Name, FString& OutError)
 	ClearHover();
 	SelectedPart = INDEX_NONE;
 	bManualStaging = true;  // keep the stages the file was saved with
+	bUnsaved = false;
 	StatusMessage = FString::Printf(TEXT("Loaded %s"), *Name);
 	OnCraftChanged();
 	return true;

@@ -7,9 +7,11 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
 
 #include "Universe/AstroConversions.h"
 #include "Universe/UniverseDirector.h"
+#include "Vessels/Vessel.h"
 
 namespace FxManagerPrivate
 {
@@ -130,6 +132,7 @@ void AFxManager::SpawnExplosion(const FVector& Location, const FVector& Velocity
 		Spark.Color0 = FLinearColor(1.0f, 0.8f, 0.4f, 25.0f);
 		Spark.Color1 = FLinearColor(1.0f, 0.3f, 0.05f, 0.0f);
 		Spark.Drag = 0.5f;
+		Spark.Streak = 0.02f;
 		Spawn(Spark);
 	}
 }
@@ -209,11 +212,13 @@ void AFxManager::Tick(float DeltaSeconds)
 	{
 		CameraLocation = Controller->PlayerCameraManager->GetCameraLocation();
 	}
-	UpdateInstances(Additive, true, CameraLocation);
-	UpdateInstances(Translucent, false, CameraLocation);
+	const AVessel* Flown = Director.IsValid() ? Director->GetActiveVesselActor() : nullptr;
+	const FVector CameraVelocity = Flown && Flown->GetHull() ? Flown->GetHull()->GetPhysicsLinearVelocity() : FVector::ZeroVector;
+	UpdateInstances(Additive, true, CameraLocation, CameraVelocity);
+	UpdateInstances(Translucent, false, CameraLocation, CameraVelocity);
 }
 
-void AFxManager::UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAdditiveSet, const FVector& CameraLocation)
+void AFxManager::UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAdditiveSet, const FVector& CameraLocation, const FVector& CameraVelocity)
 {
 	if (!Mesh)
 	{
@@ -241,7 +246,16 @@ void AFxManager::UpdateInstances(UInstancedStaticMeshComponent* Mesh, bool bAddi
 		const float Size = FMath::Lerp(Particle.Size0, Particle.Size1, T) / 100.0f;  // the plane is 1 m across
 		const FLinearColor Color = FMath::Lerp(Particle.Color0, Particle.Color1, T);
 		const FVector ToCamera = (CameraLocation - Particle.Position).GetSafeNormal();
-		TransformScratch.Add(FTransform(FRotationMatrix::MakeFromZ(ToCamera).ToQuat(), Particle.Position, FVector(Size)));
+		const FVector Way = Particle.Streak > 0.0f ? FVector::VectorPlaneProject(Particle.Velocity - CameraVelocity, ToCamera) * Particle.Streak : FVector::ZeroVector;
+		const double Drawn = FMath::Min(Way.Size() / 100.0, 60.0 * Size);  // m
+		if (Drawn > 0.3 * Size)
+		{
+			TransformScratch.Add(FTransform(FRotationMatrix::MakeFromZX(ToCamera, Way).ToQuat(), Particle.Position, FVector(Size + Drawn, Size, Size)));
+		}
+		else
+		{
+			TransformScratch.Add(FTransform(FRotationMatrix::MakeFromZ(ToCamera).ToQuat(), Particle.Position, FVector(Size)));
+		}
 		CustomScratch.Append({Color.R, Color.G, Color.B, Color.A, Particle.Seed});
 	}
 	const int32 Slot = bAdditiveSet ? 0 : 1;

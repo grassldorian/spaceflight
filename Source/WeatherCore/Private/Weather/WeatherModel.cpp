@@ -1,7 +1,9 @@
 #include "Weather/WeatherModel.h"
 
+#include "Astro/Constants.h"
 #include "Astro/SolarSystem.h"
-#include "Terrain/Noise.h"
+#include "Weather/AirFlow.h"
+#include "WeatherMath.h"
 
 #include <algorithm>
 #include <iterator>
@@ -11,24 +13,10 @@ namespace weather {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kDegToRad = kPi / 180.0;
 constexpr double kKmPerDegree = 111.195;
 constexpr double kDay = 86400.0;
 constexpr double kYearDays = 365.2422;
 constexpr double kStep = 3.0 * 3600.0;  // storm track integration step, s
-
-double Clamp01(double x) { return std::clamp(x, 0.0, 1.0); }
-
-double SmoothStep(double a, double b, double x) {
-    const double t = Clamp01((x - a) / (b - a));
-    return t * t * (3.0 - 2.0 * t);
-}
-
-double Gauss(double x, double centre, double width) {
-    const double d = (x - centre) / width;
-    return std::exp(-d * d);
-}
 
 // To [-180, 180).
 double WrapDegrees(double a) {
@@ -49,15 +37,6 @@ double DayDistance(double a, double b) {
     return std::min(d, kYearDays - d);
 }
 
-uint64_t Mix(uint64_t x) {
-    x += 0x9E3779B97F4A7C15ull;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-
-uint64_t Hash(uint64_t a, uint64_t b, uint64_t c = 0, uint64_t d = 0) { return Mix(a ^ Mix(b ^ Mix(c ^ Mix(d)))); }
-
 struct Rng {
     uint64_t state;
     double Next() {
@@ -67,45 +46,10 @@ struct Rng {
     double Range(double lo, double hi) { return lo + (hi - lo) * Next(); }
 };
 
-astro::Vec3d Direction(double latitudeDeg, double longitudeDeg) {
-    const double lat = latitudeDeg * kDegToRad, lon = longitudeDeg * kDegToRad;
-    return {std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
-}
-
-double Fbm(const astro::Vec3d& p, int octaves) {
-    double sum = 0.0, amplitude = 0.5, frequency = 1.0, norm = 0.0;
-    for (int i = 0; i < octaves; ++i) {
-        sum += amplitude * terrain::SimplexNoise(p * frequency);
-        norm += amplitude;
-        amplitude *= 0.5;
-        frequency *= 2.03;
-    }
-    return sum / norm;
-}
-
-// Zonal wind at the steering level (about 5 km), m/s, positive east. summer is -1 in
-// that hemisphere's winter .. 1 in its summer: the jet is stronger and nearer the
-// equator in winter.
-double SteeringWind(double latitudeDeg, double summer) {
-    const double a = std::fabs(latitudeDeg);
-    const double winter = std::max(0.0, -summer);
-    return (15.0 + 10.0 * winter) * Gauss(a, 42.0 + 6.0 * summer, 13.0) - 6.0 * Gauss(a, 0.0, 16.0);
-}
-
 // Surface zonal wind: trade easterlies, mid-latitude westerlies, polar easterlies.
 double SurfaceZonalWind(double latitudeDeg) {
     const double a = std::fabs(latitudeDeg);
     return -7.0 * Gauss(a, 14.0, 9.0) + 9.0 * Gauss(a, 48.0, 10.0) - 4.0 * Gauss(a, 72.0, 8.0);
-}
-
-double SummerFactor(double latitudeDeg, double declinationDeg) {
-    return std::clamp((latitudeDeg >= 0.0 ? 1.0 : -1.0) * declinationDeg / 23.44, -1.0, 1.0);
-}
-
-double DistanceToSegment(double px, double py, double ax, double ay, double bx, double by) {
-    const double dx = bx - ax, dy = by - ay;
-    const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
-    return std::hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
 // --- Storm schedule ----------------------------------------------------------------------
@@ -124,23 +68,24 @@ constexpr double kTropicalWindow = 2.0 * kDay;
 constexpr double kExtratropicalMaxLife = 7.0 * kDay;
 constexpr double kTropicalMaxLife = 12.0 * kDay;
 
+// The home planet's oceans (Data/Planet/home.txt), where Earth's storms would form on it.
 const Basin kBasins[] = {
     // Extratropical: busiest in winter, still active (and further poleward) in summer.
-    {StormKind::Extratropical, 33.0, 47.0, -82.0, -55.0, 0.55, 0.30, 15.0, 0.0},    // North Atlantic, off North America
-    {StormKind::Extratropical, 30.0, 45.0, 130.0, 165.0, 0.55, 0.30, 15.0, 0.0},    // North Pacific, off Asia
-    {StormKind::Extratropical, 35.0, 48.0, -112.0, -95.0, 0.30, 0.15, 60.0, 0.0},   // lee of the Rockies
-    {StormKind::Extratropical, 50.0, 62.0, -30.0, 0.0, 0.25, 0.20, 15.0, 0.0},      // Iceland and the North Sea
-    {StormKind::Extratropical, 36.0, 44.0, -5.0, 25.0, 0.20, 0.03, 15.0, 0.0},      // Mediterranean, winter
-    {StormKind::Extratropical, -52.0, -38.0, -70.0, 0.0, 0.45, 0.30, 196.0, 0.0},   // South Atlantic
-    {StormKind::Extratropical, -52.0, -38.0, 20.0, 110.0, 0.45, 0.30, 196.0, 0.0},  // Southern Indian Ocean
-    {StormKind::Extratropical, -52.0, -38.0, 140.0, 220.0, 0.45, 0.30, 196.0, 0.0}, // South Pacific
+    {StormKind::Extratropical, 33.0, 47.0, -72.0, -45.0, 0.55, 0.30, 15.0, 0.0},    // off the home continent's east coast
+    {StormKind::Extratropical, 30.0, 45.0, 95.0, 125.0, 0.55, 0.30, 15.0, 0.0},     // east of the Neck
+    {StormKind::Extratropical, 35.0, 48.0, -100.0, -88.0, 0.30, 0.15, 60.0, 0.0},   // in the lee of the Rim
+    {StormKind::Extratropical, 50.0, 62.0, -40.0, -12.0, 0.25, 0.20, 15.0, 0.0},    // the northern ocean, by Fire Island
+    {StormKind::Extratropical, 34.0, 44.0, 15.0, 55.0, 0.20, 0.03, 15.0, 0.0},      // the Middle Sea, in winter
+    {StormKind::Extratropical, -52.0, -38.0, -30.0, 40.0, 0.45, 0.30, 196.0, 0.0},  // the southern ocean...
+    {StormKind::Extratropical, -52.0, -38.0, 40.0, 110.0, 0.45, 0.30, 196.0, 0.0},
+    {StormKind::Extratropical, -52.0, -38.0, 140.0, 220.0, 0.45, 0.30, 196.0, 0.0},
     // Tropical: a season around the peak.
-    {StormKind::Tropical, 10.0, 20.0, -60.0, -20.0, 0.16, 0.0, 253.0, 40.0},   // North Atlantic, peak 10 September
-    {StormKind::Tropical, 10.0, 17.0, -120.0, -95.0, 0.16, 0.0, 225.0, 45.0},  // East Pacific
-    {StormKind::Tropical, 8.0, 20.0, 130.0, 165.0, 0.20, 0.02, 240.0, 60.0},   // West Pacific, all year
-    {StormKind::Tropical, 8.0, 18.0, 60.0, 95.0, 0.05, 0.0, 300.0, 30.0},      // North Indian, autumn
-    {StormKind::Tropical, -18.0, -9.0, 50.0, 100.0, 0.10, 0.0, 40.0, 45.0},    // South Indian
-    {StormKind::Tropical, -18.0, -9.0, 125.0, 185.0, 0.10, 0.0, 45.0, 45.0},   // Australia and the South Pacific
+    {StormKind::Tropical, 10.0, 20.0, -60.0, -20.0, 0.16, 0.0, 253.0, 40.0},    // the central ocean, peak 10 September
+    {StormKind::Tropical, 8.0, 16.0, -150.0, -125.0, 0.16, 0.0, 225.0, 45.0},   // west of the home continent
+    {StormKind::Tropical, 8.0, 20.0, 172.0, 200.0, 0.20, 0.02, 240.0, 60.0},    // east of the Shards, all year
+    {StormKind::Tropical, 8.0, 18.0, 78.0, 105.0, 0.05, 0.0, 300.0, 30.0},      // east of Sunland, autumn
+    {StormKind::Tropical, -18.0, -9.0, 80.0, 115.0, 0.10, 0.0, 40.0, 45.0},     // south of it
+    {StormKind::Tropical, -18.0, -9.0, -150.0, -110.0, 0.10, 0.0, 45.0, 45.0},  // south-west of the home continent
 };
 
 double DayOfYear(double ut) {
@@ -215,7 +160,8 @@ bool Evolve(const Basin& basin, uint64_t id, double genesis, double ut, const Cl
 
 struct Layers {
     double low = 0.0, mid = 0.0, high = 0.0, depth = 0.0, precipitation = 0.0;
-    double clearing = 0.0;  // dry slots and eyes clear the background clouds
+    double clearing = 0.0;  // eyes clear the background clouds
+    double head = 0.0;      // the middle of a low: cloud all round it
     double windEast = 0.0, windNorth = 0.0, gust = 0.0;
     double typeWeight = 0.0;  // for the cover-weighted cloud type
 
@@ -233,8 +179,9 @@ struct Layers {
     }
 };
 
-// Pattern coordinates: x east, y north (mirrored in the south), km from the centre.
-void AddExtratropical(const Storm& storm, double x, double y, double noise, double ocean, Layers& layers) {
+// Pattern coordinates: x east, y north (mirrored in the south), km from the centre. Their fronts, dry
+// slots and commas come from the wind (AirFlow.h); what they add themselves is the cloud round their middle.
+void AddExtratropical(const Storm& storm, double x, double y, Layers& layers) {
     const double R = storm.radius;
     const double r = std::hypot(x, y);
     if (r > 2.6 * R) {
@@ -242,50 +189,9 @@ void AddExtratropical(const Storm& storm, double x, double y, double noise, doub
     }
     const double rr = r / R;
     const double strength = storm.intensity;
-    // The cloud pattern winds around the low, more as the storm matures and occludes.
-    const double twist = (0.5 + 1.2 * storm.age) * std::log(rr + 0.12);
-    const double theta = std::atan2(y, x) + twist;
-    const double xs = rr * std::cos(theta), ys = rr * std::sin(theta);
-    const double thetaDeg = theta / kDegToRad;
-
-    // The comma head wraps the north and west of the low.
-    const double head = Gauss(rr, 0.35, 0.32) * Gauss(WrapDegrees(thetaDeg - 150.0), 0.0, 85.0);
-    // The warm front runs east-south-east; its cloud shield lies on the cold (north)
-    // side and reaches far ahead: cirrus first, then altostratus, then nimbostratus.
-    const double ex = std::cos(-15.0 * kDegToRad), ey = std::sin(-15.0 * kDegToRad);
-    const double along = xs * ex + ys * ey;
-    const double across = ex * ys - ey * xs;
-    auto shield = [&](double reach, double depth) {
-        return SmoothStep(-0.25, 0.05, along) * (1.0 - SmoothStep(reach * 0.7, reach, along)) * SmoothStep(-0.12, 0.03, across) *
-               (1.0 - SmoothStep(depth * 0.6, depth, across - 0.2 * along));
-    };
-    const double shieldHigh = shield(2.0, 1.2), shieldMid = shield(1.4, 0.8), shieldLow = shield(0.8, 0.45);
-    // The cold front runs south from the low, then curves south-west: a narrow line of
-    // cumulonimbus with anvils spreading ahead of it.
-    double cold = DistanceToSegment(xs, ys, 0.0, 0.0, 0.08, -0.6);
-    cold = std::min(cold, DistanceToSegment(xs, ys, 0.08, -0.6, -0.12, -1.3));
-    cold = std::min(cold, DistanceToSegment(xs, ys, -0.12, -1.3, -0.55, -1.95));
-    const double fade = 1.0 - SmoothStep(1.6, 2.3, rr);
-    const double coldLine = Gauss(cold, 0.0, 0.07) * fade;
-    const double coldAnvil = Gauss(cold, 0.0, 0.18) * fade;
-    // The dry slot wraps in behind the cold front; behind the front, open-cell cumulus
-    // over cold water; in the warm sector, low stratus.
-    const double dry = Gauss(WrapDegrees(thetaDeg + 125.0), 0.0, 35.0) * Gauss(rr, 0.55, 0.35);
-    const double coldSector = Gauss(WrapDegrees(thetaDeg + 150.0), 0.0, 55.0) * SmoothStep(0.5, 0.9, rr) * (1.0 - SmoothStep(1.8, 2.5, rr));
-    const double cells = coldSector * ocean * SmoothStep(0.0, 0.25, std::fabs(noise));
-    const double warmSector = Gauss(WrapDegrees(thetaDeg + 45.0), 0.0, 35.0) * (1.0 - SmoothStep(0.8, 1.5, rr));
-
-    const double a = strength * (1.0 - 0.85 * dry);
-    layers.AddLow(a * head * 0.9, 0.15);
-    layers.AddLow(a * shieldLow, 0.12);
-    layers.AddLow(a * coldLine, 0.9);
-    layers.AddLow(a * warmSector * 0.6, 0.05);
-    layers.AddLow(a * cells * 0.6, 0.35);
-    layers.mid = std::max(layers.mid, a * std::max({head * 0.85, shieldMid, coldAnvil * 0.6}));
-    layers.high = std::max(layers.high, a * std::max({shieldHigh, coldAnvil * 0.9, head * 0.5}));
-    layers.precipitation = std::max(layers.precipitation, a * std::max({shieldLow * 0.7, coldLine, head * 0.5}));
-    layers.clearing = std::max(layers.clearing, strength * dry);
-    // Counter-clockwise circulation (in pattern coordinates), strongest about half a radius out.
+    layers.head = std::max(layers.head, strength * Gauss(rr, 0.12, 0.35));
+    layers.precipitation = std::max(layers.precipitation, 0.5 * strength * Gauss(rr, 0.2, 0.3));
+    // Counter-clockwise circulation, strongest about half a radius out.
     const double rm = 0.5 * R;
     const double speed = 2.0 * 18.0 * strength * (r / rm) / (1.0 + (r / rm) * (r / rm));
     if (r > 1.0) {
@@ -352,8 +258,9 @@ WeatherModel::WeatherModel(std::shared_ptr<const ClimateGrid> climate, WeatherSe
 }
 
 void WeatherModel::Subsolar(double ut, double& latitudeDeg, double& longitudeDeg) {
-    const astro::Vec3d toSun = astro::BodyStateRelativeTo(astro::BodyId::Sun, astro::BodyId::Earth, ut).position;
-    const astro::Vec3d fixed = astro::BodyFixedToEcliptic(astro::BodyId::Earth, ut).Transposed() * toSun.Normalized();
+    const double t = ut * astro::kTimeScale;
+    const astro::Vec3d toSun = astro::BodyStateRelativeTo(astro::BodyId::Sun, astro::BodyId::Earth, t).position;
+    const astro::Vec3d fixed = astro::BodyFixedToEcliptic(astro::BodyId::Earth, t).Transposed() * toSun.Normalized();
     const astro::LatLonAlt point = astro::BodyFixedToLatLonAlt(fixed, 1.0);
     latitudeDeg = point.latitude / kDegToRad;
     longitudeDeg = point.longitude / kDegToRad;
@@ -367,6 +274,9 @@ std::vector<Storm> WeatherModel::StormsAt(double ut) const {
     std::vector<Storm> storms;
     for (size_t b = 0; b < std::size(kBasins); ++b) {
         const Basin& basin = kBasins[b];
+        if (basin.kind == StormKind::Tropical && !settings_.tropicalCyclones) {
+            continue;
+        }
         const double window = basin.kind == StormKind::Extratropical ? kExtratropicalWindow : kTropicalWindow;
         const double maxLife = basin.kind == StormKind::Extratropical ? kExtratropicalMaxLife : kTropicalMaxLife;
         const int64_t first = static_cast<int64_t>(std::floor((ut - maxLife) / window));
@@ -398,6 +308,11 @@ WeatherContext WeatherModel::MakeContext(double ut) const {
     Subsolar(ut, context.subsolarLatitude, context.subsolarLongitude);
     context.dayOfYear = DayOfYear(ut);
     context.storms = StormsAt(ut);
+    std::vector<std::vector<Storm>> past{context.storms};
+    for (int level = 1; level < AirFlow::kLevels; ++level) {
+        past.push_back(StormsAt(ut - level * AirFlow::kLevel));
+    }
+    context.flow = std::make_shared<const AirFlow>(ut, settings_.seed, context.subsolarLatitude, past);
     return context;
 }
 
@@ -416,9 +331,7 @@ double WeatherModel::EvolvingNoise(double latitudeDeg, double longitudeDeg, doub
         astro::Vec3d p = Direction(latitudeDeg, longitudeDeg - degreesPerSecond * (ut - index * window));
         p.z *= stretchNorth;
         const uint64_t h = Hash(settings_.seed, salt, static_cast<uint64_t>(static_cast<int64_t>(index)));
-        const astro::Vec3d offset(static_cast<double>(h & 0xFFFF) / 655.36, static_cast<double>((h >> 16) & 0xFFFF) / 655.36,
-                                  static_cast<double>((h >> 32) & 0xFFFF) / 655.36);
-        sum += (i == 0 ? 1.0 - f : f) * Fbm(p * frequency + offset, octaves);
+        sum += (i == 0 ? 1.0 - f : f) * Fbm(p * frequency + NoiseOffset(h), octaves);
     }
     return sum / std::sqrt((1.0 - f) * (1.0 - f) + f * f);
 }
@@ -464,68 +377,37 @@ WeatherSample WeatherModel::Sample(double lat, double lon, const WeatherContext&
     const double morning = Gauss(WrapHours(solarHour - 7.0), 0.0, 2.5);
     const double mountains = SmoothStep(800.0, 2500.0, ground.elevation);
 
-    // --- Noise drifting with the wind, mapped to roughly 0..1
+    // --- The patterns, each roughly normal round 0 with a spread of 1
     const double ut = context.ut;
     const double steer = SteeringWind(lat, summer);
-    auto uniform = [](double n) { return Clamp01(0.5 + 0.9 * n); };
-    // The map only needs features of about 100 km and up: single clouds come from the
-    // cloud shader's own noise, which turns fractional cover into scattered clouds.
-    const double synoptic = EvolvingNoise(lat, lon, ut, 2.0, 3, 11, steer);                       // weather regimes, ~3000 km
-    const double clusters = uniform(EvolvingNoise(lat, lon, ut, 6.0, 2, 13, 0.5 * steer));         // convective clusters, ~1000 km
-    // Low clouds swirl around the synoptic pattern (domain warping).
-    const double nLow = uniform(EvolvingNoise(lat + 6.0 * synoptic, lon + 9.0 * synoptic, ut, 8.0, 3, 23, 0.6 * steer));
-    const double nMid = uniform(EvolvingNoise(lat + 5.0 * synoptic, lon, ut, 4.5, 3, 37, steer));
-    const double bands = Clamp01(1.0 - 2.2 * std::fabs(EvolvingNoise(lat, lon, ut, 3.0, 3, 43, steer)));  // frontal bands
-    const double nHigh = uniform(EvolvingNoise(lat + 4.0 * synoptic, lon, ut, 4.0, 3, 41, 1.4 * steer, 3.0));
+    const AirPath air = context.flow->At(Direction(lat, lon));
+    auto here = [&](double frequency, int octaves, uint64_t salt, double windEast, double stretchNorth = 1.0) {
+        return 4.2 * EvolvingNoise(lat, lon, ut, frequency, octaves, salt, windEast, stretchNorth);
+    };
+    auto carried = [&](double frequency, int octaves, uint64_t salt) {
+        double sum = 0.0;
+        for (int i = 0; i < 2; ++i) {
+            sum += air.weight[i] * Fbm(air.from[i] * frequency + NoiseOffset(Hash(settings_.seed, salt, static_cast<uint64_t>(air.pattern[i]))), octaves);
+        }
+        return 4.2 * sum / std::hypot(air.weight[0], air.weight[1]);
+    };
+    const double regime = here(2.2, 2, 11, steer);        // weather regimes, ~3000 km
+    const double local = here(11.0, 3, 13, 0.5 * steer);  // clusters of convection, ~500 km and less
+    const double drawn = carried(5.0, 3, 23);             // what the wind has drawn out: from ~1000 km across to filaments
+    const double fine = carried(16.0, 3, 37);             // and from ~300 km
     // Dry land (deserts, cold plateaus) suppresses every layer.
     const double dryLand = land * (1.0 - humidity);
     const double damp = 1.0 - 0.85 * dryLand;
-    // A layer covers about `target` of the sky, the noise deciding where: the threshold
-    // sits at the noise's (1 - target) quantile (the noise is roughly normal around 0.5
-    // with a spread of about 0.18; the logistic stands in for the inverse normal).
-    auto coverage = [](double target, double noise, double softness) {
-        const double p = Clamp01(target);
+    // A layer covers about `target` of the sky, the pattern deciding where: the threshold sits
+    // at the pattern's (1 - target) quantile (the logistic stands in for the inverse normal).
+    auto coverage = [](double target, double pattern, double softness) {
+        const double p = std::min(Clamp01(target), 0.998);
         if (p < 0.002) {
             return 0.0;
         }
-        const double t = 0.5 + 0.106 * std::log((1.0 - std::min(p, 0.998)) / std::min(p, 0.998));
-        return SmoothStep(t - softness, t + softness, noise);
+        const double t = 0.588 * std::log((1.0 - p) / p);
+        return SmoothStep(t - softness, t + softness, pattern);
     };
-
-    Layers layers;
-    // Stratocumulus decks over cool, subsiding seas; low stratus over polar seas and in the
-    // storm tracks; fog on cool coasts in the morning.
-    const double fog = morning * ocean * SmoothStep(0.0, 0.4, ground.upwelling) * Clamp01(1.0 - ground.coast / 400.0);
-    const double stratusTarget = ocean * (1.1 * ground.upwelling + 0.7 * stormTrack * (0.6 + 0.4 * bands) + 0.75 * polar +
-                                          0.15 * subsidence * (1.0 - warm)) + 0.3 * land * polar * damp + fog;
-    const double stratus = coverage(stratusTarget, nLow, 0.2);
-    // Shallow cumulus: the trades over warm seas, fair weather over moist land in the afternoon.
-    const double cumulusTarget = ocean * warm * (0.4 - 0.25 * ground.upwelling) + 0.25 * ocean * stormTrack +
-                                 land * humidity * (0.12 + 0.5 * afternoon) * (1.0 + 0.4 * mountains);
-    // A cumulus field rarely covers more than about half the sky: areas of fields with
-    // the target's mean cover, not solid patches.
-    constexpr double kCumulusField = 0.6;
-    const double cumulus = kCumulusField * coverage(cumulusTarget * damp / kCumulusField, 1.0 - nLow, 0.4);
-    // Deep convection: clusters in the rain belt, moist land on summer afternoons, warm seas.
-    const double instability = warm * humidity * (0.9 * itcz * clusters + land * afternoon * (0.4 + 0.4 * Clamp01(summer + 0.5)) + 0.15 * ocean * warm) +
-                               0.2 * mountains * afternoon * humidity - 0.5 * subsidence;
-    const double deep = coverage(Clamp01(instability * 1.2) * damp, 0.6 * nLow + 0.4 * clusters, 0.2);
-    const double deepDepth = 0.62 + 0.38 * SmoothStep(0.3, 0.7, instability + 0.2 * (nLow - 0.5));
-    layers.AddLow(stratus, 0.07);
-    layers.AddLow(cumulus, 0.3);
-    layers.AddLow(deep, deepDepth);
-    // Altostratus and altocumulus in fronts and the rain belt; cirrus streaks along the jet
-    // and anvils spreading from the convection.
-    const double midTarget = 0.5 * itcz * clusters + 0.5 * stormTrack * (0.3 + 0.7 * bands) + 0.25 * polar + 0.6 * deep - 0.35 * subsidence;
-    layers.mid = coverage(midTarget * damp, nMid, 0.28);
-    const double highTarget = 0.6 * itcz * clusters + 0.45 * stormTrack * (0.3 + 0.7 * bands) + 0.8 * deep + 0.2 - 0.3 * subsidence;
-    layers.high = coverage(highTarget * damp, nHigh, 0.35);
-    // Thin cirrus drifts over everywhere now and then, the clear subtropics and deserts too.
-    const double nWisps = 0.5 + 0.9 * EvolvingNoise(lat, lon, ut, 3.5, 3, 47, 1.4 * steer, 3.0);
-    const double wisps = 0.5 * SmoothStep(0.3, 1.0, nWisps) * (1.0 - 0.4 * dryLand);
-    layers.high += wisps * (1.0 - layers.high);
-    layers.precipitation = Clamp01(0.9 * deep * deepDepth + 0.3 * layers.mid * stratus);
-    layers.windEast = steer;
 
     // --- Storms
     Layers storms;
@@ -543,20 +425,75 @@ WeatherSample WeatherModel::Sample(double lat, double lon, const WeatherContext&
         const double mirror = storm.latitude >= 0.0 ? 1.0 : -1.0;
         Layers one;
         if (storm.kind == StormKind::Extratropical) {
-            AddExtratropical(storm, x, y * mirror, nLow - 0.5, ocean, one);
+            AddExtratropical(storm, x, y * mirror, one);
         } else {
-            AddTropical(storm, x, y * mirror, nLow - 0.5, one);
+            AddTropical(storm, x, y * mirror, 0.2 * local, one);
         }
         // Texture: storm clouds are lumpy and torn at the edges, not painted on.
-        storms.AddLow(Clamp01(one.low * (0.7 + 0.6 * nLow)), one.depth);
-        storms.mid = std::max(storms.mid, Clamp01(one.mid * (0.7 + 0.6 * nMid)));
-        storms.high = std::max(storms.high, Clamp01(one.high * (0.65 + 0.7 * nHigh)));
+        storms.AddLow(Clamp01(one.low * (1.0 + 0.1 * local)), one.depth);
+        storms.mid = std::max(storms.mid, Clamp01(one.mid * (1.0 + 0.1 * drawn)));
+        storms.high = std::max(storms.high, Clamp01(one.high * (1.0 + 0.12 * drawn)));
         storms.precipitation = std::max(storms.precipitation, one.precipitation);
         storms.clearing = std::max(storms.clearing, one.clearing);
+        storms.head = std::max(storms.head, one.head);
         storms.windEast += one.windEast;
         storms.windNorth += one.windNorth * mirror;
         storms.gust = std::max(storms.gust, one.gust);
     }
+    // --- Fronts: air brought towards the pole rises and clouds over from top to bottom. Where it meets
+    // the air breaking in behind it the edge is sharp; ahead of it the high clouds thin out slowly.
+    Layers layers;
+    const double track = Clamp01(Gauss(absLat, 47.0 + 4.0 * summer, 16.0) * (0.85 + 0.25 * winter));
+    const double lift = std::clamp(air.poleward / 6.5, -2.2, 2.2);
+    const double rising = (0.75 * lift + 0.55 * drawn + 0.35 * fine) / 1.0 + 1.5 * storms.head;
+    // (Never one solid sheet: the wind has drawn rifts and thinner streaks into it.)
+    const double streaks = SmoothStep(-1.6, 0.9, 0.75 * fine + 0.45 * drawn + 0.35 * carried(40.0, 2, 53));
+    const double shield = coverage(0.42 * track * damp, rising, 0.7) * (0.4 + 0.6 * streaks);
+    const double veil = coverage(0.56 * track * damp, rising + 0.25 * fine, 1.1);
+    const double sharp = SmoothStep(1.5, 4.5, air.front);
+    const double coldLine = track * sharp * SmoothStep(-0.3, 0.5, rising) * (1.0 - SmoothStep(1.2, 2.2, rising)) * SmoothStep(-1.2, 0.6, local + drawn) * damp;
+    // Behind them the cold air sinks: first hardly a cloud, then cumulus in open cells over the warmer sea.
+    const double coldAir = track * SmoothStep(0.1, 1.0, -lift);
+    const double cells = coldAir * ocean * (1.0 - 0.8 * sharp) * SmoothStep(-1.8, 0.6, drawn + 0.6 * local);
+
+    // --- Stratocumulus decks over cool, subsiding seas; low stratus over polar seas and in the
+    // storm tracks; fog on cool coasts in the morning.
+    const double fog = morning * ocean * SmoothStep(0.0, 0.4, ground.upwelling) * Clamp01(1.0 - ground.coast / 400.0);
+    const double stratusTarget = ocean * (1.1 * ground.upwelling + 1.15 * track * (1.0 - 0.5 * coldAir) + 1.4 * polar +
+                                          0.55 * subsidence * (1.0 - 0.5 * warm)) + land * (1.1 * polar + 0.8 * track) * damp + fog;
+    const double stratus = coverage(stratusTarget, (0.75 * drawn + 0.45 * regime + 0.45 * fine) / 0.98, 0.7);
+    // Shallow cumulus: the trades over warm seas, fair weather over moist land in the afternoon.
+    const double cumulusTarget = ocean * (0.12 + warm * (0.38 - 0.2 * ground.upwelling)) + 0.35 * ocean * stormTrack +
+                                 land * humidity * (0.3 + 0.5 * afternoon) * (1.0 + 0.4 * mountains);
+    // A cumulus field rarely covers more than about half the sky: areas of fields with
+    // the target's mean cover, not solid patches.
+    constexpr double kCumulusField = 0.7;
+    const double cumulus = kCumulusField * coverage(cumulusTarget * damp / kCumulusField, (0.7 * drawn + 0.5 * local + 0.4 * fine) / 0.95, 1.3);
+    // Deep convection: clusters in the rain belt, moist land on summer afternoons, warm seas.
+    const double instability = warm * humidity * (0.55 * itcz + land * afternoon * (0.35 + 0.35 * Clamp01(summer + 0.5)) + 0.10 * ocean * warm) +
+                               0.2 * mountains * afternoon * humidity - 0.4 * subsidence;
+    const double gather = (0.75 * local + 0.6 * regime + 0.3 * fine) / 1.0;
+    const double deep = coverage(Clamp01(0.5 * instability) * damp, gather, 0.4);
+    const double deepDepth = 0.66 + 0.34 * SmoothStep(0.0, 1.5, gather);
+    layers.AddLow((0.6 + 0.35 * streaks) * stratus, 0.05);
+    layers.AddLow(cumulus, 0.25);
+    layers.AddLow(0.9 * cells, 0.42);
+    layers.AddLow(0.8 * shield, 0.06);
+    layers.AddLow(0.9 * coldLine, 0.85);
+    layers.AddLow(0.9 * deep, deepDepth);
+    // Altostratus and altocumulus: in the fronts, round the convection, over the polar seas.
+    const double midTarget = 0.08 * itcz + 0.13 + 0.15 * polar - 0.3 * subsidence;
+    layers.mid = std::max({0.95 * shield, 0.6 * deep, 0.8 * coverage(midTarget * damp, (0.8 * drawn + 0.5 * fine + 0.3 * local) / 0.99, 0.8)});
+    // Cirrus: ahead of the fronts, blown out of the convection, and thin streaks of it
+    // anywhere now and then, the clear subtropics and deserts too.
+    const double outflow = coverage(Clamp01(0.8 * instability) * damp, gather + 0.2 * drawn, 0.8);
+    const double wisps = 0.78 * SmoothStep(-0.2, 1.9, 0.6 * here(3.5, 3, 47, 1.4 * steer, 3.0) + 0.6 * drawn + 0.5 * fine) * (1.0 - 0.75 * dryLand) * (1.0 - 0.35 * subsidence);
+    layers.high = std::max({0.95 * veil, 0.9 * outflow, 0.8 * coldLine});
+    layers.high += wisps * (1.0 - layers.high);
+    layers.precipitation = Clamp01(std::max({0.9 * deep * deepDepth, coldLine, 0.6 * shield * SmoothStep(0.0, 1.0, rising)}));
+    layers.windEast = air.windEast;
+    layers.windNorth = air.windNorth;
+
     const double keep = 1.0 - 0.85 * storms.clearing;
 
     WeatherSample sample;
@@ -565,11 +502,12 @@ WeatherSample WeatherModel::Sample(double lat, double lon, const WeatherContext&
     sample.mid = std::max(layers.mid * keep, storms.mid);
     sample.high = std::max(layers.high * keep, storms.high);
     sample.precipitation = std::max(layers.precipitation * keep, storms.precipitation);
-    sample.windEast = layers.windEast + 0.7 * storms.windEast;
-    sample.windNorth = 0.7 * storms.windNorth;
+    sample.windEast = layers.windEast;
+    sample.windNorth = layers.windNorth;
     sample.surfaceWind = std::fabs(SurfaceZonalWind(lat)) + storms.gust;
     // Cloud base: the condensation level, higher over dry land; fog and stratus hug the sea.
-    const double base = land > 0.5 ? 0.4 + 2.2 * (1.0 - humidity) : 0.35 + 0.4 * (1.0 - humidity);
+    // (Heaps over the sea stand higher than the decks.)
+    const double base = land > 0.5 ? 0.4 + 2.2 * (1.0 - humidity) : 0.35 + 0.4 * (1.0 - humidity) + 0.3 * SmoothStep(0.1, 0.25, sample.convective);
     sample.cloudBase = base + (0.15 - base) * Clamp01(fog * 1.5);
     return sample;
 }
@@ -595,10 +533,50 @@ void WeatherModel::BuildMapRows(const WeatherContext& context, int width, int he
     }
 }
 
+void WeatherModel::SmoothMaps(int width, int height, std::vector<uint8_t>& scratch, uint8_t* mapA, uint8_t* mapB) {
+    const size_t stride = static_cast<size_t>(width) * 4;
+    // Two rows as they were: the one above and this one (the one below hasn't been touched yet).
+    for (uint8_t* map : {mapA, mapB}) {
+        const bool covers = map == mapA;
+        scratch.assign(map, map + stride);
+        scratch.resize(stride * 2);
+        for (int row = 0; row < height; ++row) {
+            uint8_t* out = map + row * stride;
+            uint8_t* above = scratch.data() + (row & 1 ? 0 : stride);
+            uint8_t* here = scratch.data() + (row & 1 ? stride : 0);
+            std::copy(out, out + stride, here);
+            const uint8_t* rows[3] = {row > 0 ? above : here, here, row + 1 < height ? out + stride : here};
+            for (int col = 0; col < width; ++col) {
+                const size_t at[3] = {static_cast<size_t>((col + width - 1) % width) * 4, static_cast<size_t>(col) * 4, static_cast<size_t>((col + 1) % width) * 4};
+                int sum[4] = {}, weighted = 0, weights = 0;
+                for (int i = 0; i < 9; ++i) {
+                    const uint8_t* texel = rows[i / 3] + at[i % 3];
+                    const int weight = (i / 3 == 1 ? 2 : 1) * (i % 3 == 1 ? 2 : 1);
+                    for (int k = 0; k < 4; ++k) {
+                        sum[k] += weight * texel[k];
+                    }
+                    // What kind the low clouds are is for the places that have some to say.
+                    weighted += weight * texel[0] * texel[1];
+                    weights += weight * texel[0];
+                }
+                uint8_t* texel = out + at[1];
+                if (covers) {
+                    texel[0] = static_cast<uint8_t>((sum[0] + 8) / 16);
+                    texel[1] = static_cast<uint8_t>(weights > 0 ? (weighted + weights / 2) / weights : 0);
+                    texel[2] = static_cast<uint8_t>((sum[2] + 8) / 16);
+                }
+                texel[3] = static_cast<uint8_t>((sum[3] + 8) / 16);
+            }
+        }
+    }
+}
+
 void WeatherModel::BuildMaps(double ut, int width, int height, std::vector<uint8_t>& mapA, std::vector<uint8_t>& mapB) const {
     mapA.assign(static_cast<size_t>(width) * height * 4, 0);
     mapB.assign(static_cast<size_t>(width) * height * 4, 0);
     BuildMapRows(MakeContext(ut), width, height, 0, height, mapA.data(), mapB.data());
+    std::vector<uint8_t> scratch;
+    SmoothMaps(width, height, scratch, mapA.data(), mapB.data());
 }
 
 }  // namespace weather

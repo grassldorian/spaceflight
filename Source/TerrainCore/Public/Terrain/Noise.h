@@ -40,6 +40,38 @@ TERRAINCORE_API double FractalNoise(const astro::Vec3d& p, const FractalSettings
 TERRAINCORE_API double RidgeNoise(const astro::Vec3d& p, const FractalSettings& settings, double featureSize, double power = 2.0,
                                   double gain = 1.0);
 
+// Gullies down a slope (erosion noise, our own): per octave a lattice of cells, each with stripes
+// that run down the slope at a phase of its own, blended smoothly from cell to cell. Each octave
+// follows the slope that the coarser ones left, so the gullies branch, with spurs and sharp crests
+// between them. up: the unit normal; slope: the gradient of the ground underneath (m per m, uphill,
+// along the ground). Returns metres, within about +-(the sum of the amplitudes).
+struct ErosionSettings {
+    double wavelength = 1000.0;  // m between the first octave's gullies
+    double amplitude = 0.0;      // m
+    int octaves = 0;
+    double persistence = 0.5;
+    double steer = 1.0;      // how strongly the sides of a gully turn the finer ones
+    double sharpness = 0.0;  // 0: rounded crests and gullies; 1: sharp crests, V-shaped gullies
+    uint32_t seed = 0;
+    // Gridded: the terrain shader draws the octaves a chunk's vertices are too far apart for, from the
+    // same numbers (Tools/Content/make_assets.py, TERRAIN_HLSL). Wavelengths are powers of two of at most
+    // 4096 m (so whole cells fit the shader's detail origins, see DetailOrigin), the cells are not
+    // offset, the hash is 32-bit and the wave a polynomial: sharp crests, and gullies rounded or, with
+    // sharpness, V-shaped.
+    bool gridded = false;
+};
+
+// Where an erosion sum stops: the slope that the octaves summed so far leave (m per m, along the
+// ground), from which the next octave would continue.
+struct ErosionState {
+    astro::Vec3d along;
+};
+
+// The 32-bit cell hash of gridded erosion noise (the shader computes the same).
+TERRAINCORE_API uint32_t GullyHash(int32_t x, int32_t y, int32_t z, uint32_t salt);
+TERRAINCORE_API double ErosionNoise(const astro::Vec3d& p, const astro::Vec3d& up, const astro::Vec3d& slope, const ErosionSettings& settings,
+                                    double featureSize, ErosionState* outState = nullptr);
+
 // Craters at sizes from maxRadius down to minRadius, halving each octave. Each
 // octave places at most one crater per cubic cell of cellFactor * radius, with the
 // given probability, centred on the sphere through the sample point.

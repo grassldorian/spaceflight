@@ -32,9 +32,20 @@
     {"model": "TestStand", "at": [-1500, 1700]},
     {"model": "Floodlights", "at": [-1442, 1752], "yaw": 222},
     {"model": "Floodlights", "at": [-1558, 1752], "yaw": -42},
-    {"model": "Floodlights", "at": [-1470, 1638], "yaw": 116}
+    {"model": "Floodlights", "at": [-1470, 1638], "yaw": 116},
+
+    {"model": "Runway09", "at": [-1450, 0], "on": "runway"},
+    {"model": "RunwayTouch", "at": [-1350, 0], "on": "runway"},
+    {"model": "Runway", "at": [-1250, 0], "on": "runway"},
+    {"model": "RunwayAim", "at": [-1150, 0], "on": "runway"},
+    {"model": "RunwayAim", "at": [1150, 0], "on": "runway", "yaw": 180},
+    {"model": "Runway", "at": [1250, 0], "on": "runway"},
+    {"model": "RunwayTouch", "at": [1350, 0], "on": "runway", "yaw": 180},
+    {"model": "Runway27", "at": [1450, 0], "on": "runway", "yaw": 180}
   ],
   "rows": [
+    {"model": "Runway", "from": [-1050, 0], "to": [1150, 0], "spacing": 100, "on": "runway"},
+
     {"model": "PipeRack", "from": [-200, 150], "to": [-96, 76], "spacing": 12},
     {"model": "PipeRack", "from": [218, 146], "to": [100, 66], "spacing": 12},
     {"model": "PipeRack", "from": [-176, -138], "to": [-96, -90], "spacing": 12},

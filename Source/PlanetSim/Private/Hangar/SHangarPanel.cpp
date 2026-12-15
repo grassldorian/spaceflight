@@ -1,10 +1,9 @@
 #include "Hangar/SHangarPanel.h"
 
-#include "Styling/CoreStyle.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSpinBox.h"
-#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWrapBox.h"
@@ -12,20 +11,17 @@
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 
+#include "Astro/Constants.h"
 #include "Astro/SolarSystem.h"
 #include "Hangar/HangarDirector.h"
+#include "UI/MenuWidgets.h"
+#include "UI/PanelWidgets.h"
 #include "Vessels/VesselData.h"
 
 namespace HangarPanelPrivate
 {
-	const FLinearColor TextColor(0.88f, 0.94f, 1.0f);
-	const FLinearColor DimColor(0.6f, 0.65f, 0.7f);
-	const FLinearColor WarningColor(1.0f, 0.62f, 0.3f);
-
-	FSlateFontInfo Font(int32 Size, bool bBold = false)
-	{
-		return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size);
-	}
+	// What low orbit takes from the ground: 9.4 km/s at the real size.
+	constexpr double OrbitDeltaV = 9400.0 * astro::kTimeScale;
 
 	double SurfaceGravity()
 	{
@@ -85,138 +81,131 @@ namespace HangarPanelPrivate
 		return Text;
 	}
 
-	TSharedRef<SWidget> Label(const FString& Text, int32 Size = 10, const FLinearColor& Color = TextColor, bool bBold = false)
+	// A line of the stages' table: its first cell from the left, the others from the right.
+	TSharedRef<SWidget> TableLine(const TArray<FString>& Cells, const FSlateFontInfo& Font, const FLinearColor& Color)
 	{
-		return SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(Size, bBold)).ColorAndOpacity(Color).AutoWrapText(true);
+		const float Widths[] = {0.0f, 66.0f, 66.0f, 60.0f, 60.0f, 54.0f};
+		const TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox);
+		for (int32 Index = 0; Index < Cells.Num(); ++Index)
+		{
+			const TSharedRef<SWidget> Cell = SNew(STextBlock).Text(FText::FromString(Cells[Index])).Font(Font).ColorAndOpacity(Color);
+			if (Index == 0)
+			{
+				Line->AddSlot().FillWidth(1.0f).VAlign(VAlign_Center)[Cell];
+			}
+			else
+			{
+				Line->AddSlot().AutoWidth().VAlign(VAlign_Center)[SNew(SBox).WidthOverride(Widths[Index]).HAlign(HAlign_Right)[Cell]];
+			}
+		}
+		return Line;
 	}
 }
 
 void SHangarPanel::Construct(const FArguments& InArgs)
 {
 	using namespace HangarPanelPrivate;
+	using namespace PlanetSimPanel;
 	Director = InArgs._Director;
 
-	TSharedRef<SWrapBox> Categories = SNew(SWrapBox).UseAllottedSize(true);
+	TSharedRef<SWrapBox> Categories = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0, 4.0));
 	for (const TCHAR* CategoryName : {TEXT("All"), TEXT("Command"), TEXT("Fuel"), TEXT("Propulsion"), TEXT("Structure"), TEXT("Aero")})
 	{
 		const FString Name = CategoryName;
-		Categories->AddSlot().Padding(2.0f)
-		[
-			SNew(SButton)
-			.Text(FText::FromString(Name))
-			.OnClicked_Lambda([this, Name]() {
-				Category = Name;
-				RebuildPartList();
-				return FReply::Handled();
-			})
-		];
+		Categories->AddSlot()[Choice(Name, [this, Name]() { return Category == Name; }, [this, Name]() {
+			Category = Name;
+			RebuildPartList();
+		})];
 	}
-
-	auto ActionButton = [](const FText& Text, TFunction<void()> Action) {
-		return SNew(SButton)
-			.HAlign(HAlign_Center)
-			.Text(Text)
-			.OnClicked_Lambda([Action]() {
-				Action();
-				return FReply::Handled();
-			});
+	// Does something with the director, if there is one.
+	auto With = [this](TFunction<void(AHangarDirector&)> Do) {
+		return [this, Do]() {
+			if (Director.IsValid())
+			{
+				Do(*Director);
+			}
+		};
 	};
+	auto Says = [](const TCHAR* Text) { return [Text]() { return FString(Text); }; };
+	const TArray<FHint> Keys = {
+		{TEXT("X"), [this]() { return FString::Printf(TEXT("symmetry %dx"), Director.IsValid() ? Director->GetSymmetry() : 1); }},
+		{TEXT("R"), Says(TEXT("rotate"))},
+		{TEXT("Ctrl+Z"), Says(TEXT("undo"))},
+		{TEXT("Right-drag"), Says(TEXT("orbit"))},
+		{TEXT("Wheel"), Says(TEXT("zoom"))},
+		{TEXT("Middle-drag"), Says(TEXT("height"))},
+	};
+	const FMargin Left(Margin, Margin, 0.0f, Margin + HintsHigh), Right(0.0f, Margin, Margin, Margin + HintsHigh);
 
 	ChildSlot
 	[
 		SNew(SOverlay)
 		// Part palette.
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(10.0f)
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(Left)
 		[
-			SNew(SBorder).BorderImage(&Background).Padding(8.0f)
-			[
-				SNew(SBox).WidthOverride(300.0f)
+			Frame(300.0f,
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()[Title(TEXT("Parts"))]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f)
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight()[Label(TEXT("Parts"), 14, FLinearColor::White, true)]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
-					[
-						SNew(SEditableTextBox)
-						.HintText(INVTEXT("Search parts"))
-						.OnTextChanged_Lambda([this](const FText& Text) {
-							Filter = Text.ToString();
-							RebuildPartList();
-						})
-					]
-					+ SVerticalBox::Slot().AutoHeight()[Categories]
-					+ SVerticalBox::Slot().FillHeight(1.0f).Padding(0.0f, 6.0f)
-					[
-						SNew(SScrollBox) + SScrollBox::Slot()[SAssignNew(PartList, SVerticalBox)]
-					]
+					SNew(SEditableTextBox).Style(&TextBoxStyle())
+					.HintText(INVTEXT("Search parts"))
+					.OnTextChanged_Lambda([this](const FText& Text) {
+						Filter = Text.ToString();
+						RebuildPartList();
+					})
 				]
-			]
+				+ SVerticalBox::Slot().AutoHeight()[Categories]
+				+ SVerticalBox::Slot().FillHeight(1.0f).Padding(0.0f, 10.0f, 0.0f, 0.0f)
+				[
+					SNew(SScrollBox).ScrollBarStyle(&BarStyle()) + SScrollBox::Slot()[SAssignNew(PartList, SVerticalBox)]
+				])
 		]
 		// Craft panel.
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Fill).Padding(10.0f)
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Fill).Padding(Right)
 		[
-			SNew(SBorder).BorderImage(&Background).Padding(8.0f)
-			[
-				SNew(SBox).WidthOverride(380.0f)
+			Frame(380.0f,
+				SNew(SScrollBox).ScrollBarStyle(&BarStyle())
+				+ SScrollBox::Slot()
 				[
-					SNew(SScrollBox)
-					+ SScrollBox::Slot()
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()[Title(TEXT("Craft"))]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 4.0f)
 					[
-						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight()[Label(TEXT("Craft"), 14, FLinearColor::White, true)]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
-						[
-							SNew(SEditableTextBox)
-							.Text_Lambda([this]() { return Director.IsValid() ? FText::FromString(Director->GetCraftName()) : FText(); })
-							.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type) {
-								if (Director.IsValid())
-								{
-									Director->SetCraftName(Text.ToString());
-								}
-							})
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("New"), [this]() { if (Director.IsValid()) { Director->NewCraft(); } })]
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Save"), [this]() { FString Error; if (Director.IsValid()) { Director->SaveCraft(Error); } })]
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Load"), [this]() { bShowLoadList = !bShowLoadList; RebuildDynamic(); })]
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Launch"), [this]() { if (Director.IsValid()) { Director->Launch(); } })]
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[ActionButton(INVTEXT("Engine Lab"), [this]() { if (Director.IsValid()) { Director->VisitEngineLab(); } })]
-						]
-						+ SVerticalBox::Slot().AutoHeight()[SAssignNew(LoadList, SVerticalBox)]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f)
-						[
-							SNew(STextBlock).Text_Lambda([this]() { return StatsText(); }).Font(Font(10)).ColorAndOpacity(TextColor).AutoWrapText(true)
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)[Label(TEXT("Selected part"), 12, FLinearColor::White, true)]
-						+ SVerticalBox::Slot().AutoHeight()[SAssignNew(SelectedBox, SVerticalBox)]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 2.0f)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(TEXT("Staging"), 12, FLinearColor::White, true)]
-							+ SHorizontalBox::Slot().AutoWidth()[ActionButton(INVTEXT("Auto-stage"), [this]() { if (Director.IsValid()) { Director->AutoStage(); } })]
-						]
-						+ SVerticalBox::Slot().AutoHeight()[SAssignNew(StageList, SVerticalBox)]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 10.0f)
-						[
-							SNew(STextBlock).Text_Lambda([this]() { return WarningsText(); }).Font(Font(10)).ColorAndOpacity(WarningColor).AutoWrapText(true)
-						]
+						SNew(SEditableTextBox).Style(&TextBoxStyle())
+						.Text_Lambda([this]() { return Director.IsValid() ? FText::FromString(Director->GetCraftName()) : FText(); })
+						.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type) {
+							if (Director.IsValid())
+							{
+								Director->SetCraftName(Text.ToString());
+							}
+						})
 					]
-				]
-			]
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("New"), With([](AHangarDirector& D) { D.NewCraft(); }))]
+						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(4.0f, 0.0f)[Button(TEXT("Save"), With([](AHangarDirector& D) { FString Error; D.SaveCraft(Error); }))]
+						+ SHorizontalBox::Slot().FillWidth(1.0f)[Choice(TEXT("Load"), [this]() { return bShowLoadList; }, [this]() { bShowLoadList = !bShowLoadList; RebuildDynamic(); })]
+					]
+					+ SVerticalBox::Slot().AutoHeight()[SAssignNew(LoadList, SVerticalBox)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)[Button(TEXT("Engine Lab"), With([](AHangarDirector& D) { D.VisitEngineLab(); }))]
+						+ SHorizontalBox::Slot().FillWidth(2.0f)[Button(TEXT("Launch"), With([](AHangarDirector& D) { D.Launch(); }), nullptr, FString(), true)]
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 0.0f)[SAssignNew(Stats, SVerticalBox)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 4.0f)[Section(TEXT("Selected part"))]
+					+ SVerticalBox::Slot().AutoHeight()[SAssignNew(SelectedBox, SVerticalBox)]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 2.0f)
+					[
+						Section(TEXT("Staging"), Button(TEXT("Auto-stage"), With([](AHangarDirector& D) { D.AutoStage(); })))
+					]
+					+ SVerticalBox::Slot().AutoHeight()[SAssignNew(StageList, SVerticalBox)]
+				])
 		]
-		// Hint line.
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.0f, 0.0f, 0.0f, 16.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(8.0f)
-			[
-				SNew(STextBlock).Text_Lambda([this]() { return HintText(); }).Font(Font(10)).ColorAndOpacity(TextColor)
-			]
-		]
+		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Bottom)[Hints(Keys, [this]() { return Message(); })]
 	];
 	RebuildPartList();
 	RebuildDynamic();
@@ -234,6 +223,7 @@ void SHangarPanel::Tick(const FGeometry& AllottedGeometry, const double InCurren
 void SHangarPanel::RebuildPartList()
 {
 	using namespace HangarPanelPrivate;
+	using namespace PlanetSimPanel;
 	if (!PartList.IsValid() || !Director.IsValid())
 	{
 		return;
@@ -249,10 +239,10 @@ void SHangarPanel::RebuildPartList()
 		}
 		const FString Id = UTF8_TO_TCHAR(Def.id.c_str());
 		const FString Mass = Def.procedural ? FString(TEXT("sized")) : FString::Printf(TEXT("%.1f t"), Def.dryMass / 1000.0);
-		PartList->AddSlot().AutoHeight().Padding(0.0f, 1.0f)
+		PartList->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 8.0f, 3.0f)
 		[
-			SNew(SButton)
-			.ToolTipText(FText::FromString(PartSummary(Def)))
+			SNew(SButton).ButtonStyle(&PlanetSimUi::ButtonStyle()).TextStyle(&PlanetSimUi::ButtonText())
+			.ToolTip(Tip(PartSummary(Def)))
 			.OnClicked_Lambda([this, Id]() {
 				if (Director.IsValid())
 				{
@@ -262,8 +252,8 @@ void SHangarPanel::RebuildPartList()
 			})
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f)[Label(PartName, 10)]
-				+ SHorizontalBox::Slot().AutoWidth()[Label(Mass, 9, DimColor)]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(PartName, 10)]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(STextBlock).Text(FText::FromString(Mass)).Font(FigureFont(8.5f)).ColorAndOpacity(DimColor)]
 			]
 		];
 	}
@@ -272,6 +262,7 @@ void SHangarPanel::RebuildPartList()
 void SHangarPanel::RebuildDynamic()
 {
 	using namespace HangarPanelPrivate;
+	using namespace PlanetSimPanel;
 	if (!Director.IsValid())
 	{
 		return;
@@ -286,11 +277,9 @@ void SHangarPanel::RebuildDynamic()
 	{
 		for (const FString& Name : PlanetSim::ListSavedCrafts())
 		{
-			LoadList->AddSlot().AutoHeight().Padding(8.0f, 1.0f)
+			LoadList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
 			[
-				SNew(SButton)
-				.Text(FText::FromString(Name))
-				.OnClicked_Lambda([this, Name]() {
+				Button(Name, [this, Name]() {
 					FString Error;
 					if (Director.IsValid())
 					{
@@ -298,11 +287,12 @@ void SHangarPanel::RebuildDynamic()
 					}
 					bShowLoadList = false;
 					RebuildDynamic();
-					return FReply::Handled();
 				})
 			];
 		}
 	}
+
+	RebuildStats();
 
 	// Selected part. Keep the widgets while a size spin box is being dragged.
 	const int32 Selected = D->GetSelectedPart();
@@ -324,7 +314,8 @@ void SHangarPanel::RebuildDynamic()
 	{
 		const vessel::PartDefinition Def = D->GetPartDefinition(Selected);
 		const vessel::CraftPart& Part = Craft.parts[Selected];
-		SelectedBox->AddSlot().AutoHeight()[Label(FString::Printf(TEXT("%s  (%.2f t dry, stage %d)"), *Name(Def), Def.dryMass / 1000.0, Part.stage))];
+		SelectedBox->AddSlot().AutoHeight()[Label(Name(Def), 11, TextColor, true)];
+		SelectedBox->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 2.0f)[Label(FString::Printf(TEXT("%.2f t dry, stage %d"), Def.dryMass / 1000.0, Part.stage), 10, DimColor)];
 		if (Def.procedural)
 		{
 			const vessel::ProceduralShape Shape = *Def.procedural;
@@ -333,20 +324,23 @@ void SHangarPanel::RebuildDynamic()
 			const float Diameter = static_cast<float>(2.0 * (Def.profile.empty() ? 0.0 : Def.profile.front().radius));
 			const float Length = static_cast<float>(Def.Height());
 			const float TopDiameter = static_cast<float>(Top ? Top->size : Diameter);
-			auto SizeRow = [&](const TCHAR* Caption, float Value, float Min, float Max, int32 Which) {
+			auto SizeRow = [&](const TCHAR* Size, float Value, float Min, float Max, int32 Which) {
 				SelectedBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
 				[
 					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().FillWidth(0.45f).VAlign(VAlign_Center)[Label(Caption, 10, DimColor)]
-					+ SHorizontalBox::Slot().FillWidth(0.55f)
+					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(Size, 10, DimColor)]
+					+ SHorizontalBox::Slot().AutoWidth()
 					[
-						SNew(SSpinBox<float>)
-						.MinValue(Min)
-						.MaxValue(Max)
-						.Delta(0.1f)
-						.Value(Value)
-						.OnValueChanged_Lambda([this, Which](float NewValue) { ApplySize(Which, NewValue, false); })
-						.OnValueCommitted_Lambda([this, Which](float NewValue, ETextCommit::Type) { ApplySize(Which, NewValue, true); })
+						SNew(SBox).WidthOverride(150.0f)
+						[
+							SNew(SSpinBox<float>).Style(&SpinBoxStyle()).Font(FigureFont()).Justification(ETextJustify::Right)
+							.MinValue(Min)
+							.MaxValue(Max)
+							.Delta(0.1f)
+							.Value(Value)
+							.OnValueChanged_Lambda([this, Which](float NewValue) { ApplySize(Which, NewValue, false); })
+							.OnValueCommitted_Lambda([this, Which](float NewValue, ETextCommit::Type) { ApplySize(Which, NewValue, true); })
+						]
 					]
 				];
 			};
@@ -371,16 +365,13 @@ void SHangarPanel::RebuildDynamic()
 				SelectedBox->AddSlot().AutoHeight()[Label(Capacity, 9, DimColor)];
 			}
 		}
-		SelectedBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
+		SelectedBox->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
 		[
-			SNew(SButton)
-			.Text(INVTEXT("Delete part (and what hangs below it)"))
-			.OnClicked_Lambda([this]() {
+			Button(TEXT("Delete part (and what hangs below it)"), [this]() {
 				if (Director.IsValid())
 				{
 					Director->DeleteSelected();
 				}
-				return FReply::Handled();
 			})
 		];
 	}
@@ -395,15 +386,20 @@ void SHangarPanel::RebuildDynamic()
 	const double G = SurfaceGravity();
 	for (int32 Stage = 0; Stage <= MaxStage; ++Stage)
 	{
-		FString Header = FString::Printf(TEXT("Stage %d"), Stage);
+		FString Does;
 		for (const vessel::StageInfo& Info : D->GetStagesVacuum())
 		{
 			if (Info.stage == Stage && Info.startMass > 0.0)
 			{
-				Header += FString::Printf(TEXT("   %.0f m/s   TWR %.2f"), Info.deltaV, Info.thrust / (Info.startMass * G));
+				Does = FString::Printf(TEXT("%.0f m/s   TWR %.2f"), Info.deltaV, Info.thrust / (Info.startMass * G));
 			}
 		}
-		StageList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 1.0f)[Label(Header, 10, FLinearColor(0.6f, 0.85f, 1.0f), true)];
+		StageList->AddSlot().AutoHeight().Padding(0.0f, 6.0f, 0.0f, 2.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(FString::Printf(TEXT("Stage %d"), Stage), 10, TextColor, true)]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(STextBlock).Text(FText::FromString(Does)).Font(FigureFont(8.5f)).ColorAndOpacity(DimColor)]
+		];
 		TSet<int32> SeenGroups;
 		for (int32 Index = 0; Index < static_cast<int32>(Craft.parts.size()); ++Index)
 		{
@@ -423,20 +419,20 @@ void SHangarPanel::RebuildDynamic()
 				}
 			}
 			const FString RowText = Name(D->GetPartDefinition(Index)) + (Count > 1 ? FString::Printf(TEXT("  x%d"), Count) : FString());
-			StageList->AddSlot().AutoHeight().Padding(8.0f, 0.0f)
+			auto Move = [this, Index](int32 By) {
+				return [this, Index, By]() {
+					if (Director.IsValid())
+					{
+						Director->MovePartStage(Index, By);
+					}
+				};
+			};
+			StageList->AddSlot().AutoHeight().Padding(0.0f, 1.0f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(RowText, 10)]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton).Text(INVTEXT("Earlier")).ToolTipText(INVTEXT("Fire one stage earlier"))
-					.OnClicked_Lambda([this, Index]() { if (Director.IsValid()) { Director->MovePartStage(Index, -1); } return FReply::Handled(); })
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton).Text(INVTEXT("Later")).ToolTipText(INVTEXT("Fire one stage later"))
-					.OnClicked_Lambda([this, Index]() { if (Director.IsValid()) { Director->MovePartStage(Index, 1); } return FReply::Handled(); })
-				]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(RowText, 10, DimColor)]
+				+ SHorizontalBox::Slot().AutoWidth()[Button(TEXT("Earlier"), Move(-1), nullptr, TEXT("Fire one stage earlier"))]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(4.0f, 0.0f, 0.0f, 0.0f)[Button(TEXT("Later"), Move(1), nullptr, TEXT("Fire one stage later"))]
 			];
 		}
 	}
@@ -461,56 +457,78 @@ void SHangarPanel::ApplySize(int32 Which, float Value, bool bCommit)
 	Director->SetSelectedSize(Diameter, Length, TopDiameter, bCommit);
 }
 
-FText SHangarPanel::StatsText() const
+void SHangarPanel::RebuildStats()
 {
-	if (!Director.IsValid())
-	{
-		return FText();
-	}
+	using namespace HangarPanelPrivate;
+	using namespace PlanetSimPanel;
 	const AHangarDirector* D = Director.Get();
+	Stats->ClearChildren();
 	if (D->GetCraft().parts.empty())
 	{
-		return INVTEXT("Pick a command part from the list to start a craft.");
+		Stats->AddSlot().AutoHeight()[Label(TEXT("Pick a command part from the list to start a craft."), 10, DimColor)];
+		return;
 	}
-	const double G = HangarPanelPrivate::SurfaceGravity();
-	FString Text = FString::Printf(TEXT("%d parts   %.1f t   %.1f m tall\n"), static_cast<int32>(D->GetCraft().parts.size()),
-		D->GetTotalMass() / 1000.0, D->GetHeight());
+	auto Big = [](const FString& Name, const FString& Value) {
+		return SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()[Caption(Name)]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(Value)).Font(FigureFont(13.0f)).ColorAndOpacity(TextColor)];
+	};
 	double Total = 0.0;
+	for (const vessel::StageInfo& Stage : D->GetStagesVacuum())
+	{
+		Total += Stage.deltaV;
+	}
+	Stats->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(0.7f)[Big(TEXT("Parts"), FString::FromInt(static_cast<int32>(D->GetCraft().parts.size())))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f)[Big(TEXT("Mass"), FString::Printf(TEXT("%.1f t"), D->GetTotalMass() / 1000.0))]
+		+ SHorizontalBox::Slot().FillWidth(1.0f)[Big(TEXT("Height"), FString::Printf(TEXT("%.1f m"), D->GetHeight()))]
+		+ SHorizontalBox::Slot().FillWidth(1.2f)[Big(TEXT("\u0394v in vacuum"), FString::Printf(TEXT("%.0f m/s"), Total))]
+	];
 	const TArray<vessel::StageInfo>& Vacuum = D->GetStagesVacuum();
 	const TArray<vessel::StageInfo>& SeaLevel = D->GetStagesSeaLevel();
+	if (!Vacuum.IsEmpty())
+	{
+		Stats->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 1.0f)
+		[
+			TableLine({TEXT("STAGE"), TEXT("\u0394V VAC"), TEXT("\u0394V SEA"), TEXT("TWR VAC"), TEXT("TWR SEA"), TEXT("BURN")}, PlanetSimUi::CaptionFont(), DimColor)
+		];
+	}
+	const double G = SurfaceGravity();
 	for (int32 Index = 0; Index < Vacuum.Num(); ++Index)
 	{
 		const vessel::StageInfo& V = Vacuum[Index];
-		const double Sl = SeaLevel.IsValidIndex(Index) ? SeaLevel[Index].deltaV : 0.0;
-		const double SlTwr = SeaLevel.IsValidIndex(Index) && V.startMass > 0.0 ? SeaLevel[Index].thrust / (V.startMass * G) : 0.0;
-		Text += FString::Printf(TEXT("Stage %d: %5.0f m/s vac (%4.0f SL), TWR %.2f vac / %.2f SL, %3.0f s\n"), V.stage, V.deltaV, Sl,
-			V.startMass > 0.0 ? V.thrust / (V.startMass * G) : 0.0, SlTwr, V.burnTime);
-		Total += V.deltaV;
+		const double SeaDeltaV = SeaLevel.IsValidIndex(Index) ? SeaLevel[Index].deltaV : 0.0;
+		const double SeaTwr = SeaLevel.IsValidIndex(Index) && V.startMass > 0.0 ? SeaLevel[Index].thrust / (V.startMass * G) : 0.0;
+		Stats->AddSlot().AutoHeight().Padding(0.0f, 1.0f)
+		[
+			TableLine({FString::Printf(TEXT("%d"), V.stage), FString::Printf(TEXT("%.0f"), V.deltaV), FString::Printf(TEXT("%.0f"), SeaDeltaV),
+				FString::Printf(TEXT("%.2f"), V.startMass > 0.0 ? V.thrust / (V.startMass * G) : 0.0), FString::Printf(TEXT("%.2f"), SeaTwr), FString::Printf(TEXT("%.0f s"), V.burnTime)},
+				FigureFont(9.0f), TextColor)
+		];
 	}
-	Text += FString::Printf(TEXT("Total: %.0f m/s in vacuum (LEO needs ~9,400 m/s from the ground)"), Total);
-	return FText::FromString(Text);
-}
-
-FText SHangarPanel::WarningsText() const
-{
-	if (!Director.IsValid() || Director->GetWarnings().Num() == 0)
+	Stats->AddSlot().AutoHeight().Padding(0.0f, 5.0f, 0.0f, 0.0f)
+	[
+		Label(FString::Printf(TEXT("\u0394v in m/s. Low orbit takes about %.0f from the ground."), FMath::RoundToDouble(OrbitDeltaV / 100.0) * 100.0), 9, DimColor)
+	];
+	for (const FString& Warning : D->GetWarnings())
 	{
-		return FText();
+		Stats->AddSlot().AutoHeight().Padding(0.0f, 6.0f, 0.0f, 0.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 1.0f, 9.0f, 1.0f)[SNew(SBox).WidthOverride(3.0f)[SNew(SImage).Image(PlanetSimUi::White()).ColorAndOpacity(WarningColor)]]
+			+ SHorizontalBox::Slot().FillWidth(1.0f)[Label(Warning, 10, WarningColor)]
+		];
 	}
-	return FText::FromString(TEXT("! ") + FString::Join(Director->GetWarnings(), TEXT("\n! ")));
 }
 
-FText SHangarPanel::HintText() const
+FString SHangarPanel::Message() const
 {
 	if (!Director.IsValid())
 	{
-		return FText();
+		return FString();
 	}
-	FString Text = Director->DescribeHover();
-	if (!Director->GetStatusMessage().IsEmpty())
-	{
-		Text = Director->GetStatusMessage() + (Text.IsEmpty() ? FString() : TEXT("   |   ") + Text);
-	}
-	Text += FString::Printf(TEXT("   |   Symmetry %dx (X)   R rotate   Ctrl+Z undo   Right-drag orbit, wheel zoom, middle-drag height"), Director->GetSymmetry());
-	return FText::FromString(Text);
+	const FString Hover = Director->DescribeHover(), Status = Director->GetStatusMessage();
+	return Status.IsEmpty() || Hover.IsEmpty() ? Status + Hover : Status + TEXT("   \u00b7   ") + Hover;
 }

@@ -3,11 +3,13 @@
 // explosions and separations make particles, and engine noise muffles in vacuum.
 #include "FlightTestUtils.h"
 
+#include "ProceduralMeshComponent.h"
 #include "Tests/AutomationEditorCommon.h"
 
 #include "FX/FxManager.h"
 #include "FX/FxMath.h"
 #include "FX/VesselFxComponent.h"
+#include "Universe/AstroConversions.h"
 #include "Universe/UniverseSubsystem.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -39,7 +41,19 @@ bool FFxMathTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("hydrogen burns fainter than kerosene"),
 		PlumeShape(1.6, 101325.0, 1.0, EPropellantKind::Hydrolox).Brightness < SeaLevel.Brightness);
 
-	TestTrue(TEXT("plasma turns violet towards 11 km/s"), PlasmaColor(11000.0).B > PlasmaColor(7000.0).B + 0.3f);
+	const FLinearColor Bright = HeatGlow(1800.0), Hottest = HeatGlow(3000.0);
+	TestTrue(TEXT("bright orange metal keeps a trace of blue, so that it doesn't turn lemon"), Bright.G < 0.45f * Bright.R && Bright.B > 0.1f * Bright.G);
+	TestTrue(TEXT("the hottest is bright, not blinding"), Hottest.R > 4.0f && Hottest.R < 10.0f);
+
+	const FReentryLook First = ReentryLook(1.0e5, 7600.0, 1.85, 3.0, 1.85);
+	const FReentryLook Orbit = ReentryLook(1.5e6, 7600.0, 1.85, 3.0, 1.85);
+	const FReentryLook Moon = ReentryLook(3.4e6, 10800.0, 1.85, 3.0, 1.85);
+	TestTrue(TEXT("no glow without heat"), ReentryLook(4.0e4, 7600.0, 1.85, 3.0, 1.85).Brightness == 0.0);
+	TestTrue(TEXT("more heat, more glow, without an end"), First.Brightness < 0.5 * Orbit.Brightness && Orbit.Brightness < 0.8 * Moon.Brightness);
+	TestTrue(TEXT("and a longer wake"), First.WakeLength < Orbit.WakeLength && Orbit.WakeLength < Moon.WakeLength);
+	TestTrue(TEXT("pink at first, orange from orbit, magenta from the Moon"),
+		First.Wake.B > 0.8f * First.Wake.G && Orbit.Wake.B < 0.5f * Orbit.Wake.G && Moon.Wake.B > Moon.Wake.G);
+	TestTrue(TEXT("a larger craft has a longer wake"), ReentryLook(1.5e6, 7600.0, 1.85, 30.0, 15.0).WakeLength > 1.5 * Orbit.WakeLength);
 	TestTrue(TEXT("no plasma without heating"), PlasmaIntensity(1.0e4) == 0.0 && PlasmaIntensity(2.0e6) == 1.0);
 	TestTrue(TEXT("the vapour cone peaks at Mach 1 in dense air"),
 		VaporConeIntensity(1.0, 1.0) > 0.9 && VaporConeIntensity(1.5, 1.0) < 0.01 && VaporConeIntensity(1.0, 0.1) == 0.0);
@@ -76,7 +90,7 @@ bool FPlumeAltitudeTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("the engines shake the camera near the ground"), Fx->GetShake() > 0.05f);
 		TestTrue(TEXT("the engine is heard"), State->SeaLevelSound > 0.3f);
 		// Same engine, same throttle, now in vacuum.
-		Director.PlaceActiveVesselInOrbit(300e3);
+		Director.PlaceActiveVesselInOrbit(120e3);
 		Director.GetActiveVesselActor()->SetThrottle(1.0f);
 		return true;
 	}));
@@ -110,6 +124,8 @@ bool FReentryFxTest::RunTest(const FString& Parameters)
 	struct FState
 	{
 		double Peak[2] = {0.0, 0.0};
+		double Thickness[2] = {0.0, 0.0};
+		double Off = 0.0;
 		float PeakShake = 0.0f;
 		int32 PeakParticles = 0;
 		float PeakWind = 0.0f;
@@ -120,7 +136,7 @@ bool FReentryFxTest::RunTest(const FString& Parameters)
 		return [Speed, Angle](AUniverseDirector& Director) {
 			Director.LaunchCraftName = TEXT("Capsule");
 			Director.RelaunchCraft();
-			Director.PlaceActiveVesselOnReentry(Speed, Angle, 120e3);
+			Director.PlaceActiveVesselOnReentry(Speed, Angle, 78e3);
 			Director.RequestWarpIndex(FourX);
 			return true;
 		};
@@ -129,11 +145,19 @@ bool FReentryFxTest::RunTest(const FString& Parameters)
 	auto Watch = [this, State](int32 Run) {
 		return [this, State, Run](AUniverseDirector& Director) {
 			const UVesselFxComponent* Fx = Director.GetActiveVesselActor()->GetFx();
+			if (Fx->GetPlasmaIntensity() > 0.5)
+			{
+				// The map of the craft's shape keeps up with the air.
+				State->Thickness[Run] = Fx->GetFlowMap().thickness;
+				const FVector Air = Director.GetAtmosphereState(Director.GetActiveVesselActor()).AirVelocityWorld.GetSafeNormal();
+				const FVector Mapped = Director.GetActiveVesselActor()->GetHull()->GetComponentQuat().RotateVector(PlanetSim::DirectionToUnreal(Fx->GetFlowMap().downstream));
+				State->Off = FMath::Max(State->Off, 1.0 + FVector::DotProduct(Air, Mapped));
+			}
 			State->Peak[Run] = FMath::Max(State->Peak[Run], Fx->GetPlasmaIntensity());
 			State->PeakShake = FMath::Max(State->PeakShake, Fx->GetShake());
 			State->PeakWind = FMath::Max(State->PeakWind, Fx->GetWindSoundLevel());
 			State->PeakParticles = FMath::Max(State->PeakParticles, Director.GetFx()->GetParticleCount());
-			if (Director.IsCrashed() || Director.GetActiveVesselAltitude() < 30e3)
+			if (Director.IsCrashed() || Director.GetActiveVesselAltitude() < 20e3)
 			{
 				Director.RequestWarpIndex(0);
 				return true;
@@ -143,25 +167,26 @@ bool FReentryFxTest::RunTest(const FString& Parameters)
 	};
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Start(7800.0, -1.2)));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Start(3415.0, -2.2)));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		TestTrue(TEXT("no plasma in the thin air at 120 km"), Director.GetActiveVesselActor()->GetFx()->GetPlasmaIntensity() < 0.05);
+		TestTrue(TEXT("no plasma in the thin air at 78 km"), Director.GetActiveVesselActor()->GetFx()->GetPlasmaIntensity() < 0.05);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Watch(0), 400.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
-		AddInfo(FString::Printf(TEXT("7.8 km/s: peak plasma %.2f, shake %.2f, wind %.2f, particles %d"), State->Peak[0], State->PeakShake,
+		AddInfo(FString::Printf(TEXT("From low orbit: peak plasma %.2f, shake %.2f, wind %.2f, particles %d"), State->Peak[0], State->PeakShake,
 			State->PeakWind, State->PeakParticles));
 		TestTrue(TEXT("a LEO entry glows"), State->Peak[0] > 0.3);
 		TestTrue(TEXT("sparks stream off the shield"), State->PeakParticles > 10);
+		TestTrue(TEXT("the glow is drawn round the capsule's shape"), State->Thickness[0] > 1.0 && State->Thickness[0] < 2.5 && State->Off < 0.02);
 		TestTrue(TEXT("the capsule shakes"), State->PeakShake > 0.2f);
 		TestTrue(TEXT("the air roars"), State->PeakWind > 0.3f);
 		return true;
 	}));
-	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Start(11000.0, -6.0)));
+	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Start(4840.0, -10.5)));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, Watch(1), 400.0));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
-		AddInfo(FString::Printf(TEXT("11 km/s: peak plasma %.2f"), State->Peak[1]));
+		AddInfo(FString::Printf(TEXT("Lunar return: peak plasma %.2f"), State->Peak[1]));
 		TestTrue(TEXT("a lunar return glows at least as hard"), State->Peak[1] >= State->Peak[0] && State->Peak[1] > 0.8);
 		return true;
 	}));
@@ -181,7 +206,7 @@ bool FEventFxTest::RunTest(const FString& Parameters)
 	TSharedRef<FState> State = MakeShared<FState>();
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(300e3);  // no smoke or ground clouds up here
+		Director.PlaceActiveVesselInOrbit(120e3);  // no smoke or ground clouds up here
 		Director.GetFx()->ClearAll();
 		AVessel* Vessel = Director.GetActiveVesselActor();
 		Vessel->ActivateNextStage();  // booster engines (no particles at zero throttle)

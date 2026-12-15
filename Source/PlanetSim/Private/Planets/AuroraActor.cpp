@@ -9,6 +9,7 @@
 #include "ProceduralMeshComponent.h"
 
 #include "Astro/SolarSystem.h"
+#include "Astro/Time.h"
 #include "Flight/QualitySettings.h"
 #include "PlanetSim.h"
 #include "Weather/Aurora.h"
@@ -23,10 +24,10 @@ namespace AuroraPrivate
 	constexpr double SpaceAltitudeKm = 60.0;     // above this the aurora is in front of the clouds
 	constexpr double HighestKm = 320.0;          // the aurora's top (Aurora.ush)
 	constexpr double Overscan = 1.06;            // the texture reaches a little past the screen's edge
-	constexpr double FarthestKm = 150000.0;      // too small to see from further away
-	constexpr double SmallKm = 2500.0;           // above this it is traced at twice the resolution: the curtains are small, and few
+	constexpr double FarthestKm = 46000.0;       // too small to see from further away
+	constexpr double SmallKm = 800.0;            // above this it is traced at twice the resolution: the curtains are small, and few
 	constexpr double Kept = 0.88;                // how much of the last picture stays in the next
-	constexpr double KeptWithinKm = 12.0;        // a camera that moved further in a frame starts anew
+	constexpr double KeptWithin = 0.25;          // a camera that moved further in a frame, as a share of its height, starts anew
 
 	FVector PoleDirection()
 	{
@@ -35,7 +36,9 @@ namespace AuroraPrivate
 		return FVector(FMath::Cos(Latitude) * FMath::Cos(Longitude), FMath::Cos(Latitude) * FMath::Sin(Longitude), FMath::Sin(Latitude));
 	}
 
-	double EarthRadiusKm() { return astro::GetBody(astro::BodyId::Earth).meanRadius / 1000.0; }
+	// Kilometres here and in the shader are those of real air: the aurora hangs where it thins out.
+	constexpr double AuroraKmPerCm = 1e-5 / astro::kAirScale;
+	double EarthRadiusKm() { return 100.0 * astro::GetBody(astro::BodyId::Earth).meanRadius * AuroraKmPerCm; }
 
 	FLinearColor ToColor(const FVector& V)
 	{
@@ -45,7 +48,8 @@ namespace AuroraPrivate
 
 AAuroraActor::AAuroraActor()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;  // after the player's camera
 	Mesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Mesh"));
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCastShadow(false);
@@ -96,8 +100,27 @@ bool AAuroraActor::IsShown() const
 
 void AAuroraActor::Hide()
 {
+	bWanted = false;
 	LastView.bValid = false;
 	Mesh->SetVisibility(false);
+}
+
+void AAuroraActor::UpdateAurora(const FTransform& Earth, const FVector& ToSun, double Ut)
+{
+	EarthNow = Earth;
+	ToSunNow = ToSun;
+	UtNow = Ut;
+	bWanted = true;
+}
+
+void AAuroraActor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (bWanted)
+	{
+		bWanted = false;
+		Draw();
+	}
 }
 
 bool AAuroraActor::CouldBeSeen(const FVector& CameraKm, const FVector& SunDirection, double InActivity)
@@ -122,12 +145,22 @@ bool AAuroraActor::CouldBeSeen(const FVector& CameraKm, const FVector& SunDirect
 	return Colatitude < weather::AuroraColatitudeDeg(InActivity, 1.0) + Horizon + 5.0;
 }
 
-void AAuroraActor::UpdateAurora(const FVector& Camera, const FTransform& Earth, const FVector& ToSun, double Ut)
+void AAuroraActor::Draw()
 {
 	using namespace AuroraPrivate;
-	Activity = ActivityOverride >= 0.0f ? FMath::Min(ActivityOverride, 1.0f) : static_cast<float>(weather::AuroraActivity(Ut));
+	const APlayerController* Player = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!Player || !Player->PlayerCameraManager)
+	{
+		Hide();
+		return;
+	}
+	const FMinimalViewInfo& Pose = Player->PlayerCameraManager->GetCameraCacheView();
+	const FVector Camera = Pose.Location;
+	const FTransform& Earth = EarthNow;
+	const double Ut = UtNow;
+	Activity = ActivityOverride >= 0.0f ? FMath::Min(ActivityOverride, 1.0f) : static_cast<float>(weather::AuroraActivity(astro::ClockSeconds(Ut)));
 	// Its own clock: game time, but never racing.
-	const double RealSeconds = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0;
+	const double RealSeconds = GetWorld()->GetDeltaSeconds();
 	Time = Time < 0.0 ? FMath::Fmod(FMath::Abs(Ut), ClockWrap) : FMath::Fmod(Time + FMath::Clamp(Ut - LastUt, 0.0, RealSeconds * MaxClockRate), ClockWrap);
 	LastUt = Ut;
 
@@ -135,11 +168,10 @@ void AAuroraActor::UpdateAurora(const FVector& Camera, const FTransform& Earth, 
 		const FVector Local = Earth.InverseTransformVectorNoScale(World);
 		return FVector(Local.X, -Local.Y, Local.Z);
 	};
-	const FVector CameraKm = BodyFixed(Camera - Earth.GetLocation()) * 1e-5;
-	const FVector Sun = BodyFixed(ToSun);
-	const APlayerController* Player = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	const FVector CameraKm = BodyFixed(Camera - Earth.GetLocation()) * AuroraKmPerCm;
+	const FVector Sun = BodyFixed(ToSunNow);
 	const float Brightness = CVarBrightness.GetValueOnGameThread();
-	if (!Trace || !FromBelow || !FromSpace || !Player || !Player->PlayerCameraManager || Brightness <= 0.0f || !CouldBeSeen(CameraKm, Sun, Activity))
+	if (!Trace || !FromBelow || !FromSpace || Brightness <= 0.0f || !CouldBeSeen(CameraKm, Sun, Activity))
 	{
 		Hide();
 		return;
@@ -179,9 +211,9 @@ void AAuroraActor::UpdateAurora(const FVector& Camera, const FTransform& Earth, 
 
 	// The camera it is traced for. (The field of view is the horizontal one at 16:9; wider or
 	// narrower windows may keep either one: cover both.)
-	const FRotationMatrix Axes(Player->PlayerCameraManager->GetCameraRotation());
+	const FRotationMatrix Axes(Pose.Rotation);
 	const double Aspect = static_cast<double>(Width) / Height;
-	const double Tangent = FMath::Tan(FMath::DegreesToRadians(0.5 * Player->PlayerCameraManager->GetFOVAngle()));
+	const double Tangent = FMath::Tan(FMath::DegreesToRadians(0.5 * Pose.FOV));
 	const double TanX = Overscan * Tangent * FMath::Max(1.0, Aspect * 9.0 / 16.0);
 	const double TanY = Overscan * Tangent * FMath::Max(1.0 / Aspect, 9.0 / 16.0);
 	const FVector Forward = Axes.GetUnitAxis(EAxis::X), Right = Axes.GetUnitAxis(EAxis::Y), Up = Axes.GetUnitAxis(EAxis::Z);
@@ -199,18 +231,19 @@ void AAuroraActor::UpdateAurora(const FVector& Camera, const FTransform& Earth, 
 	Trace->SetScalarParameterValue(TEXT("Frame"), static_cast<float>(FrameCounter % 64));
 	Trace->SetScalarParameterValue(TEXT("EarthRadiusKm"), static_cast<float>(EarthRadiusKm()));
 	// From far out the airglow is a hair's breadth next to the day side: gone.
-	Trace->SetScalarParameterValue(TEXT("Airglow"), static_cast<float>(FMath::SmoothStep(60.0, 150.0, AltitudeKm) * (1.0 - FMath::SmoothStep(1000.0, 4000.0, AltitudeKm))));
+	Trace->SetScalarParameterValue(TEXT("Airglow"), static_cast<float>(FMath::SmoothStep(60.0, 150.0, AltitudeKm) * (1.0 - FMath::SmoothStep(300.0, 1200.0, AltitudeKm))));
 	FView ThisView;
 	ThisView.Forward = BodyFixed(Forward);
 	ThisView.Right = BodyFixed(Right) / TanX;
 	ThisView.Up = BodyFixed(Up) / TanY;
 	ThisView.CameraKm = CameraKm;
 	ThisView.bValid = true;
-	const bool bKeep = LastView.bValid && FVector::Dist(LastView.CameraKm, CameraKm) < KeptWithinKm;
+	const bool bKeep = LastView.bValid && FVector::Dist(LastView.CameraKm, CameraKm) < KeptWithin * FMath::Max(AltitudeKm, 40.0);
 	Trace->SetScalarParameterValue(TEXT("Kept"), bKeep ? static_cast<float>(Kept) : 0.0f);
 	Trace->SetVectorParameterValue(TEXT("LastForward"), ToColor(LastView.Forward));
 	Trace->SetVectorParameterValue(TEXT("LastRight"), ToColor(LastView.Right));
 	Trace->SetVectorParameterValue(TEXT("LastUp"), ToColor(LastView.Up));
+	Trace->SetVectorParameterValue(TEXT("LastCameraKm"), ToColor(LastView.CameraKm));
 	Trace->SetTextureParameterValue(TEXT("Last"), LastTarget);
 	LastView = ThisView;
 	UKismetRenderingLibrary::DrawMaterialToRenderTarget(this, Target, Trace);

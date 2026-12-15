@@ -11,8 +11,8 @@ class UTextureRenderTarget2D;
 
 // Earth's aurora and airglow. The light along each view ray is traced (Shaders/Public/Aurora.ush,
 // M_AuroraTrace) into a texture smaller than the screen, as the curtains are soft; a sphere around
-// the camera (M_Aurora) lays it over the sky. The texture keeps the camera it was traced for,
-// so it stays in place while the camera turns.
+// the camera (M_Aurora) lays it over the sky. It is traced after the frame's camera has moved:
+// for the frame before, it trailed behind the planet whenever the camera swung round it.
 UCLASS()
 class PLANETSIM_API AAuroraActor : public AActor
 {
@@ -22,9 +22,11 @@ public:
 	AAuroraActor();
 
 	void Setup();
+	virtual void Tick(float DeltaSeconds) override;
 
-	// Earth: its actor's transform (centre, body-fixed axes, scale 1). ToSun: world.
-	void UpdateAurora(const FVector& Camera, const FTransform& Earth, const FVector& ToSun, double Ut);
+	// Earth: its actor's transform (centre, body-fixed axes, scale 1). ToSun: world. Drawn later in
+	// the frame, once the camera is where it will be seen from.
+	void UpdateAurora(const FTransform& Earth, const FVector& ToSun, double Ut);
 	void Hide();
 
 	// 0 quiet .. 1 a great storm; below 0: whatever weather::AuroraActivity says (PsAurora).
@@ -38,8 +40,15 @@ public:
 	static bool CouldBeSeen(const FVector& CameraKm, const FVector& SunDirection, double InActivity);
 
 private:
+	void Draw();
+
 	UPROPERTY()
 	TObjectPtr<UProceduralMeshComponent> Mesh;
+
+	FTransform EarthNow;
+	FVector ToSunNow = FVector::ForwardVector;
+	double UtNow = 0.0;
+	bool bWanted = false;  // this frame
 
 	// This frame's picture and the last one, which goes into it.
 	UPROPERTY()

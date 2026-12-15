@@ -228,7 +228,7 @@ TransferPlan PlanTransfer(BodyId body, const Orbit& orbit, double now, BodyId ta
         return FindClosestApproach(transfer, target, t + 0.4 * window.transferTime, t + 1.6 * window.transferTime).distance;
     };
     const double timeScale = period / 72.0;
-    const double speedScale = 10.0;
+    const double speedScale = 10.0 * kTimeScale;
     const std::array<double, 2> aim = NelderMead2(
         [&](const std::array<double, 2>& x) { return missDistance(bestTime + x[0] * timeScale, window.deltaV + x[1] * speedScale); },
         {0.0, 0.0}, {1.0, 1.0}, 200);
@@ -263,8 +263,10 @@ TransferPlan PlanTransfer(BodyId body, const Orbit& orbit, double now, BodyId ta
     } else {
         const std::array<std::array<double, 2>, 4> directions = {{{0.0, 1.0}, {0.0, -1.0}, {1.0, 0.0}, {-1.0, 0.0}}};
         for (const std::array<double, 2>& direction : directions) {
-            // Units per step: 0.25 m/s, or 2 s of timing.
-            auto at = [&](double amount) { return Candidate{aimTime + direction[0] * amount * 8.0, aimDeltaV + direction[1] * amount}; };
+            // At real size a step is 0.25 m/s, or 2 s of timing.
+            auto at = [&](double amount) {
+                return Candidate{aimTime + direction[0] * amount * 8.0 * kTimeScale, aimDeltaV + direction[1] * amount * kTimeScale};
+            };
             double inside = 0.0;  // periapsis below the target
             double outside = -1.0;
             for (double amount = 0.25; amount < 200.0; amount *= 2.0) {
@@ -321,11 +323,11 @@ TrajectorySettings AimingSettings(BodyId body, BodyId target, double now) {
     if (GetBody(target).parent == body && body != BodyId::Sun) {
         settings.maxPatches = 3;
         settings.lookaheadOrbits = 1.5;
-        settings.horizon = 30.0 * 86400.0;
+        settings.horizon = 30.0 * kSecondsPerDay;
     } else {
         settings.maxPatches = 4;
         settings.lookaheadOrbits = 1.0;
-        settings.horizon = std::max(60.0 * 86400.0, 0.75 * BodyOrbit(target, now).Period());
+        settings.horizon = std::max(60.0 * kSecondsPerDay, 0.75 * BodyOrbit(target, now).Period());
     }
     return settings;
 }
@@ -357,8 +359,8 @@ TransferPlan AimAtTarget(BodyId body, const Orbit& orbit, double nodeUt, BodyId 
     // the rest to a correction on the way.
     const bool moon = GetBody(target).parent == body && body != BodyId::Sun;
     const bool fromParking = !moon && GetBody(target).parent != body;
-    const double tolerance = moon ? 500.0 : (fromParking ? 0.01 * soi : 2000.0);
-    const double okTolerance = moon ? 5000.0 : (fromParking ? 0.05 * soi : 20000.0);
+    const double tolerance = moon ? 500.0 * kUniverseScale : (fromParking ? 0.01 * soi : 2000.0 * kUniverseScale);
+    const double okTolerance = moon ? 5000.0 * kUniverseScale : (fromParking ? 0.05 * soi : 20000.0 * kUniverseScale);
     const TrajectorySettings trajectorySettings = AimingSettings(body, target, nodeUt);
 
     auto predict = [&](const Vec3d& dv) { return PredictTrajectory(body, ApplyBurn(orbit, nodeUt, dv), nodeUt, {}, trajectorySettings); };
@@ -387,11 +389,11 @@ TransferPlan AimAtTarget(BodyId body, const Orbit& orbit, double nodeUt, BodyId 
         if (!std::isfinite(miss)) {
             break;
         }
-        const Vec3d g = gradient(missDistance, deltaV, moon ? 0.5 : (fromParking ? 0.05 : 0.01));
+        const Vec3d g = gradient(missDistance, deltaV, kTimeScale * (moon ? 0.5 : (fromParking ? 0.05 : 0.01)));
         if (g.LengthSquared() <= 0.0) {
             break;
         }
-        Vec3d stepVector = limitStep(g * (-(miss - 0.3 * soi) / g.LengthSquared()), 50.0);
+        Vec3d stepVector = limitStep(g * (-(miss - 0.3 * soi) / g.LengthSquared()), 50.0 * kTimeScale);
         for (int halving = 0; halving < 8 && missDistance(deltaV + stepVector) > miss; ++halving) {
             stepVector = stepVector * 0.5;
         }
@@ -416,11 +418,11 @@ TransferPlan AimAtTarget(BodyId body, const Orbit& orbit, double nodeUt, BodyId 
         if (std::fabs(error) < tolerance) {
             break;
         }
-        const Vec3d g = gradient(radius, deltaV, moon ? 0.05 : (fromParking ? 0.02 : 0.01));
+        const Vec3d g = gradient(radius, deltaV, kTimeScale * (moon ? 0.05 : (fromParking ? 0.02 : 0.01)));
         if (g.LengthSquared() <= 0.0) {
             break;
         }
-        Vec3d stepVector = limitStep(g * (error / g.LengthSquared()), 50.0);
+        Vec3d stepVector = limitStep(g * (error / g.LengthSquared()), 50.0 * kTimeScale);
         // Back off if a step loses the encounter or makes things worse.
         for (int halving = 0; halving < 12; ++halving) {
             const double rNext = radius(deltaV + stepVector);
@@ -477,8 +479,8 @@ TransferPlan PlanPeriapsisChange(BodyId body, const Orbit& orbit, double nodeUt,
             break;
         }
         Vec3d step = g * (error / g.LengthSquared());
-        if (step.Length() > 200.0) {
-            step = step * (200.0 / step.Length());
+        if (step.Length() > 200.0 * kTimeScale) {
+            step = step * (200.0 * kTimeScale / step.Length());
         }
         dv += step;
     }
@@ -608,11 +610,11 @@ TransferWindow FindTransferWindow(BodyId from, BodyId to, double earliest, doubl
             out->ejectionDeltaV = ejection;
         }
         // Waiting costs a little too, so a slightly dearer window soon beats one two years off.
-        return ejection + 0.5 * arrive.Length() + 1.5 * (departure - earliest) / 86400.0;
+        return ejection + 0.5 * arrive.Length() + 1.5 * kTimeScale * (departure - earliest) / kSecondsPerDay;
     };
 
     // Coarse grid over departure dates and flight times, then a local polish.
-    const double day = 86400.0;
+    const double day = kSecondsPerDay;
     double bestCost = kInfinity;
     double bestDeparture = earliest, bestTof = hohmann;
     for (double departure = earliest; departure <= earliest + searchSpan; departure += 2.0 * day) {
@@ -733,12 +735,12 @@ TransferPlan PlanInterplanetaryTransfer(BodyId body, const Orbit& orbit, double 
     burnFor(burnTime, burnInertial);
     const Vec3d initial = InertialToNode(orbit.StateAt(burnTime), burnInertial);
 
-    plan = AimAtTarget(body, orbit, burnTime, target, targetPeriapsisAltitude, initial, initial.Length() + 1000.0,
+    plan = AimAtTarget(body, orbit, burnTime, target, targetPeriapsisAltitude, initial, initial.Length() + 1000.0 * kTimeScale,
                        "Transfer burn %.0f m/s, periapsis %.0f km.");
     if (plan.ok) {
         char buffer[256];
         std::snprintf(buffer, sizeof(buffer), "Transfer burn %.0f m/s in %.1f days, arriving after %.0f days, periapsis %.0f km.",
-                      plan.node.deltaV.Length(), (burnTime - now) / 86400.0, (plan.encounter.entryTime - burnTime) / 86400.0,
+                      plan.node.deltaV.Length(), (burnTime - now) / kSecondsPerDay, (plan.encounter.entryTime - burnTime) / kSecondsPerDay,
                       plan.encounter.periapsisAltitude / 1000.0);
         plan.message = buffer;
     }

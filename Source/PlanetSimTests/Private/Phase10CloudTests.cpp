@@ -7,6 +7,7 @@
 
 #include "Tests/AutomationEditorCommon.h"
 
+#include "Astro/Constants.h"
 #include "Planets/CelestialBodyActor.h"
 #include "Planets/PlanetWeather.h"
 
@@ -66,8 +67,8 @@ bool FWeatherMapsTest::RunTest(const FString& Parameters)
 		Weather->Rebuild(Ut);
 
 		// The clouds draw the cyclone nearest to the camera: it is one of the storms, and stays the
-		// one shown until another is clearly nearer.
-		Weather->DayOffset = 283.0;  // September: there are several
+		// one shown until another is clearly nearer. (None while the weather leaves them out.)
+		Weather->DayOffset = 283.0;  // September: their season
 		Weather->Rebuild(Ut);
 		TArray<FVector> Centres;
 		for (const weather::Storm& Storm : Weather->GetContext().storms)
@@ -79,11 +80,11 @@ bool FWeatherMapsTest::RunTest(const FString& Parameters)
 				const FVector Centre(FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), FMath::Sin(Lat));
 				const FVector4 Found = Weather->NearestCyclone(Centre, Id);
 				TestTrue(TEXT("the cyclone overhead is the one drawn"), Id == Storm.id && FVector::DotProduct(FVector(Found).GetSafeNormal(), Centre) > 0.999999);
-				TestEqual(TEXT("with the model's eye"), Found.W, weather::CoreOf(Storm).eye);
+				TestEqual(TEXT("with the model's eye, in km of this planet"), Found.W, weather::CoreOf(Storm).eye * astro::kUniverseScale);
 				Centres.Add(Centre);
 			}
 		}
-		TestTrue(FString::Printf(TEXT("September has cyclones (%d)"), Centres.Num()), Centres.Num() > 0);
+		TestEqual(FString::Printf(TEXT("cyclones in September only if they are switched on (%d)"), Centres.Num()), Centres.Num() > 0, weather::WeatherSettings().tropicalCyclones);
 		if (Centres.Num() > 1)
 		{
 			uint64 Id = 0;
@@ -123,12 +124,12 @@ bool FCloudLayerTest::RunTest(const FString& Parameters)
 		const ACelestialBodyActor* Earth = Director.GetBodyActor(astro::BodyId::Earth);
 		TestTrue(TEXT("Earth keeps a far cloud shell"), Earth && Earth->HasClouds());
 		// Far out, the flat shell takes over.
-		Director.PlaceActiveVesselInOrbit(150000e3);
+		Director.PlaceActiveVesselInOrbit(30000e3);
 		return true;
 	}));
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitLatentCommand(1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this](AUniverseDirector& Director) {
-		TestEqual(TEXT("no volumetric clouds from 150,000 km"), Director.GetVolumetricCloudFade(), 0.0f);
+		TestEqual(TEXT("no volumetric clouds from 30,000 km"), Director.GetVolumetricCloudFade(), 0.0f);
 		ACelestialBodyActor* Earth = Director.GetBodyActor(astro::BodyId::Earth);
 		Earth->FlushTerrain(Director.GetCameraLocation());
 		TestEqual(TEXT("the far shell is drawn instead"), Earth->GetCloudFade(), 1.0f);

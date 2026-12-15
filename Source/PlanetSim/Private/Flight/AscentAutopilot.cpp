@@ -1,5 +1,6 @@
 #include "Flight/AscentAutopilot.h"
 
+#include "Astro/Constants.h"
 #include "Astro/SolarSystem.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
@@ -8,10 +9,18 @@
 
 namespace AscentAutopilotPrivate
 {
-	constexpr double VerticalClimb = 1500.0;       // m before pitching over
-	constexpr double TurnEndAltitude = 100000.0;   // m where the gravity turn reaches its flattest
+	constexpr double VerticalClimb = 800.0;        // m before pitching over
+	constexpr double TurnEndAltitude = 55000.0;    // m where the gravity turn reaches its flattest
 	constexpr double MinPitchDeg = 5.0;
-	constexpr double ClimbRateGain = 0.05;         // (m/s^2) per (m/s) of climb-rate error
+	// (m/s^2) per (m/s) of error: climb rate, and the speed still missing for a circular orbit.
+	constexpr double ClimbRateGain = 0.05 / astro::kTimeScale;
+	constexpr double SpeedGain = 0.2 / astro::kTimeScale;
+	// m/s, up or down, while inserting. Heights and gravity at the surface didn't scale with the
+	// universe, so neither does the climb that coasts up to the target.
+	constexpr double MaxClimbRate = 700.0;
+	// Thrust only along the wanted direction: full within this, none beyond the cutoff.
+	constexpr double FullThrottleAngle = 5.0 * UE_DOUBLE_PI / 180.0;
+	constexpr double CutoffAngle = 20.0 * UE_DOUBLE_PI / 180.0;
 	constexpr float StageDelay = 1.0f;             // s between running dry and staging
 }
 
@@ -86,23 +95,32 @@ bool FAscentAutopilot::Tick(AVessel& Vessel, AUniverseDirector& Director, float 
 
 	case EPhase::Insertion:
 	{
-		// Altitude-hold insertion: keep the climb rate that would just coast up to
-		// the target altitude, pitching so thrust covers whatever gravity the
-		// horizontal speed doesn't yet cancel, while building orbital speed.
+		// Steer the velocity towards a circular orbit: the horizontal speed of one here, and
+		// the climb rate that would just coast up to the target altitude, with thrust also
+		// covering whatever gravity the horizontal speed doesn't yet cancel. Speed past circular
+		// is taken off again, the engine throttles down as the errors close, and it is quiet
+		// while the craft turns to a new direction.
 		const double Gravity = Info.mu / (Radius * Radius);
 		const double EffectiveGravity = Gravity - HorizontalSpeed * HorizontalSpeed / Radius;
 		const double HeightError = TargetAltitude - Altitude;
 		const double CoastGravity = FMath::Max(EffectiveGravity, 0.5);
-		const double DesiredClimb = FMath::Clamp(FMath::Sign(HeightError) * std::sqrt(2.0 * CoastGravity * FMath::Abs(HeightError)), -1500.0, 1500.0);
+		const double DesiredClimb = FMath::Clamp(FMath::Sign(HeightError) * std::sqrt(2.0 * CoastGravity * FMath::Abs(HeightError)), -MaxClimbRate, MaxClimbRate);
+		const double Circular = std::sqrt(Info.mu / Radius);
 		const double Mass = Vessel.GetMassProperties().mass;
 		const double ThrustAcceleration = FMath::Max(Vessel.GetModel().AvailableThrust(0.0), 1.0) / FMath::Max(Mass, 1.0);
-		const double SinPitch = FMath::Clamp((EffectiveGravity + ClimbRateGain * (DesiredClimb - VerticalSpeed)) / ThrustAcceleration, -0.6, 0.95);
-		Direction = Horizontal * std::sqrt(1.0 - SinPitch * SinPitch) + Up * SinPitch;
+		const astro::Vec3d Wanted = Horizontal * (SpeedGain * (Circular - HorizontalSpeed)) +
+			Up * (EffectiveGravity + ClimbRateGain * (DesiredClimb - VerticalSpeed));
+		const double Need = Wanted.Length();
+		Direction = Need > 1e-6 ? Wanted / Need : Horizontal;
+		const FVector WorldDirection = Director.BciDirectionToWorld(Direction);
+		const double Error = FMath::Acos(FMath::Clamp(FVector::DotProduct(Vessel.GetNoseDirection(), WorldDirection), -1.0, 1.0));
+		const double Aligned = FMath::Clamp(1.0 - (Error - FullThrottleAngle) / (CutoffAngle - FullThrottleAngle), 0.0, 1.0);
+		Throttle = static_cast<float>(FMath::Clamp(Need / ThrustAcceleration, 0.0, 1.0) * Aligned);
 
 		const double Periapsis = Orbit.PeriapsisRadius() - Info.meanRadius;
-		Status = FString::Printf(TEXT("Orbit insertion, pitch %.0f deg, periapsis %.0f km"), FMath::RadiansToDegrees(std::asin(SinPitch)),
-			Periapsis / 1000.0);
-		if (Orbit.IsElliptic() && Periapsis >= TargetAltitude - 15000.0)
+		Status = FString::Printf(TEXT("Orbit insertion, pitch %.0f deg, periapsis %.0f km"),
+			FMath::RadiansToDegrees(std::asin(FMath::Clamp(astro::Dot(Direction, Up), -1.0, 1.0))), Periapsis / 1000.0);
+		if (Orbit.IsElliptic() && Periapsis >= TargetAltitude - 5000.0)
 		{
 			Phase = EPhase::Done;
 			Status = FString::Printf(TEXT("Orbit reached: %.0f x %.0f km"), Periapsis / 1000.0,

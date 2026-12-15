@@ -6,6 +6,7 @@
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
 
+#include "Astro/Constants.h"
 #include "FX/FxMath.h"
 #include "PlanetSim.h"
 #include "Universe/AstroConversions.h"
@@ -23,7 +24,9 @@ namespace SkyPrivate
 	constexpr float StarIntensity = 6.0f;
 	TAutoConsoleVariable<float> CVarMilkyWay(TEXT("ps.MilkyWay"), 0.2f, TEXT("Brightness of the Milky Way (0: off)."), ECVF_Default);
 	constexpr double ObliquityJ2000 = 23.4392911;  // deg
-	constexpr double AstronomicalUnit = 1.495978707e11;  // m
+	// Magnitudes count in AU of this universe: everything is 1/5 as far and 1/5 as big, so the
+	// planets look as bright as in the real sky.
+	constexpr double AstronomicalUnit = astro::kAU;  // m
 	constexpr double BaseAngularSize = 0.0022;  // rad: about two pixels across at 1080p
 
 	FLinearColor StarColor(double BMinusV)

@@ -3,7 +3,6 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSpinBox.h"
-#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWrapBox.h"
@@ -13,6 +12,7 @@
 
 #include "Astro/Atmosphere.h"
 #include "EngineLab/EngineLabDirector.h"
+#include "UI/MenuWidgets.h"
 #include "UI/PanelWidgets.h"
 
 namespace EngineLabPanelPrivate
@@ -22,7 +22,7 @@ namespace EngineLabPanelPrivate
 
 	double PressureAt(double Altitude)
 	{
-		return astro::SampleUS76(Altitude).pressure;
+		return astro::SampleAtmosphere(astro::GetBody(astro::BodyId::Earth), Altitude).pressure;
 	}
 
 	FString Force(double Newtons)
@@ -45,29 +45,19 @@ void SEngineLabPanel::Construct(const FArguments& InArgs)
 {
 	using namespace PlanetSimPanel;
 	Director = InArgs._Director;
+	auto Says = [](const TCHAR* Text) { return [Text]() { return FString(Text); }; };
+	const TArray<FHint> Keys = {{TEXT("Right-drag"), Says(TEXT("turn"))}, {TEXT("Wheel"), Says(TEXT("zoom"))}, {TEXT("Middle-drag"), Says(TEXT("up and down"))}, {TEXT("F"), Says(TEXT("the whole engine"))}};
 	ChildSlot
 	[
 		SNew(SOverlay)
-		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(10.0f)
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(Margin, Margin, 0.0f, Margin + HintsHigh)[Frame(330.0f, MakeInputs())]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0.0f, Margin, Margin, Margin + HintsHigh)[Frame(370.0f, MakeResults())]
+		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Bottom)
 		[
-			SNew(SBorder).BorderImage(&Background).Padding(10.0f)[SNew(SBox).WidthOverride(330.0f)[MakeInputs()]]
-		]
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(10.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(10.0f)[SNew(SBox).WidthOverride(370.0f)[MakeResults()]]
-		]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(0.0f, 0.0f, 0.0f, 16.0f)
-		[
-			SNew(SBorder).BorderImage(&Background).Padding(8.0f)
-			[
-				SNew(STextBlock).Font(Font(10)).ColorAndOpacity(TextColor).WrapTextAt(700.0f)
-				.Text_Lambda([this]() {
-					const AEngineLabDirector* D = Director.Get();
-					return FText::FromString(D && !D->GetMessage().IsEmpty() ? D->GetMessage()
-						: D && !D->IsModelCurrent()                          ? FString(TEXT("Building the model ..."))
-																			 : FString(TEXT("Right drag: turn   Wheel: zoom   Middle drag: up and down   F: the whole engine")));
-				})
-			]
+			Hints(Keys, [this]() {
+				const AEngineLabDirector* D = Director.Get();
+				return !D ? FString() : !D->GetMessage().IsEmpty() ? D->GetMessage() : D->IsModelCurrent() ? FString() : FString(TEXT("Building the model ..."));
+			})
 		]
 	];
 	Rebuild();
@@ -78,31 +68,24 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 	using namespace PlanetSimPanel;
 	using rocket::EngineDesign;
 
-	// One choice of several: the picked one's name in blue.
-	auto Choice = [this](const FString& Name, const FString& Tip, TFunction<bool(const EngineDesign&)> Picked, TFunction<void(EngineDesign&)> Pick) {
-		return SNew(SButton)
-			.ToolTipText(FText::FromString(Tip))
-			.OnClicked_Lambda([this, Pick]() {
-				if (Director.IsValid())
-				{
-					EngineDesign Design = Director->GetDesign();
-					Pick(Design);
-					Director->SetDesign(Design);
-				}
-				return FReply::Handled();
-			})
-			[
-				SNew(STextBlock).Text(FText::FromString(Name)).Font(Font(10))
-				.ColorAndOpacity_Lambda([this, Picked]() { return FSlateColor(Director.IsValid() && Picked(Director->GetDesign()) ? PickedColor : DimColor); })
-			];
+	// One choice of several.
+	auto Pick = [this](const FString& Name, const FString& Hint, TFunction<bool(const EngineDesign&)> Picked, TFunction<void(EngineDesign&)> Change) {
+		return Choice(Name, [this, Picked]() { return Director.IsValid() && Picked(Director->GetDesign()); }, [this, Change]() {
+			if (Director.IsValid())
+			{
+				EngineDesign Design = Director->GetDesign();
+				Change(Design);
+				Director->SetDesign(Design);
+			}
+		}, Hint);
 	};
-	TSharedRef<SWrapBox> Propellants = SNew(SWrapBox).UseAllottedSize(true);
+	TSharedRef<SWrapBox> Propellants = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0, 4.0));
 	const TCHAR* const PropellantTips[] = {TEXT("Kerosene (RP-1) and liquid oxygen: dense, so tanks are small; sooty."), TEXT("Methane and liquid oxygen: cleaner and a little better than kerosene."),
 		TEXT("Hydrogen and liquid oxygen: the best Isp by far, in huge tanks."), TEXT("UDMH and nitrogen tetroxide: they light on contact and keep for years; poisonous.")};
 	for (int32 Index = 0; Index < static_cast<int32>(rocket::Propellants::Count); ++Index)
 	{
 		const rocket::Propellants Kind = static_cast<rocket::Propellants>(Index);
-		Propellants->AddSlot().Padding(1.0f)[Choice(UTF8_TO_TCHAR(rocket::Name(Kind)), PropellantTips[Index], [Kind](const EngineDesign& D) { return D.propellants == Kind; },
+		Propellants->AddSlot()[Pick(UTF8_TO_TCHAR(rocket::Name(Kind)), PropellantTips[Index], [Kind](const EngineDesign& D) { return D.propellants == Kind; },
 			[Kind](EngineDesign& D) {
 				// The mixture stays as rich or lean as it was.
 				const rocket::DesignRange From = rocket::MixtureRange(D.propellants), To = rocket::MixtureRange(Kind);
@@ -110,14 +93,14 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 				D.propellants = Kind;
 			})];
 	}
-	TSharedRef<SWrapBox> Cycles = SNew(SWrapBox).UseAllottedSize(true);
+	TSharedRef<SWrapBox> Cycles = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.0, 4.0));
 	const TCHAR* const CycleTips[] = {TEXT("No pumps: the tanks' pressure feeds the engine. Simple and safe, at low pressure."), TEXT("A little propellant drives the turbine and is thrown away."),
 		TEXT("All of one propellant passes the turbine and then burns in the chamber: high pressure, nothing wasted."), TEXT("Both propellants do, each through its own turbine: the most pressure, at cooler turbines."),
 		TEXT("Fuel warmed by the chamber's walls drives the turbine. Very efficient, for small engines that burn hydrogen or methane.")};
 	for (int32 Index = 0; Index < static_cast<int32>(rocket::Cycle::Count); ++Index)
 	{
 		const rocket::Cycle Kind = static_cast<rocket::Cycle>(Index);
-		Cycles->AddSlot().Padding(1.0f)[Choice(UTF8_TO_TCHAR(rocket::Name(Kind)), CycleTips[Index], [Kind](const EngineDesign& D) { return D.cycle == Kind; },
+		Cycles->AddSlot()[Pick(UTF8_TO_TCHAR(rocket::Name(Kind)), CycleTips[Index], [Kind](const EngineDesign& D) { return D.cycle == Kind; },
 			[Kind](EngineDesign& D) {
 				D.cycle = Kind;
 				const rocket::DesignRange Range = rocket::PressureRange(Kind);
@@ -126,7 +109,7 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 	}
 
 	TSharedRef<SVerticalBox> Numbers = SNew(SVerticalBox);
-	auto Number = [this, Numbers](const FString& Name, const FString& Tip, TFunction<double(const EngineDesign&)> Get, TFunction<void(EngineDesign&, double)> Set,
+	auto Number = [this, Numbers](const FString& Name, const FString& Hint, TFunction<double(const EngineDesign&)> Get, TFunction<void(EngineDesign&, double)> Set,
 		TFunction<rocket::DesignRange(const EngineDesign&)> Range, double Delta, int32 Digits, float Exponent) {
 		auto Limit = [this, Range](bool bHigh) -> TOptional<float> {
 			const rocket::DesignRange R = Director.IsValid() ? Range(Director->GetDesign()) : rocket::DesignRange();
@@ -135,13 +118,13 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 		Numbers->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
 		[
 			SNew(SHorizontalBox)
-			.ToolTipText(FText::FromString(Tip))
+			.ToolTip(Tip(Hint))
 			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[Label(Name, 10, DimColor)]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
 				SNew(SBox).WidthOverride(150.0f)
 				[
-					SNew(SSpinBox<float>)
+					SNew(SSpinBox<float>).Style(&SpinBoxStyle()).Font(FigureFont()).Justification(ETextJustify::Right)
 					.MinValue_Lambda([Limit]() { return Limit(false); })
 					.MaxValue_Lambda([Limit]() { return Limit(true); })
 					.MinSliderValue_Lambda([Limit]() { return Limit(false); })
@@ -150,7 +133,6 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 					.Delta(static_cast<float>(Delta))
 					.MinFractionalDigits(0)
 					.MaxFractionalDigits(Digits)
-					.Font(Font(10))
 					.Value_Lambda([this, Get]() { return Director.IsValid() ? static_cast<float>(Get(Director->GetDesign())) : 0.0f; })
 					.OnValueChanged_Lambda([this, Get, Set, Delta](float Value) {
 						// (A float's rounding is no change.)
@@ -190,15 +172,14 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 		};
 	};
 	auto Works = [this]() { return Director.IsValid() && !Director->GetPerformance().HasImpossible(); };
-	return SNew(SScrollBox)
+	return SNew(SScrollBox).ScrollBarStyle(&BarStyle())
 		+ SScrollBox::Slot()
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()[Label(TEXT("Engine Lab"), 14, FLinearColor::White, true)]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f, 0.0f, 2.0f)
+			+ SVerticalBox::Slot().AutoHeight()[Title(TEXT("Engine Lab"))]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 4.0f)
 			[
-				SNew(SEditableTextBox)
-				.Font(Font(11))
+				SNew(SEditableTextBox).Style(&TextBoxStyle())
 				.Text_Lambda([this]() { return Director.IsValid() ? FText::FromString(UTF8_TO_TCHAR(Director->GetDesign().name.c_str())) : FText(); })
 				.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type) {
 					if (Director.IsValid())
@@ -207,30 +188,33 @@ TSharedRef<SWidget> SEngineLabPanel::MakeInputs()
 					}
 				})
 			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
+			+ SVerticalBox::Slot().AutoHeight()
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Open ..."), [this]() { bShowOpenList = !bShowOpenList; RebuildOpenList(); }, nullptr, TEXT("Engines to start from, and those saved."))]
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Save as part"), [this]() { FString Error; if (Director.IsValid()) { Director->Save(Error); } }, Works, TEXT("Puts it among the hangar's engines, under its name."))]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					Choice(TEXT("Open ..."), [this]() { return bShowOpenList; }, [this]() { bShowOpenList = !bShowOpenList; RebuildOpenList(); }, TEXT("Engines to start from, and those saved."))
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("Save as part"), [this]() { FString Error; if (Director.IsValid()) { Director->Save(Error); } }, Works, TEXT("Puts it among the hangar's engines, under its name."))]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(OpenList, SVerticalBox)]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 2.0f)[Label(TEXT("Propellants"), 11, FLinearColor::White, true)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 5.0f)[Section(TEXT("Propellants"))]
 			+ SVerticalBox::Slot().AutoHeight()[Propellants]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 2.0f)[Label(TEXT("Cycle"), 11, FLinearColor::White, true)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 5.0f)[Section(TEXT("Cycle"))]
 			+ SVerticalBox::Slot().AutoHeight()[Cycles]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 2.0f)[Label(TEXT("Numbers"), 11, FLinearColor::White, true)]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 12.0f, 0.0f, 3.0f)[Section(TEXT("Numbers"))]
 			+ SVerticalBox::Slot().AutoHeight()[Numbers]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 14.0f, 0.0f, 2.0f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Swing the bell"), Act(&AEngineLabDirector::CheckGimbal))]
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Fire it on the stand"), Act(&AEngineLabDirector::Test), Works)]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)[Button(TEXT("Swing the bell"), Act(&AEngineLabDirector::CheckGimbal))]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("Fire it on the stand"), Act(&AEngineLabDirector::Test), Works, FString(), true)]
 			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 0.0f)
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Hangar"), [this]() { if (Director.IsValid()) { Director->Leave(true); } })]
-				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)[Button(TEXT("Main menu"), [this]() { if (Director.IsValid()) { Director->Leave(false); } })]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)[Button(TEXT("Hangar"), [this]() { if (Director.IsValid()) { Director->Leave(true); } })]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[Button(TEXT("Main menu"), [this]() { if (Director.IsValid()) { Director->Leave(false); } })]
 			]
 		];
 }
@@ -245,7 +229,7 @@ TSharedRef<SWidget> SEngineLabPanel::MakeResults()
 		Figures->AddSlot().AutoHeight().Padding(0.0f, 1.0f)[Figure(Name, [this, Value]() { return Director.IsValid() ? Value(Director->GetPerformance()) : FString(); }, Tip)];
 	};
 	auto Heading = [Figures](const FString& Name) {
-		Figures->AddSlot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 2.0f)[Label(Name, 11, FLinearColor::White, true)];
+		Figures->AddSlot().AutoHeight().Padding(0.0f, 10.0f, 0.0f, 3.0f)[Section(Name)];
 	};
 	Add(TEXT("Thrust, vacuum / sea level"), [](const EnginePerformance& P) { return Force(P.ThrustAt(1.0, 0.0)) + TEXT(" / ") + Force(P.thrustSeaLevel); });
 	Add(TEXT("Isp, vacuum / sea level"), [](const EnginePerformance& P) { return FString::Printf(TEXT("%.1f / %.1f s"), P.ispVacuum, P.ispSeaLevel); }, TEXT("How long a kilogram of propellant gives a kilogram of thrust: the higher, the less propellant."));
@@ -264,14 +248,14 @@ TSharedRef<SWidget> SEngineLabPanel::MakeResults()
 	Add(TEXT("Exit: speed / pressure"), [](const EnginePerformance& P) { return FString::Printf(TEXT("%.0f m/s / %.2f bar"), P.exitVelocity, P.exitPressure / 1e5); }, TEXT("At the pressure outside the flame leaves straight; far below it, the flow tears off the bell."));
 	Add(TEXT("Start takes"), [](const EnginePerformance& P) { return FString::Printf(TEXT("%.1f s"), P.startTime); });
 
-	return SNew(SScrollBox)
+	return SNew(SScrollBox).ScrollBarStyle(&BarStyle())
 		+ SScrollBox::Slot()
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()
 			[
 				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f)[Label(TEXT("What comes of it"), 14, FLinearColor::White, true)]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)[Title(TEXT("What comes of it"))]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					LiveText([this]() {
@@ -356,9 +340,9 @@ void SEngineLabPanel::RebuildOpenList()
 	auto Row = [this](const rocket::EngineDesign& Design, bool bOwn) {
 		const FString Id = UTF8_TO_TCHAR(Design.id.c_str());
 		TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(1.0f)
+			+ SHorizontalBox::Slot().FillWidth(1.0f)
 			[
-				SNew(SButton)
+				SNew(SButton).ButtonStyle(&PlanetSimUi::ButtonStyle()).TextStyle(&PlanetSimUi::ButtonText())
 				.OnClicked_Lambda([this, Design]() {
 					bShowOpenList = false;
 					if (Director.IsValid())
@@ -370,26 +354,26 @@ void SEngineLabPanel::RebuildOpenList()
 				[
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(1.0f)[Label(UTF8_TO_TCHAR(Design.name.c_str()))]
-					+ SHorizontalBox::Slot().AutoWidth()[SNew(STextBlock).Font(Font(9)).ColorAndOpacity(DimColor).Text(FText::FromString(FString::Printf(TEXT("%s, %.0f kN"), UTF8_TO_TCHAR(rocket::Name(Design.propellants)), Design.thrustVacuum / 1e3)))]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(STextBlock).Font(Font(9)).ColorAndOpacity(DimColor).Text(FText::FromString(FString::Printf(TEXT("%s, %.0f kN"), UTF8_TO_TCHAR(rocket::Name(Design.propellants)), Design.thrustVacuum / 1e3)))]
 				]
 			];
 		if (bOwn)
 		{
-			Line->AddSlot().AutoWidth().Padding(1.0f)[Button(TEXT("Delete"), [this, Id]() { if (Director.IsValid()) { Director->DeleteSaved(Id); } }, nullptr,
+			Line->AddSlot().AutoWidth().Padding(4.0f, 0.0f, 0.0f, 0.0f)[Button(TEXT("Delete"), [this, Id]() { if (Director.IsValid()) { Director->DeleteSaved(Id); } }, nullptr,
 				TEXT("Removes the saved design. Rockets built with it can no longer be opened after the game is started again."))];
 		}
-		OpenList->AddSlot().AutoHeight()[Line];
+		OpenList->AddSlot().AutoHeight().Padding(0.0f, 2.0f)[Line];
 	};
 	const TArray<rocket::EngineDesign> Saved = PlanetSim::LoadEngineDesigns();
 	if (!Saved.IsEmpty())
 	{
-		OpenList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)[Label(TEXT("Saved"), 10, DimColor)];
+		OpenList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)[Caption(TEXT("Saved"))];
 	}
 	for (const rocket::EngineDesign& Design : Saved)
 	{
 		Row(Design, true);
 	}
-	OpenList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)[Label(TEXT("To start from"), 10, DimColor)];
+	OpenList->AddSlot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)[Caption(TEXT("To start from"))];
 	for (const rocket::EngineDesign& Design : rocket::Presets())
 	{
 		Row(Design, false);

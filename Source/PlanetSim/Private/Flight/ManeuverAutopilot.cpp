@@ -1,5 +1,6 @@
 #include "Flight/ManeuverAutopilot.h"
 
+#include "UI/HudDraw.h"
 #include "Universe/UniverseDirector.h"
 #include "Vessels/Vessel.h"
 
@@ -14,10 +15,7 @@ namespace ManeuverAutopilotPrivate
 
 	FString FormatCountdown(double Seconds)
 	{
-		const int64 Total = static_cast<int64>(FMath::Max(0.0, Seconds));
-		const int64 Days = Total / 86400;
-		return Days > 0 ? FString::Printf(TEXT("%lldd %02lld:%02lld:%02lld"), Days, (Total / 3600) % 24, (Total / 60) % 60, Total % 60)
-						: FString::Printf(TEXT("%02lld:%02lld:%02lld"), Total / 3600, (Total / 60) % 60, Total % 60);
+		return PlanetSimHud::FormatDuration(FMath::Max(0.0, Seconds));
 	}
 }
 

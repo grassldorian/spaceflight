@@ -81,7 +81,8 @@ void VesselModel::RebuildDefinitions() {
 
 void VesselModel::SetLegs(bool down) {
     for (size_t i = 0; i < craft_.parts.size(); ++i) {
-        if (definitions_[i]->leg && definitions_[i]->leg->travel > 0.0) {
+        const PartDefinition& part = *definitions_[i];
+        if ((part.leg && part.leg->travel > 0.0) || (part.airframe && !part.airframe->wheels.empty())) {
             craft_.parts[i].legDown = down;
         }
     }
@@ -89,9 +90,10 @@ void VesselModel::SetLegs(bool down) {
 
 void VesselModel::MoveLegs(double dt) {
     for (size_t i = 0; i < craft_.parts.size(); ++i) {
-        if (definitions_[i]->leg) {
+        const PartDefinition& definition = *definitions_[i];
+        if (definition.leg || definition.airframe) {
             CraftPart& part = craft_.parts[i];
-            const double step = dt / std::max(definitions_[i]->leg->moveTime, 0.1);
+            const double step = dt / std::max(definition.leg ? definition.leg->moveTime : definition.airframe->gearTime, 0.1);
             part.legDeploy = std::clamp(part.legDeploy + (part.legDown ? step : -step), 0.0, 1.0);
         }
     }
@@ -116,6 +118,7 @@ MassProperties VesselModel::ComputeMassProperties() const {
         astro::Vec3d com;
         double radius, height;
         astro::Quatd rotation;
+        astro::Vec3d box;  // m; zero: a cylinder
     };
     std::vector<PartMass> masses;
     masses.reserve(craft_.parts.size());
@@ -123,9 +126,23 @@ MassProperties VesselModel::ComputeMassProperties() const {
     for (size_t i = 0; i < craft_.parts.size(); ++i) {
         const CraftPart& part = craft_.parts[i];
         const PartDefinition& def = *definitions_[i];
+        if (def.airframe && !def.airframe->masses.empty()) {
+            // A plane's weights, each in its place.
+            auto add = [&](const MassLump& lump, double mass) {
+                const astro::Vec3d com = part.position + part.rotation.Rotate(lump.position);
+                masses.push_back({mass, com, 0.0, 0.0, part.rotation, lump.size});
+                props.mass += mass;
+                moment += com * mass;
+            };
+            for (const MassLump& lump : def.airframe->masses) {
+                add(lump, lump.mass);
+            }
+            add(def.airframe->fuel, TotalMass(part.resources));
+            continue;
+        }
         const double mass = def.dryMass + TotalMass(part.resources);
         const astro::Vec3d com = part.position + part.rotation.Rotate(ProfileCentroid(def.profile));
-        masses.push_back({mass, com, def.MaxRadius(), def.Height(), part.rotation});
+        masses.push_back({mass, com, def.MaxRadius(), def.Height(), part.rotation, {}});
         props.mass += mass;
         moment += com * mass;
     }
@@ -146,6 +163,12 @@ MassProperties VesselModel::ComputeMassProperties() const {
         local.m[0][0] = lateral;
         local.m[1][1] = lateral;
         local.m[2][2] = axial;
+        if (pm.box.LengthSquared() > 0.0) {
+            const astro::Vec3d s{pm.box.x * pm.box.x, pm.box.y * pm.box.y, pm.box.z * pm.box.z};
+            local.m[0][0] = pm.mass * (s.y + s.z) / 12.0;
+            local.m[1][1] = pm.mass * (s.x + s.z) / 12.0;
+            local.m[2][2] = pm.mass * (s.x + s.y) / 12.0;
+        }
         const astro::Mat3d rot = pm.rotation.ToMatrix();
         const astro::Mat3d rotated = rot * local * rot.Transposed();
         // Parallel-axis term: m (|d|^2 I - d d^T).

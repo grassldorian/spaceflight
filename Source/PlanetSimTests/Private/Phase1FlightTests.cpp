@@ -4,6 +4,7 @@
 
 #include "Tests/AutomationEditorCommon.h"
 
+#include "Astro/Constants.h"
 #include "Astro/SolarSystem.h"
 #include "Planets/LaunchPadActor.h"
 
@@ -25,18 +26,18 @@ bool FRailsWarpKeepsOrbitTest::RunTest(const FString& Parameters)
 
 	StartFlight();
 	ADD_LATENT_AUTOMATION_COMMAND(FDirectorStep(this, [this, State](AUniverseDirector& Director) {
-		Director.PlaceActiveVesselInOrbit(400e3);
-		TestTrue(TEXT("100,000x warp allowed in a 400 km orbit"), Director.RequestWarpIndex(HundredThousandX));
+		Director.PlaceActiveVesselInOrbit(150e3);
+		TestTrue(TEXT("100,000x warp allowed in a 150 km orbit"), Director.RequestWarpIndex(HundredThousandX));
 		TestTrue(TEXT("on rails"), Director.IsOnRails());
 		State->Periapsis = Director.GetActiveVesselOrbit().PeriapsisRadius();
 		State->StartTime = Director.GetUniversalTime();
 
-		// 30 days in 1,600 s steps: one frame at 100,000x and 60 fps.
+		// 30 days in 715 s steps: about one frame at 100,000x and 60 fps.
 		for (int32 Index = 0; Index < 1620; ++Index)
 		{
-			Director.AdvanceOnRails(1600.0);
+			Director.AdvanceOnRails(1600.0 * astro::kTimeScale);
 		}
-		TestTrue(TEXT("30 days passed"), Director.GetUniversalTime() - State->StartTime >= 30.0 * 86400.0);
+		TestTrue(TEXT("30 days passed"), Director.GetUniversalTime() - State->StartTime >= 30.0 * astro::kSecondsPerDay);
 		const double Drift = FMath::Abs(Director.GetActiveVesselOrbit().PeriapsisRadius() - State->Periapsis);
 		TestTrue(FString::Printf(TEXT("periapsis drift after 30 days on rails is %.6f m (< 1 m)"), Drift), Drift < 1.0);
 		TestEqual(TEXT("still orbiting Earth"), static_cast<int32>(Director.GetReferenceBody()), static_cast<int32>(astro::BodyId::Earth));
@@ -72,7 +73,7 @@ bool FMoonSoiTransitionTest::RunTest(const FString& Parameters)
 		double ClosestToMoonKm = TNumericLimits<double>::Max();
 		for (int32 Index = 0; Index < 600 && Director.IsOnRails(); ++Index)  // up to ~11 days
 		{
-			Director.AdvanceOnRails(1600.0);
+			Director.AdvanceOnRails(1600.0 * astro::kTimeScale);
 			if (Director.GetReferenceBody() == astro::BodyId::Moon)
 			{
 				bReachedMoon = true;

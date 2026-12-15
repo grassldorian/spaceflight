@@ -18,10 +18,14 @@
 #include "Astro/Planner.h"
 #include "Astro/Time.h"
 #include "Flight/AscentAutopilot.h"
+#include "Flight/GameSettings.h"
+#include "Flight/KeyBindings.h"
 #include "Flight/ManeuverAutopilot.h"
 #include "Flight/OrbitCameraComponent.h"
 #include "Flight/PlanetSimGameMode.h"
 #include "Flight/QualitySettings.h"
+#include "Flight/SavedFlights.h"
+#include "UI/GameUiSubsystem.h"
 #include "Planets/AuroraActor.h"
 #include "Planets/PlanetWeather.h"
 #include "Planets/SiteActor.h"
@@ -37,6 +41,7 @@
 #include "Vessels/CanopyMesh.h"
 #include "Vessels/PartMeshBuilder.h"
 #include "Vessels/PartModels.h"
+#include "Vessels/VesselAirplane.h"
 #include "Weather/Aurora.h"
 
 namespace VesselPrivate
@@ -109,6 +114,11 @@ void AVessel::InitializeFromCraft(const vessel::PartCatalog& Catalog, vessel::Cr
 	Hull->SetSimulatePhysics(true);
 	ApplyMassProperties();
 	Camera->DistanceMeters = static_cast<float>(FMath::Max(25.0, 1.4 * (Model->MaxZ() - Model->MinZ())));
+	if (Airplane)
+	{
+		Camera->SetView(EFlightView::Behind);
+		Camera->ChaseDistance = static_cast<float>(FMath::Clamp(1.6 * (Model->MaxZ() - Model->MinZ()), 12.0, 80.0));
+	}
 	const std::vector<vessel::StageInfo> Stages = Model->AnalyzeStages(0.0);
 	StageInfo = TArray<vessel::StageInfo>(Stages.data(), static_cast<int32>(Stages.size()));
 }
@@ -231,6 +241,10 @@ double AVessel::GetTotalDeltaV() const
 
 bool AVessel::IsThrusting() const
 {
+	if (Airplane)
+	{
+		return Airplane->GetReadings().thrust > 1.0;
+	}
 	return Throttle > 0.0f && Model && !AreEnginesStarved();
 }
 
@@ -283,18 +297,42 @@ void AVessel::RebuildHull()
 	}
 	PartModels.Reset();
 	Moving.Reset();
+	if (vessel::Airplane::Is(*Model))
+	{
+		if (!Airplane)
+		{
+			Airplane = MakeUnique<FVesselAirplane>();
+		}
+		Airplane->ClearPieces();
+		Airplane->Build(*Model);
+	}
+	else
+	{
+		Airplane.Reset();
+	}
 	// One section per part (its surface, or hidden under its model), then the interstages.
 	int32 NextSection = Model->PartCount();
-	auto Paint = [this](int32 Section, int32 Index, const vessel::PartDefinition& Definition, UMaterialInterface* BaseMaterial) {
+	auto Paint = [this](int32 Section, int32 Index, const vessel::PartDefinition& Definition, UMaterialInterface* BaseMaterial) -> UMaterialInterface* {
 		if (!BaseMaterial)
 		{
-			return;
+			return nullptr;
 		}
 		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
 		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(Definition.color[0], Definition.color[1], Definition.color[2]));
 		Hull->SetMaterial(Section, Material);
 		Materials.Add(Material);
 		MaterialParts.Add(Index);
+		return Material;
+	};
+	// Where a surface is on its part, for the heat and the soot that spread along it (M_Part): the part's middle and
+	// axis in the surface's own space, and where its ends are (m along the axis).
+	auto Place = [](UMaterialInterface* Surface, const FVector& Middle, const FVector& Axis, double Low, double High) {
+		if (UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Surface))
+		{
+			Material->SetVectorParameterValue(TEXT("PartOrigin"), FLinearColor(Middle));
+			Material->SetVectorParameterValue(TEXT("PartAxis"), FLinearColor(Axis));
+			Material->SetVectorParameterValue(TEXT("PartEnds"), FLinearColor(static_cast<float>(Low), static_cast<float>(High), 0.0f, 0.0f));
+		}
 	};
 	for (int32 Index = 0; Index < Model->PartCount(); ++Index)
 	{
@@ -303,6 +341,10 @@ void AVessel::RebuildHull()
 		TArray<UMaterialInstanceDynamic*> ModelMaterials;
 		UStaticMeshComponent* PartModel = PlanetSim::AddPartModel(*this, *Hull, Definition, PlanetSim::ToUnreal(Part.position),
 			PlanetSim::RotationToUnreal(Part.rotation.ToMatrix()), ModelMaterials);
+		const FVector Middle = PlanetSim::ToUnreal(Part.position);
+		const FVector Axis = PlanetSim::DirectionToUnreal(Part.rotation.Rotate({0.0, 0.0, 1.0}));
+		const double Low = Definition.profile.empty() ? -1.0 : Definition.profile.front().z;
+		const double High = Definition.profile.empty() ? 1.0 : Definition.profile.back().z;
 		const PlanetSim::FPartMesh Mesh = PlanetSim::BuildPartMesh(Definition, Part.position, Part.rotation, PartModel ? 12 : 0);
 		Hull->CreateMeshSection(Index, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, Mesh.Colors, Mesh.Tangents, false);
 		if (PartModel)
@@ -310,10 +352,25 @@ void AVessel::RebuildHull()
 			Hull->SetMeshSectionVisible(Index, false);
 			PartModels.Add(PartModel);
 			const PlanetSim::FPartPieces Pieces = PlanetSim::AddPartPieces(*this, *PartModel, Definition, ModelMaterials);
+			TArray<UStaticMeshComponent*> Models = Pieces.All();
+			Models.Add(PartModel);
+			for (const UStaticMeshComponent* Model3D : Models)
+			{
+				for (UMaterialInterface* Surface : Model3D->GetMaterials())
+				{
+					Place(Surface, Model3D == PartModel ? FVector::ZeroVector : -Model3D->GetRelativeLocation(), FVector::UpVector, Low, High);
+				}
+			}
 			if (Definition.leg || !Pieces.Nozzles.IsEmpty())
 			{
 				Moving.Add(Index).Pieces = Pieces;
 				PartModels.Append(Pieces.All());
+			}
+			if (Airplane)
+			{
+				TArray<UStaticMeshComponent*> PlanePieces;
+				Airplane->AddPieces(*this, *PartModel, Index, PlanePieces, ModelMaterials);
+				PartModels.Append(PlanePieces);
 			}
 			for (UMaterialInstanceDynamic* Material : ModelMaterials)
 			{
@@ -323,19 +380,39 @@ void AVessel::RebuildHull()
 		}
 		else
 		{
-			Paint(Index, Index, Definition, PlanetSim::PartMaterial(Definition));
+			Place(Paint(Index, Index, Definition, PlanetSim::PartMaterial(Definition)), Middle, Axis, Low, High);
 		}
 		if (Part.shroudLength > 0.0)
 		{
 			const PlanetSim::FPartMesh Shroud = PlanetSim::BuildShroudMesh(Definition, Part, Part.position, Part.rotation);
 			Hull->CreateMeshSection(NextSection, Shroud.Vertices, Shroud.Triangles, Shroud.Normals, Shroud.UVs, Shroud.Colors, Shroud.Tangents, false);
-			Paint(NextSection, Index, PlanetSim::ShroudLook(), PlanetSim::PartMaterial(PlanetSim::ShroudLook()));
+			const vessel::AttachNode* Node = Definition.FindNode(Part.shroudNode);
+			const double Near = Node ? Node->position.z : High;
+			const double Far = Near + (Node && Node->direction.z < 0.0 ? -1.0 : 1.0) * Part.shroudLength;
+			Place(Paint(NextSection, Index, PlanetSim::ShroudLook(), PlanetSim::PartMaterial(PlanetSim::ShroudLook())), Middle, Axis,
+				FMath::Min(Near, Far), FMath::Max(Near, Far));
 			++NextSection;
 		}
 		ConvexHulls.Add(Mesh.HullPoints);
-		PartContactPoints.Add(Mesh.HullPoints);
+		if (Definition.airframe && !Definition.airframe->contacts.empty())
+		{
+			// A plane's body, wing tips and fins; its wheels are Airplane's.
+			TArray<FVector>& Points = PartContactPoints.AddDefaulted_GetRef();
+			for (const astro::Vec3d& Point : Definition.airframe->contacts)
+			{
+				Points.Add(PlanetSim::ToUnreal(Part.position + Part.rotation.Rotate(Point)));
+			}
+		}
+		else
+		{
+			PartContactPoints.Add(Mesh.HullPoints);
+		}
 	}
 	Hull->SetCollisionConvexMeshes(ConvexHulls);
+	if (Airplane)
+	{
+		Airplane->Show(*Model);
+	}
 }
 
 void AVessel::ApplyMassProperties()
@@ -656,9 +733,12 @@ void AVessel::Tick(float DeltaSeconds)
 	LastThrust = Output.force.Length();
 	if (bHeldDown)
 	{
-		// The arms take it all.
+		// The arms take it all, and stop what sets the vessel rocking: standing free it can roll round its rim for minutes.
 		Output.force = Output.torque = astro::Vec3d();
 		WheelTorqueWorld = FVector::ZeroVector;
+		const double Grip = FMath::Max(VesselPrivate::SasRateSteps * Dt, VesselPrivate::SasMinRateTime);
+		Hull->AddForce(Director->GetAtmosphereState(this).AirVelocityWorld * (-PlanetSim::UnrealUnitsPerMeter / Grip), NAME_None, /*bAccelChange=*/true);
+		Hull->AddTorqueInRadians(Hull->GetPhysicsAngularVelocityInRadians() / -Grip, NAME_None, /*bAccelChange=*/true);
 	}
 	if (Output.force.LengthSquared() > 0.0)
 	{
@@ -671,8 +751,9 @@ void AVessel::Tick(float DeltaSeconds)
 
 	TArray<int32> Destroyed;
 	TArray<FString> Causes;
-	const FVector AeroForce = UpdateAerodynamics(Dt, Destroyed, Causes);
+	const FVector AeroForce = UpdateAerodynamics(Dt, Destroyed, Causes) + (Airplane ? UpdateAirplane(Dt) : FVector::ZeroVector);
 	const FVector ContactForce = UpdateSurfaceContact(Dt, Destroyed, Causes);
+	Conditions.bLanded |= Airplane && Airplane->IsOnWheels();
 	if (MassProps.mass > 0.0)
 	{
 		Conditions.GForce = (ThrustWorld + AeroForce + ContactForce).Size() / (MassProps.mass * VesselPrivate::StandardGravity);
@@ -763,6 +844,12 @@ FVector AVessel::UpdateAerodynamics(double Dt, TArray<int32>& OutDestroyed, TArr
 	Conditions.MaxDynamicPressure = FMath::Max(Conditions.MaxDynamicPressure, Aero.dynamicPressure);
 	Conditions.Mach = Aero.mach;
 	Conditions.PeakHeatFlux = Aero.peakHeatFlux;
+	if (Aero.peakHeatFlux > 2.0e4 && Air.AirVelocityWorld.SizeSquared() > 1.0)
+	{
+		// The side that meets the air gets hot; one that keeps turning heats all round.
+		const FVector Ahead = Rotation.UnrotateVector(Air.AirVelocityWorld.GetUnsafeNormal());
+		HeatFrom += (Ahead - HeatFrom) * (1.0 - FMath::Exp(-Dt / 5.0));
+	}
 	Conditions.HottestFraction = Aero.hottestFraction;
 	Conditions.HottestPart = Aero.hottestPart;
 	Conditions.AblatorUsed += Aero.ablatorUsed;
@@ -825,7 +912,7 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 	const double TotalStiffness = Mass * Omega0 * Omega0;
 	const double TotalDamping = 2.0 * 0.8 * FMath::Sqrt(TotalStiffness * Mass);
 
-	// Each hull point against the terrain (or sea level over water) below it.
+	// Each hull point against the terrain (or the water's level over water) below it.
 	struct FContact
 	{
 		int32 Part;
@@ -865,10 +952,8 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 			{
 				Direction = (Air.LocalToBodyFixed * PlanetSim::DirectionToAstro(Outward)).Normalized();
 				bWater = Air.Terrain->IsWater(Direction);
-				if (!bWater)
-				{
-					Surface = Radius + Air.Terrain->SurfaceHeight(Direction, Feature);
-				}
+				// Over water: its level (the sea's, or a lake's).
+				Surface = Radius + Air.Terrain->SurfaceHeight(Direction, Feature);
 			}
 			const double Depth = Surface - Outward.Size() / PlanetSim::UnrealUnitsPerMeter;
 			if (Depth > 0.0)
@@ -982,8 +1067,9 @@ FVector AVessel::UpdateSurfaceContact(double Dt, TArray<int32>& OutDestroyed, TA
 		{
 			Fastest = FMath::Max(Fastest, Impact.Value);
 		}
-		const FVector Surface = Centre + (ComWorld - Centre).GetSafeNormal() * (Radius * PlanetSim::UnrealUnitsPerMeter);
-		Fx->OnSplash(Surface, (ComWorld - Centre).GetSafeNormal(), Fastest);
+		const FVector Up = (ComWorld - Centre).GetSafeNormal();
+		const double Level = Air.Terrain ? Air.Terrain->SurfaceHeight((Air.LocalToBodyFixed * PlanetSim::DirectionToAstro(Up)).Normalized(), Feature) : 0.0;
+		Fx->OnSplash(Centre + Up * ((Radius + Level) * PlanetSim::UnrealUnitsPerMeter), Up, Fastest);
 	}
 	TouchingParts = MoveTemp(TouchingNow);
 	Conditions.bSplashed = bAnyWater && TouchingParts.Num() > 0;
@@ -1085,7 +1171,8 @@ bool AVessel::HasLegs() const
 {
 	for (int32 Index = 0; Model && Index < Model->PartCount(); ++Index)
 	{
-		if (Model->Definition(Index).leg)
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		if (Definition.leg || (Definition.airframe && !Definition.airframe->wheels.empty()))
 		{
 			return true;
 		}
@@ -1097,7 +1184,8 @@ bool AVessel::AreLegsDown() const
 {
 	for (int32 Index = 0; Model && Index < Model->PartCount(); ++Index)
 	{
-		if (Model->Definition(Index).leg && !Model->GetCraft().parts[Index].legDown)
+		const vessel::PartDefinition& Definition = Model->Definition(Index);
+		if ((Definition.leg || (Definition.airframe && !Definition.airframe->wheels.empty())) && !Model->GetCraft().parts[Index].legDown)
 		{
 			return false;
 		}
@@ -1113,6 +1201,59 @@ void AVessel::SetLegs(bool bDown)
 	}
 }
 
+void AVessel::ToggleLegs()
+{
+	if (!HasLegs())
+	{
+		return;
+	}
+	if (Airplane)
+	{
+		if (Airplane->bGearBroken)
+		{
+			Director->SetStatusMessage(TEXT("The landing gear is broken."));
+			return;
+		}
+		if (AreLegsDown() && Airplane->IsOnWheels())
+		{
+			Director->SetStatusMessage(TEXT("The wheels stay down while the plane stands on them."));
+			return;
+		}
+	}
+	SetLegs(!AreLegsDown());
+	Director->SetStatusMessage(Airplane ? (AreLegsDown() ? TEXT("Wheels down.") : TEXT("Wheels up.")) : AreLegsDown() ? TEXT("Landing legs out.") : TEXT("Landing legs in."));
+}
+
+FVector AVessel::UpdateAirplane(double Dt)
+{
+	const FAtmosphereState Air = Director->GetAtmosphereState(this);
+	const FTransform& Transform = Hull->GetComponentTransform();
+	const bool bWereDown = Airplane->IsOnWheels();
+	FVector Acceleration, Turning;
+	Airplane->SetAssist(bSas);
+	Airplane->SetKeys(-RotationInput.Y, -RotationInput.Z, -RotationInput.X);
+	Airplane->Step(*Model, Air, Transform, Hull->GetPhysicsAngularVelocityInRadians(), Director->GetFreeAcceleration(*this),
+		Director->GetVesselBody(this) == astro::BodyId::Earth, Throttle, Dt, Acceleration, Turning);
+	Hull->AddForce(Acceleration * PlanetSim::UnrealUnitsPerMeter, NAME_None, /*bAccelChange=*/true);
+	Hull->AddTorqueInRadians(Turning, NAME_None, /*bAccelChange=*/true);
+	LastThrust += Airplane->GetReadings().thrust;
+	if (Airplane->GetLastStep().legBroken && !Airplane->bGearBroken)
+	{
+		Airplane->bGearBroken = true;
+		SetLegs(false);
+		if (Director->GetActiveVesselActor() == this)
+		{
+			Director->SetStatusMessage(FString::Printf(TEXT("The landing gear broke: down at %.0f m/s."), Airplane->GetLastStep().touchdown));
+		}
+	}
+	else if (!bWereDown && Airplane->GetLastStep().touchdown > 0.3 && Director->GetActiveVesselActor() == this && Air.AirVelocityWorld.SizeSquared() > 400.0)
+	{
+		Director->SetStatusMessage(FString::Printf(TEXT("Touchdown at %.1f m/s."), Airplane->GetLastStep().touchdown));
+	}
+	Airplane->Show(*Model);
+	return Acceleration * MassProps.mass;
+}
+
 void AVessel::UpdateLegs(double Dt)
 {
 	if (!HasLegs())
@@ -1123,7 +1264,7 @@ void AVessel::UpdateLegs(double Dt)
 	const double Altitude = Director->GetAtmosphereState(this).SurfaceAltitude;
 	const double Climb = LastLegAltitude >= 0.0 && Dt > 0.0 ? (Altitude - LastLegAltitude) / Dt : 0.0;
 	LastLegAltitude = Altitude;
-	if (Altitude < VesselPrivate::LegsOutAltitude && Climb < -1.0 && !AreLegsDown())
+	if (!Airplane && Altitude < VesselPrivate::LegsOutAltitude && Climb < -1.0 && !AreLegsDown())
 	{
 		SetLegs(true);
 		if (Director->GetActiveVesselActor() == this)
@@ -1177,6 +1318,29 @@ void AVessel::UpdateNozzles(double Dt)
 
 void AVessel::UpdateHeatGlow(float GameSeconds)
 {
+	// What is stacked on either end of each part passes on some of its heat and its soot.
+	struct FEnds
+	{
+		float Heat[2] = {0.0f, 0.0f};  // K, below and above
+		float Soot[2] = {0.0f, 0.0f};
+	};
+	const std::vector<vessel::CraftPart>& Parts = Model->GetCraft().parts;
+	TArray<FEnds> Ends;
+	Ends.SetNum(static_cast<int32>(Parts.size()));
+	auto Pass = [this, &Ends, &Parts](int32 To, int32 From) {
+		const int32 End = Parts[To].rotation.Conjugate().Rotate(Parts[From].position - Parts[To].position).z > 0.0 ? 1 : 0;
+		Ends[To].Heat[End] = FMath::Max(Ends[To].Heat[End], static_cast<float>(Parts[From].skinTemperature));
+		Ends[To].Soot[End] = FMath::Max(Ends[To].Soot[End], PartChar.FindRef(Parts[From].id));
+	};
+	for (int32 Index = 0; Index < Ends.Num(); ++Index)
+	{
+		if (Parts[Index].parent >= 0 && !Parts[Index].surfaceAttached)
+		{
+			Pass(Index, Parts[Index].parent);
+			Pass(Parts[Index].parent, Index);
+		}
+	}
+	const FVector HotSide = Hull->GetComponentQuat().RotateVector(HeatFrom);
 	for (int32 First = 0; First < Materials.Num();)
 	{
 		const int32 Index = MaterialParts[First];
@@ -1191,8 +1355,14 @@ void AVessel::UpdateHeatGlow(float GameSeconds)
 		}
 		const vessel::CraftPart& Part = Model->GetCraft().parts[Index];
 		const vessel::PartDefinition& Definition = Model->Definition(Index);
-		// Hot skin glows with its black-body colour (dull red ~800 K to yellow-white).
-		const FLinearColor Glow = PlanetSimFx::HeatGlow(Part.skinTemperature);
+		// Hot skin glows with its black-body colour (dull red ~800 K to yellow-white), most on the side that meets the air.
+		FLinearColor Heat(HotSide);
+		Heat.A = static_cast<float>(Part.skinTemperature);
+		FLinearColor HeatEnds = FLinearColor::Black, SootEnds(0.0f, 0.0f, 2.2f, 0.0f);
+		HeatEnds.R = Ends[Index].Heat[0] > 0.0f ? Ends[Index].Heat[0] : Heat.A;
+		HeatEnds.G = Ends[Index].Heat[1] > 0.0f ? Ends[Index].Heat[1] : Heat.A;
+		SootEnds.R = Ends[Index].Soot[0];
+		SootEnds.G = Ends[Index].Soot[1];
 
 		// Char from heat (shields brown and blacken above ~650 K), soot from burning: a kerosene
 		// engine is half black after a couple of minutes of running, others stay clean.
@@ -1211,17 +1381,19 @@ void AVessel::UpdateHeatGlow(float GameSeconds)
 		FLinearColor Nozzle = FLinearColor::Black;
 		if (Definition.engine && Definition.engine->nozzleTemperature > 0.0)
 		{
-			float& Heat = NozzleHeat.FindOrAdd(Part.id);
+			float& Warmth = NozzleHeat.FindOrAdd(Part.id);
 			const float Power = bBurning ? (EngineTest ? Throttle : Definition.engine->throttleable ? FMath::Lerp(static_cast<float>(Definition.engine->minThrottle), 1.0f, Throttle) : 1.0f) : 0.0f;
 			const float Target = FMath::Pow(Power, 0.2f) * (Power > 0.0f ? 1.0f : 0.0f);  // T goes with the 4th root of the heat
-			Heat = FMath::Lerp(Heat, Target, 1.0f - FMath::Exp(-GameSeconds / (Target > Heat ? 5.0f : 20.0f)));
-			Nozzle = PlanetSimFx::HeatGlow(290.0 + Heat * (Definition.engine->nozzleTemperature - 290.0));
+			Warmth = FMath::Lerp(Warmth, Target, 1.0f - FMath::Exp(-GameSeconds / (Target > Warmth ? 5.0f : 20.0f)));
+			Nozzle = PlanetSimFx::HeatGlow(290.0 + Warmth * (Definition.engine->nozzleTemperature - 290.0));
 		}
 		for (; First < End; ++First)
 		{
 			if (UMaterialInstanceDynamic* Material = Materials[First])
 			{
-				Material->SetVectorParameterValue(TEXT("Emissive"), Glow);
+				Material->SetVectorParameterValue(TEXT("Heat"), Heat);
+				Material->SetVectorParameterValue(TEXT("HeatEnds"), HeatEnds);
+				Material->SetVectorParameterValue(TEXT("SootEnds"), SootEnds);
 				Material->SetVectorParameterValue(TEXT("HotGlow"), Nozzle);
 				if (Char > 0.0f)  // also restores it on materials rebuilt after staging
 				{
@@ -1322,7 +1494,8 @@ void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 	{
 		float MouseX = 0.0f, MouseY = 0.0f;
 		PC->GetInputMouseDelta(MouseX, MouseY);
-		Camera->AddYawPitch(MouseX * 3.0f, -MouseY * 3.0f);
+		const FPlanetSimSettings& Settings = PlanetSimSettings::Get();
+		Camera->AddYawPitch(MouseX * 3.0f * Settings.MouseSpeed, MouseY * (Settings.bInvertMouse ? 3.0f : -3.0f) * Settings.MouseSpeed);
 	}
 	if (Pressed(EKeys::MouseScrollUp))
 	{
@@ -1337,91 +1510,114 @@ void AVessel::HandleInput(APlayerController* PC, float RealDeltaSeconds)
 void AVessel::HandleFlightKeys(APlayerController* PC, float RealDeltaSeconds)
 {
 	using namespace VesselPrivate;
-	auto Down = [PC](const FKey& Key) { return PC->IsInputKeyDown(Key) ? 1.0f : 0.0f; };
-	auto Pressed = [PC](const FKey& Key) { return PC->WasInputKeyJustPressed(Key); };
+	auto Down = [PC](EPlanetSimKey Key) { return PlanetSimKeys::Down(PC, Key) ? 1.0f : 0.0f; };
+	auto Pressed = [PC](EPlanetSimKey Key) { return PlanetSimKeys::Pressed(PC, Key); };
 
-	const float ThrottleChange = Down(EKeys::LeftShift) - Down(EKeys::LeftControl);
+	const float ThrottleChange = Down(EPlanetSimKey::ThrottleUp) - Down(EPlanetSimKey::ThrottleDown);
 	if (ThrottleChange != 0.0f)
 	{
 		Throttle = FMath::Clamp(Throttle + ThrottleChange * ThrottleRate * RealDeltaSeconds, 0.0f, 1.0f);
 		StopAutopilot();
 	}
-	if (Pressed(EKeys::Z))
+	if (Pressed(EPlanetSimKey::ThrottleFull))
 	{
 		Throttle = 1.0f;
 		StopAutopilot();
 	}
-	if (Pressed(EKeys::X))
+	if (Pressed(EPlanetSimKey::ThrottleCut))
 	{
 		Throttle = 0.0f;
 		StopAutopilot();
 	}
 
-	RotationInput = HeldInput + FVector(Down(EKeys::A) - Down(EKeys::D), Down(EKeys::W) - Down(EKeys::S), Down(EKeys::Q) - Down(EKeys::E));
+	const double Sideways = Down(EPlanetSimKey::YawLeft) - Down(EPlanetSimKey::YawRight), Round = Down(EPlanetSimKey::RollLeft) - Down(EPlanetSimKey::RollRight);
+	// Planes turn by banking: the two keys beside the pitch keys roll them.
+	RotationInput = HeldInput + FVector(Airplane ? Round : Sideways, Down(EPlanetSimKey::PitchDown) - Down(EPlanetSimKey::PitchUp), Airplane ? Sideways : Round);
+	HandleStick(RealDeltaSeconds);
 	if (!RotationInput.IsNearlyZero())
 	{
 		StopAutopilot();
 	}
-	if (Pressed(EKeys::T))
+	if (Pressed(EPlanetSimKey::Sas))
 	{
 		SetSasEnabled(!bSas);
 	}
-	if (Pressed(EKeys::SpaceBar))
+	if (Pressed(EPlanetSimKey::Stage) && GetNextStage() >= 0)
 	{
 		ActivateNextStage();
 	}
-	if (Pressed(EKeys::G) && HasLegs())
+	if (Pressed(EPlanetSimKey::Legs))
 	{
-		SetLegs(!AreLegsDown());
-		Director->SetStatusMessage(AreLegsDown() ? TEXT("Landing legs out.") : TEXT("Landing legs in."));
+		ToggleLegs();
+	}
+	if (Airplane)
+	{
+		HandlePlaneKeys(PC);
 	}
 
-	if (Pressed(EKeys::Period))
+	if (Pressed(EPlanetSimKey::WarpFaster))
 	{
 		Director->RequestWarpIndex(Director->GetWarpIndex() + 1);
 	}
-	if (Pressed(EKeys::Comma))
+	if (Pressed(EPlanetSimKey::WarpSlower))
 	{
 		Director->RequestWarpIndex(Director->GetWarpIndex() - 1);
 	}
-	if (Pressed(EKeys::Slash))
+	if (Pressed(EPlanetSimKey::WarpStop))
 	{
 		Director->RequestWarpIndex(0);
 	}
-	if (Pressed(EKeys::LeftBracket))
+	if (Pressed(EPlanetSimKey::PreviousVessel))
 	{
 		Director->SwitchToAdjacentVessel(-1);
 		return;
 	}
-	if (Pressed(EKeys::RightBracket))
+	if (Pressed(EPlanetSimKey::NextVessel))
 	{
 		Director->SwitchToAdjacentVessel(1);
 		return;
 	}
-	if (Pressed(EKeys::R))
+	if (Pressed(EPlanetSimKey::Relaunch) || Pressed(EPlanetSimKey::Hangar))
 	{
-		Director->RelaunchCraft();
+		TFunction<void()> Leave = [Universe = TWeakObjectPtr<AUniverseDirector>(Director), bHangar = Pressed(EPlanetSimKey::Hangar)]() {
+			if (!Universe.IsValid())
+			{
+				return;
+			}
+			if (bHangar)
+			{
+				APlanetSimGameMode::TravelToHangar(Universe.Get(), Universe->LaunchCraftName);
+			}
+			else
+			{
+				Universe->RelaunchCraft();
+			}
+		};
+		if (UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this))
+		{
+			Ui->Autosave(MoveTemp(Leave));
+		}
+		else
+		{
+			Leave();
+		}
 		return;
 	}
-	if (Pressed(EKeys::H))
-	{
-		APlanetSimGameMode::TravelToHangar(this, Director->LaunchCraftName);
-		return;
-	}
-	if (Pressed(EKeys::M))
+	if (Pressed(EPlanetSimKey::Map))
 	{
 		Director->ToggleMap();
 	}
-	if (Pressed(EKeys::F5))
+	if (Pressed(EPlanetSimKey::QuickSave))
 	{
-		Director->SaveGame(TEXT("quicksave"));
+		UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this);  // takes a picture too
+		Ui ? Ui->SaveFlight(PlanetSimSaves::Quicksave) : Director->SaveGame(PlanetSimSaves::Quicksave);
 	}
-	if (Pressed(EKeys::F9))
+	if (Pressed(EPlanetSimKey::QuickLoad))
 	{
-		Director->LoadGame(TEXT("quicksave"));
+		Director->LoadGame(PlanetSimSaves::Quicksave);
 		return;
 	}
-	if (Pressed(EKeys::F8))
+	if (Pressed(EPlanetSimKey::AscentPilot))
 	{
 		if (Autopilot && !Autopilot->IsComplete())
 		{
@@ -1429,20 +1625,180 @@ void AVessel::HandleFlightKeys(APlayerController* PC, float RealDeltaSeconds)
 		}
 		else
 		{
-			StartAscentAutopilot(200e3);
+			StartAscentAutopilot(110e3);
 		}
 	}
-	if (Pressed(EKeys::F6))
+	if (Pressed(EPlanetSimKey::ToOrbit))
 	{
 		StopAutopilot();
 		Throttle = 0.0f;
-		Director->PlaceActiveVesselInOrbit(400e3);
+		Director->PlaceActiveVesselInOrbit(150e3);
 	}
-	if (Pressed(EKeys::F7))
+	if (Pressed(EPlanetSimKey::ToMoon))
 	{
 		StopAutopilot();
 		Throttle = 0.0f;
 		Director->PlaceActiveVesselOnLunarTransfer();
+	}
+}
+
+void AVessel::HandlePlaneKeys(APlayerController* PC)
+{
+	auto Pressed = [PC](EPlanetSimKey Key) { return PlanetSimKeys::Pressed(PC, Key); };
+	if (Pressed(EPlanetSimKey::FlapsDown) || Pressed(EPlanetSimKey::FlapsUp))
+	{
+		StepFlaps(Pressed(EPlanetSimKey::FlapsDown) ? 1 : -1);
+	}
+	if (Pressed(EPlanetSimKey::View))
+	{
+		Camera->NextView();
+	}
+	if (Pressed(EPlanetSimKey::AirBrake))
+	{
+		ToggleAirBrake();
+	}
+	if (Pressed(EPlanetSimKey::ParkingBrake))
+	{
+		ToggleParkingBrake();
+	}
+	if (Airplane->IsParkingBrakeOn() && Throttle > 0.4f)
+	{
+		Airplane->SetParkingBrake(false);
+		Director->SetStatusMessage(TEXT("Parking brake off."));
+	}
+	// The stage key is free on a plane without stages: held down, it brakes the wheels.
+	Airplane->SetWheelBrake(FMath::Max(HeldWheelBrake, bStickBrake || (GetNextStage() < 0 && PlanetSimKeys::Down(PC, EPlanetSimKey::Stage)) ? 1.0f : 0.0f));
+}
+
+void AVessel::StepFlaps(int32 Stops)
+{
+	Airplane->SetFlaps(Airplane->GetFlaps() + Stops);
+	static const TCHAR* const Names[] = {TEXT("Flaps up."), TEXT("Flaps half down, for take-off."), TEXT("Flaps down, for landing.")};
+	Director->SetStatusMessage(Names[Airplane->GetFlaps()]);
+}
+
+void AVessel::ToggleAirBrake()
+{
+	Airplane->SetAirBrake(!Airplane->IsAirBrakeOut());
+	Director->SetStatusMessage(Airplane->IsAirBrakeOut() ? TEXT("Air brake out.") : TEXT("Air brake in."));
+}
+
+void AVessel::ToggleParkingBrake()
+{
+	Airplane->SetParkingBrake(!Airplane->IsParkingBrakeOn());
+	Director->SetStatusMessage(Airplane->IsParkingBrakeOn() ? TEXT("Parking brake on.") : TEXT("Parking brake off."));
+}
+
+void AVessel::HandleStick(float RealDeltaSeconds)
+{
+	const FPlanetSimSettings& Settings = PlanetSimSettings::Get();
+	const PlanetSimStick::FReading Stick = PlanetSimStick::Read();
+	const FVector Steering = PlanetSimStick::Steering(Stick, Settings);  // nose up, right wing down, nose right
+	if (Airplane)
+	{
+		Airplane->SetStick(Steering.X, Steering.Y, Steering.Z);
+	}
+	else
+	{
+		// A rocket has no wings to bank with: the stick leans it over, the twist rolls it.
+		RotationInput = (RotationInput + FVector(-Steering.Y, -Steering.X, -Steering.Z)).BoundToBox(FVector(-1.0), FVector(1.0));
+	}
+	// The hat looks round: from behind and the cockpit as long as it is held, else it turns the camera.
+	if (Stick.Hat >= 0)
+	{
+		const float Way = FMath::UnwindDegrees(static_cast<float>(Stick.Hat));
+		if (!Airplane || Camera->GetView() == EFlightView::Free)
+		{
+			Camera->AddYawPitch(FMath::Sin(FMath::DegreesToRadians(Way)) * 80.0f * RealDeltaSeconds, FMath::Cos(FMath::DegreesToRadians(Way)) * 60.0f * RealDeltaSeconds);
+		}
+		else
+		{
+			const bool bAhead = FMath::Abs(Way) < 10.0f;
+			Camera->SetLook(bAhead ? 0.0f : FMath::Clamp(Way, -160.0f, 160.0f), bAhead ? 35.0f : 0.0f);
+		}
+		bStickLook = true;
+	}
+	else if (bStickLook)
+	{
+		Camera->SetLook(0.0f, 0.0f);
+		bStickLook = false;
+	}
+	bStickBrake = false;
+	if (!Stick.bConnected)
+	{
+		StickLever = -1.0f;
+		StickButtons = ~0u;
+		return;
+	}
+	if (const float Lever = PlanetSimStick::Throttle(Stick, Settings); Lever >= 0.0f)
+	{
+		if (StickLever < 0.0f)
+		{
+			StickLever = Lever;
+		}
+		else if (FMath::Abs(Lever - StickLever) > 0.008f || (Lever != StickLever && (Lever <= 0.0f || Lever >= 1.0f)))
+		{
+			StickLever = Lever;
+			StopAutopilot();
+			SetThrottle(Lever);
+		}
+	}
+	const uint32 Pressed = Stick.Buttons & ~StickButtons;
+	StickButtons = Stick.Buttons;
+	for (int32 Button = 0; Button < PlanetSimStick::ButtonCount; ++Button)
+	{
+		const EStickAction Action = static_cast<EStickAction>(Settings.StickButtons[Button]);
+		bStickBrake |= Action == EStickAction::WheelBrake && ((Stick.Buttons >> Button) & 1u);
+		if (!((Pressed >> Button) & 1u))
+		{
+			continue;
+		}
+		switch (Action)
+		{
+		case EStickAction::AirBrake:
+			if (Airplane)
+			{
+				ToggleAirBrake();
+			}
+			break;
+		case EStickAction::FlapsDown:
+		case EStickAction::FlapsUp:
+			if (Airplane)
+			{
+				StepFlaps(Action == EStickAction::FlapsDown ? 1 : -1);
+			}
+			break;
+		case EStickAction::ParkingBrake:
+			if (Airplane)
+			{
+				ToggleParkingBrake();
+			}
+			break;
+		case EStickAction::View:
+			if (Airplane)
+			{
+				Camera->NextView();
+			}
+			break;
+		case EStickAction::Gear:
+			ToggleLegs();
+			break;
+		case EStickAction::Stability:
+			SetSasEnabled(!bSas);
+			Director->SetStatusMessage(Airplane ? (bSas ? TEXT("Stability help on.") : TEXT("Stability help off: careful.")) : bSas ? TEXT("SAS on.") : TEXT("SAS off."));
+			break;
+		case EStickAction::Stage:
+			if (GetNextStage() >= 0)
+			{
+				ActivateNextStage();
+			}
+			break;
+		case EStickAction::Map:
+			Director->ToggleMap();
+			break;
+		default:
+			break;
+		}
 	}
 }
 
@@ -1566,13 +1922,14 @@ void AVessel::PsWarpToNode()
 	}
 }
 
-void AVessel::PsReentry(float Speed, float FlightPathDeg)
+void AVessel::PsReentry(float Speed, float FlightPathDeg, float HeightKm, float NoseDeg)
 {
 	if (Director)
 	{
 		StopAutopilot();
 		Throttle = 0.0f;
-		Director->PlaceActiveVesselOnReentry(Speed > 0.0f ? Speed : 7800.0, FlightPathDeg != 0.0f ? FlightPathDeg : -1.2, 120e3);
+		Director->PlaceActiveVesselOnReentry(Speed > 0.0f ? Speed : 3415.0, FlightPathDeg != 0.0f ? FlightPathDeg : -2.2,
+			HeightKm > 0.0f ? HeightKm * 1.0e3 : 78e3, NoseDeg != 0.0f ? NoseDeg : 180.0);
 	}
 }
 
@@ -1583,6 +1940,7 @@ void AVessel::PsStage()
 
 void AVessel::PsCamera(float Distance, float Pitch, float Yaw)
 {
+	Camera->SetView(EFlightView::Free);
 	Camera->DistanceMeters = FMath::Max(Distance, 5.0f);
 	Camera->PitchDeg = FMath::Clamp(Pitch, -85.0f, 85.0f);
 	Camera->YawDeg = Yaw;
@@ -1619,6 +1977,16 @@ void AVessel::PsLandOn(const FString& BodyName, float LatitudeDeg, float Longitu
 			return;
 		}
 	}
+}
+
+void AVessel::PsLandLit(float LatitudeDeg, float LongitudeDeg, float SunElevationDeg, float HeightMeters, float MaxCover)
+{
+	if (!Director)
+	{
+		return;
+	}
+	Director->AdvanceToSunAt(LatitudeDeg, LongitudeDeg, SunElevationDeg, false, MaxCover);
+	PsLandOn(PlanetSim::BodyName(astro::BodyId::Earth), LatitudeDeg, LongitudeDeg, HeightMeters);
 }
 
 void AVessel::PsLandSunlit(const FString& BodyName, float SunElevationDeg, float HeightMeters)
@@ -1703,6 +2071,61 @@ void AVessel::PsLegs(int32 Out)
 	SetLegs(Out != 0);
 }
 
+void AVessel::PsPlane(int32 Flaps, int32 AirBrake, float WheelBrake, int32 ParkingBrake, int32 Help)
+{
+	if (!Airplane)
+	{
+		return;
+	}
+	if (Flaps >= 0)
+	{
+		Airplane->SetFlaps(Flaps);
+	}
+	if (AirBrake >= 0)
+	{
+		Airplane->SetAirBrake(AirBrake != 0);
+	}
+	if (WheelBrake >= 0.0f)
+	{
+		HeldWheelBrake = FMath::Clamp(WheelBrake, 0.0f, 1.0f);
+		Airplane->SetWheelBrake(HeldWheelBrake);
+	}
+	if (ParkingBrake >= 0)
+	{
+		Airplane->SetParkingBrake(ParkingBrake != 0);
+	}
+	if (Help >= 0)
+	{
+		SetSasEnabled(Help != 0);
+	}
+}
+
+void AVessel::PsFly(float HeightMeters, float Speed)
+{
+	if (Director && Airplane)
+	{
+		Director->PlaceActivePlaneInFlight(HeightMeters, Speed);
+	}
+}
+
+void AVessel::PsApproach(float DistanceMeters)
+{
+	if (Director && Airplane)
+	{
+		Director->PlaceActivePlaneOnApproach(FMath::Clamp(DistanceMeters, 300.0f, 30000.0f));
+	}
+}
+
+void AVessel::PsView(int32 View)
+{
+	Camera->SetView(static_cast<EFlightView>(FMath::Clamp(View, 0, static_cast<int32>(EFlightView::Count) - 1)));
+}
+
+void AVessel::PsLookAround(float YawDeg, float PitchDeg)
+{
+	Camera->SetLook(YawDeg, PitchDeg);
+}
+
 void AVessel::PsCutChute()
 {
 	CutParachutes();
@@ -1738,7 +2161,7 @@ void AVessel::PsGoToWeather(const FString& Kind, float HeightMeters, float Offse
 		// A clear, dark place beside the oval, looking at the curtains (the offset is unused).
 		const AAuroraActor* Aurora = Director ? Director->GetAurora() : nullptr;
 		if (Aurora && Director->GetWeather() &&
-			Director->GetWeather()->FindAuroraVantage(Aurora->ActivityOverride >= 0.0f ? Aurora->ActivityOverride : weather::AuroraActivity(Director->GetUniversalTime()), Latitude, Longitude, Bearing))
+			Director->GetWeather()->FindAuroraVantage(Aurora->ActivityOverride >= 0.0f ? Aurora->ActivityOverride : weather::AuroraActivity(astro::ClockSeconds(Director->GetUniversalTime())), Latitude, Longitude, Bearing))
 		{
 			UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather aurora: %.2f, %.2f looking %.0f deg"), Latitude, Longitude, Bearing);
 			StopAutopilot();
@@ -1760,9 +2183,9 @@ void AVessel::PsGoToWeather(const FString& Kind, float HeightMeters, float Offse
 		// (it hardly moves in a day), then look for it again.
 		for (int32 HalfHour = 0; HalfHour < 48; ++HalfHour)
 		{
-			const double Ahead = HalfHour * 1800.0;
+			const double Ahead = HalfHour * 1800.0 * astro::kTimeScale;
 			double SunLat = 0.0, SunLon = 0.0;
-			weather::WeatherModel::Subsolar(Universe->GetUniversalTime() + Ahead, SunLat, SunLon);
+			weather::WeatherModel::Subsolar(astro::ClockSeconds(Universe->GetUniversalTime() + Ahead), SunLat, SunLon);
 			const double A = FMath::DegreesToRadians(Latitude), B = FMath::DegreesToRadians(SunLat), C = FMath::DegreesToRadians(Longitude - SunLon);
 			const double Elevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Sin(A) * FMath::Sin(B) + FMath::Cos(A) * FMath::Cos(B) * FMath::Cos(C)));
 			if (Elevation > 35.0 && Elevation < 60.0)
@@ -1776,7 +2199,7 @@ void AVessel::PsGoToWeather(const FString& Kind, float HeightMeters, float Offse
 	}
 	if (Director && Director->GetWeather() && Director->GetWeather()->FindWeather(Kind, Latitude, Longitude))
 	{
-		Latitude -= OffsetKm / 111.2;
+		Latitude -= FMath::RadiansToDegrees(OffsetKm * 1000.0 / astro::GetBody(astro::BodyId::Earth).meanRadius);
 		UE_LOG(LogPlanetSim, Log, TEXT("PsGoToWeather %s: %.1f, %.1f"), *Kind, Latitude, Longitude);
 		StopAutopilot();
 		Throttle = 0.0f;
@@ -1822,7 +2245,14 @@ void AVessel::PsCloudParam(const FString& Name, float Value)
 {
 	if (Director && Director->GetCloudMaterial())
 	{
-		Director->GetCloudMaterial()->SetScalarParameterValue(FName(*Name), Value);
+		UMaterialInstanceDynamic* Clouds = Director->GetCloudMaterial();
+		FLinearColor Colour;
+		if (Clouds->Parent && Clouds->Parent->GetVectorParameterValue(FName(*Name), Colour))
+		{
+			Clouds->SetVectorParameterValue(FName(*Name), Colour * Value);  // a colour: so many times its own
+			return;
+		}
+		Clouds->SetScalarParameterValue(FName(*Name), Value);
 	}
 }
 
@@ -1850,7 +2280,7 @@ void AVessel::PsEclipse(const FString& Kind, float HeightMeters, float MinutesLa
 	do
 	{
 		Event = astro::FindEclipse(bLunar ? astro::BodyId::Earth : astro::BodyId::Moon, Target, From, 4000.0);
-		From = Event ? Event->time + 86400.0 : From;
+		From = Event ? Event->time + astro::kSecondsPerDay : From;
 	}
 	while (bTotal && Event && Event->share > 0.0);
 	if (!Event)
@@ -1912,7 +2342,7 @@ void AVessel::PsParking(const FString& BodyName)
 		{
 			StopAutopilot();
 			Throttle = 0.0f;
-			Director->PlaceActiveVesselInParkingOrbitFor(static_cast<astro::BodyId>(Index), 300e3);
+			Director->PlaceActiveVesselInParkingOrbitFor(static_cast<astro::BodyId>(Index), 110e3);
 			return;
 		}
 	}

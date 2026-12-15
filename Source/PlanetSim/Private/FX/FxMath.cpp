@@ -37,6 +37,7 @@ namespace PlanetSimFx
 		case EPropellantKind::Methalox: return FLinearColor(0.86f, 0.72f, 1.0f);
 		case EPropellantKind::Hypergolic: return FLinearColor(1.0f, 0.55f, 0.42f);
 		case EPropellantKind::Solid: return FLinearColor(1.0f, 0.82f, 0.55f);
+		case EPropellantKind::Jet: return FLinearColor(1.0f, 0.6f, 0.42f);
 		default: return FLinearColor(1.0f, 0.75f, 0.5f);
 		}
 	}
@@ -50,6 +51,7 @@ namespace PlanetSimFx
 		case EPropellantKind::Hypergolic: return 0.3;
 		case EPropellantKind::Methalox: return 0.25;
 		case EPropellantKind::Hydrolox: return 0.12;
+		case EPropellantKind::Jet: return 0.5;
 		default: return 0.6;
 		}
 	}
@@ -61,6 +63,7 @@ namespace PlanetSimFx
 		case EPropellantKind::Solid: return 1.0;
 		case EPropellantKind::Kerolox: return 0.35;
 		case EPropellantKind::Hypergolic: return 0.25;
+		case EPropellantKind::Jet: return 0.0;
 		default: return 0.1;  // steam
 		}
 	}
@@ -85,9 +88,13 @@ namespace PlanetSimFx
 		{
 			return FLinearColor::Black;
 		}
-		// Radiance grows steeply with temperature; keep it in a range auto exposure handles.
-		const double Brightness = FMath::Min(40.0, 4.0 * FMath::Pow((Kelvin - 750.0) / 750.0, 2.5));
-		return BlackBodyColor(Kelvin) * static_cast<float>(Brightness);
+		// Radiance grows steeply with temperature; keep it in a range the camera handles. (PART_HEAT_HLSL in
+		// Tools/Content/make_assets.py does the same for every pixel of a part.)
+		const double Power = FMath::Pow(FMath::Min((Kelvin - 750.0) / 1000.0, 2.5), 1.7);
+		const double Brightness = 3.9 * Power / (1.0 + 0.4 * Power);
+		// A trace of blue, as a camera sees it: without it bright orange turns lemon yellow.
+		const FLinearColor Body = BlackBodyColor(Kelvin);
+		return FLinearColor(1.0f, 0.95f * Body.G + 0.02f, FMath::Max(Body.B, 0.16f * Body.G)) * static_cast<float>(Brightness);
 	}
 
 	FPlumeLook PlumeLook(EPropellantKind Kind)
@@ -113,6 +120,9 @@ namespace PlanetSimFx
 		case EPropellantKind::Solid:
 			// Dazzling white-yellow, full of burning aluminium; no visible cells.
 			Look = {FLinearColor(1.0f, 0.75f, 0.45f), FLinearColor(1.0f, 0.95f, 0.85f), FLinearColor(1.0f, 0.9f, 0.7f), 5.6, 0.15, 0.85, 0.3, 2.0};
+			break;
+		case EPropellantKind::Jet:
+			Look = {FLinearColor(0.95f, 0.36f, 0.3f), FLinearColor(0.62f, 0.56f, 1.0f), FLinearColor(1.0f, 0.74f, 0.42f), 1.1, 4.5, 0.35, 0.0, 0.15};
 			break;
 		default:
 			Look = {FLinearColor(1.0f, 0.65f, 0.4f), FLinearColor(1.0f, 0.85f, 0.7f), FLinearColor(1.0f, 0.8f, 0.6f), 1.4, 1.2, 0.5, 0.2, 0.5};
@@ -183,6 +193,25 @@ namespace PlanetSimFx
 		return Shape;
 	}
 
+	FPlumeShape ReheatShape(double NozzleRadius, double AmbientPressure, double Reheat)
+	{
+		FPlumeShape Shape;
+		const double Lit = FMath::Clamp(Reheat, 0.0, 1.0);
+		Shape.ExitRadius = FMath::Max(NozzleRadius, 0.05);
+		Shape.Expansion = FMath::Clamp(1.0 - FMath::Sqrt(FMath::Clamp(AmbientPressure / 101325.0, 0.0, 1.2)), 0.0, 1.0);
+		Shape.Length = Shape.ExitRadius * FMath::Lerp(17.0, 26.0, Shape.Expansion) * (0.45 + 0.55 * Lit);
+		Shape.EndRadius = Shape.ExitRadius * FMath::Lerp(0.8, 1.9, Shape.Expansion);
+		// The nozzle's petals follow the pressure: hardly under-expanded, so the cells stay short and clear.
+		Shape.PressureRatio = 1.2;
+		Shape.JetRadius = Shape.ExitRadius * 1.02;
+		Shape.CellSpacing = Shape.ExitRadius * FMath::Lerp(2.15, 3.2, Shape.Expansion);
+		Shape.CellVisibility = 0.95 * Lit;
+		Shape.MachDisk = 0.45 * Lit;
+		Shape.Diamonds = Lit > 0.05 ? FMath::Clamp(FMath::FloorToInt32(0.8 * Shape.Length / Shape.CellSpacing), 1, 8) : 0;
+		Shape.Brightness = 0.75 * Lit;
+		return Shape;
+	}
+
 	double PlumeRadius(const FPlumeShape& Shape, double S)
 	{
 		const double T = FMath::Clamp(S, 0.0, 1.0);
@@ -205,20 +234,23 @@ namespace PlanetSimFx
 		return Brightness;
 	}
 
-	FLinearColor PlasmaColor(double AirSpeed)
+	FReentryLook ReentryLook(double HeatFlux, double AirSpeed, double Thickness, double Length, double Reach)
 	{
-		const FLinearColor Orange(1.0f, 0.42f, 0.12f);
-		const FLinearColor Pink(1.0f, 0.35f, 0.45f);
-		const FLinearColor Violet(0.8f, 0.35f, 1.0f);
-		if (AirSpeed <= 7500.0)
-		{
-			return Orange;
-		}
-		if (AirSpeed <= 9500.0)
-		{
-			return FMath::Lerp(Orange, Pink, static_cast<float>((AirSpeed - 7500.0) / 2000.0));
-		}
-		return FMath::Lerp(Pink, Violet, static_cast<float>(FMath::Clamp((AirSpeed - 9500.0) / 1500.0, 0.0, 1.0)));
+		FReentryLook Look;
+		const double Level = FMath::Max((HeatFlux - 5.0e4) / 6.0e5, 0.0);
+		Look.Strength = Level <= 1.0 ? Level : FMath::Pow(Level, 0.6);
+		Look.Brightness = 1.6 * FMath::Pow(Look.Strength, 0.65) * FMath::Min(1.0, Look.Strength / 0.06);
+		Look.WakeLength = (6.0 * Thickness + 0.4 * (Length + 2.0 * Reach)) * (2.0 + 2.2 * FMath::Min(Look.Strength, 3.0));
+		// Faint and pink at first, then orange; white-hot with a magenta wake when coming back from the Moon.
+		const float Full = static_cast<float>(FMath::Clamp(Look.Strength, 0.0, 1.0));
+		const float Fast = static_cast<float>(FMath::Clamp((AirSpeed - 8000.0) / 2800.0, 0.0, 1.0));
+		auto Mix = [Full, Fast](const FLinearColor& Weak, const FLinearColor& Orbit, const FLinearColor& Moon) {
+			return FMath::Lerp(FMath::Lerp(Weak, Orbit, Full), Moon, Fast);
+		};
+		Look.Hot = Mix(FLinearColor(1.0f, 0.42f, 0.40f), FLinearColor(1.0f, 0.72f, 0.42f), FLinearColor(1.0f, 0.82f, 0.86f));
+		Look.Flames = Mix(FLinearColor(1.0f, 0.24f, 0.26f), FLinearColor(1.0f, 0.36f, 0.09f), FLinearColor(1.0f, 0.40f, 0.30f));
+		Look.Wake = Mix(FLinearColor(1.0f, 0.20f, 0.30f), FLinearColor(1.0f, 0.27f, 0.08f), FLinearColor(0.95f, 0.30f, 0.42f));
+		return Look;
 	}
 
 	double PlasmaIntensity(double HeatFlux)

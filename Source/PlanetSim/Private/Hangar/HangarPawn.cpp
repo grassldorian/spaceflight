@@ -4,6 +4,7 @@
 #include "GameFramework/PlayerController.h"
 
 #include "Hangar/HangarDirector.h"
+#include "UI/GameUiSubsystem.h"
 #include "Universe/AstroConversions.h"
 
 AHangarPawn::AHangarPawn()
@@ -26,6 +27,14 @@ void AHangarPawn::Tick(float DeltaSeconds)
 		HandleInput(PlayerController);
 	}
 	PlaceCamera();
+}
+
+void AHangarPawn::PsHangarLook(float Yaw, float Pitch, float Distance, float Up)
+{
+	YawDeg = Yaw;
+	PitchDeg = Pitch;
+	DistanceMeters = Distance;
+	PivotOffsetMeters = Up;
 }
 
 void AHangarPawn::PlaceCamera()
@@ -102,9 +111,18 @@ void AHangarPawn::HandleInput(APlayerController* PC)
 		}
 	}
 
-	if (Pressed(EKeys::Escape))
+	if (UGameUiSubsystem::WantsMenu(PC))
 	{
-		Director->CancelHeld();
+		// First drop what is held, then the menu.
+		if (Director->IsHolding())
+		{
+			Director->CancelHeld();
+		}
+		else if (UGameUiSubsystem* Ui = UGameUiSubsystem::Get(this))
+		{
+			Ui->OpenPause();
+			return;
+		}
 	}
 	if (Pressed(EKeys::X) && !bCtrl)
 	{
