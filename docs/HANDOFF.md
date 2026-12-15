@@ -8,6 +8,8 @@ Written 2026-12-15, at commit `ffa694e` ("Build Phases 15-18"). Read this first,
 - [`GDD.md`](GDD.md): the game's design and locked decisions.
 - The plan documents of open work: [`PLANES.md`](PLANES.md), [`EFFECTS.md`](EFFECTS.md), [`CLOUDS.md`](CLOUDS.md), [`CABIN.md`](CABIN.md), [`PARTS.md`](PARTS.md).
 - [`../CLAUDE.md`](../CLAUDE.md): the short version of the rules below, loaded by Claude Code on its own.
+- [`NEW_PC.md`](NEW_PC.md): moving to the PC with the RTX 5070 (about 2026-12-17), and what changes for the agents there.
+- [`pictures/`](pictures/): the design pictures (capsule interiors, parts sheet, fighter, effects).
 
 ---
 
@@ -40,7 +42,7 @@ The repository is public on GitHub (remote `origin`, branch `main`).
 | Flight HUD, panels, nav ball | Redone 2026-12-14, approved | ARCHITECTURE "HUD and panels" | **Final**: don't redesign unasked |
 | Planes (Phase 18): flight model, runway, flight stick, cockpit view, head motion, glass HUD, panel screens | Flying since 2026-12-14; polished 2026-12-15 | PLANES.md, ARCHITECTURE "Planes" | Open for feedback; the user loves it ("Its SO GOOD!") |
 | More parts | Designed only (sheet and list) | PARTS.md | Waiting for the user's pick |
-| Capsule interiors | Models only, none in the game; the FC-1 cockpit is in the game | CABIN.md | Waiting |
+| Capsule interiors | Models, and Unreal assets since 2026-12-15 (`SM_pod_*_cabin`), not shown in the game; the FC-1 cockpit is in the game | CABIN.md | Waiting |
 | Volumetric smoke, flames (effects steps 2-6) | Planned, not started | EFFECTS.md | Waiting (see section 3) |
 
 Tests at this commit: **242 Unreal automation tests and 167 standalone tests (175,741 checks), all passing.** Medium at 1080p on the GTX 1060 holds 16.6 ms in the scenes measured (section 7).
@@ -58,7 +60,8 @@ Tests at this commit: **242 Unreal automation tests and 167 standalone tests (17
 - **Hurricane** in the clouds: switched off in two places (`WeatherSettings::tropicalCyclones`, `PC_HURRICANE` in `Shaders/Private/CloudGrid.ush`), not deleted. It comes back once the user is happy with the cloud cover.
 - **Old clouds** stay behind `ps.NewClouds 0` until the user agrees to remove them.
 - **Cloud shadow map following the wider boxes from high up**: refused once by the permission check; only with the user's yes.
-- **Turning on Lumen, virtual shadow maps or ray tracing** for High/Epic (the user's RTX 5070 was due around 2026-12-08): a decision for the user, because it adds shader permutations and compile time.
+- **Turning on Lumen, virtual shadow maps or ray tracing** for High/Epic (the user's RTX 5070 PC arrives about 2026-12-17): a decision for the user, because it adds shader permutations and compile time.
+- **The frame targets on the new PC** (which preset and resolution, and whether Low and Medium must still suit a GTX 1060 class card). Until then, see `NEW_PC.md` section 5.
 
 ---
 
@@ -104,7 +107,7 @@ Tests at this commit: **242 Unreal automation tests and 167 standalone tests (17
 - Final. The full suite was green at this commit, so the last change (the pad's arms braking the craft, `AVessel::Tick`, `bHeldDown`) is covered; if something at liftoff fails later, look there first.
 
 ### Parts and cabins
-- `PARTS.md`: design only. `CABIN.md`: all four capsule interiors and the fighter cockpit exist as models (`Tools/Blender/cabin.py`, `cockpit.py`); only the FC-1's is in the game. Not done: pod_c1 rebuild with bigger windows, outsides of C-19, C-50, LC-2, cabin materials, the inside view for capsules (key C), a lighter C-50 for Medium.
+- `PARTS.md`: design only. `CABIN.md`: all four capsule interiors and the fighter cockpit exist as models (`Tools/Blender/cabin.py`, `cockpit.py`); only the FC-1's is in the game. Since 2026-12-15 the capsules' are also imported (`Content/PlanetSim/Parts/SM_pod_c1_cabin`, `_c19_`, `_c50_`, `_lc2_`), so they travel with the repository; nothing loads them yet. Their pictures are in `docs/pictures`. Not done: pod_c1 rebuild with bigger windows, outsides of C-19, C-50, LC-2, cabin materials, the inside view for capsules (key C), a lighter C-50 for Medium.
 
 ### Older open points (low priority, from earlier phases)
 - Docking, rovers and other planets' moons (Phase 8) are not built.
@@ -162,8 +165,9 @@ Frame times are only comparable within one sitting: the GTX 1060 throttles when 
 
 ## 8. The machine
 
-- Windows 10, GTX 1060 6 GB (the Medium target), an RTX 5070 was due around 2026-12-08 (High/Epic are meant for it). 16 GB of RAM: PlanetGen at 8192 cells a face was made lean to fit.
-- Unreal 5.8 at `G:\UE\UE_5.8`, not registered with the Epic launcher: `Tools/ue.ps1` finds it. Visual Studio 2022 (MSVC 14.44). Blender 4.2 at `C:\Program Files\Blender Foundation\Blender 4.2`. Python 3 on the path; git with LFS; `gh` logged in.
+- **Until about 2026-12-17:** Windows 10, GTX 1060 6 GB (the Medium target), 16 GB of RAM (PlanetGen at 8192 cells a face was made lean to fit). Unreal 5.8 at `G:\UE\UE_5.8`, not registered with the Epic launcher. Visual Studio 2022 (MSVC 14.44).
+- **Then:** a new PC with an RTX 5070 (12 GB; High/Epic were meant for it). Unreal from the Epic launcher. How to set it up and what changes: [`NEW_PC.md`](NEW_PC.md).
+- On both: the tools find Unreal on their own (`Tools/find_engine.ps1`: `PLANETSIM_UE_ROOT`, the launcher's list, common folders); `Tools/ue.ps1` prints where. Blender 4.2 at `C:\Program Files\Blender Foundation\Blender 4.2`. Python 3.11 with numpy, Pillow, SciPy, OpenCV and fontTools; git with LFS; `gh` logged in.
 - The flight stick in use: a Thrustmaster T.Flight Stick X (stick, twist, lever, hat, 12 buttons). It sends nothing until touched.
 - Shells: the agent's Bash is Git Bash; the user's terminal is PowerShell.
 
@@ -171,5 +175,6 @@ Frame times are only comparable within one sitting: the GTX 1060 throttles when 
 
 ## 9. What is not in the repository
 
-- `Saved/` (pictures in `Saved/Shots`, logs, saves, the heavy lock, backups) and `Data/Raw/` (2.7 GB: downloads and models exported from Blender) are git-ignored. A fresh clone has the imported assets in `Content/` but not the raw sources: re-run Blender (`build_parts.py` etc.) to get the FBX files back before re-importing, and the downloads would have to be fetched again (with the user's yes).
+- `Saved/` (pictures in `Saved/Shots`, logs, saves, settings, the heavy lock, backups) and `Data/Raw/` (2.7 GB: downloads and models exported from Blender) are git-ignored. A fresh clone has the imported assets in `Content/` but not the raw sources. For the move they go by USB drive (`NEW_PC.md`); without them, re-run Blender (`build_parts.py` etc.) to get the FBX files back before re-importing, and the downloads would have to be fetched again (with the user's yes).
+- The design pictures the docs refer to are committed in `docs/pictures`; take new ones there when a design document needs them.
 - `Data/Terrain/Earth/heights.r16` (805 MB), `coast.bin` and `surface.bin` are in Git LFS. The repository's LFS storage was about 2 GB after this commit (the free plan has 10 GiB).

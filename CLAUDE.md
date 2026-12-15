@@ -2,17 +2,17 @@
 
 A rocket (and plane) sandbox game in the genre of KSP, in Unreal Engine 5.8 (C++ and Slate), with a Solar System at 1/5 scale and a generated home planet. Original content only.
 
-**Read first:** [`docs/HANDOFF.md`](docs/HANDOFF.md) (state, open work, what waits on the user), then [`docs/WORKFLOW.md`](docs/WORKFLOW.md) (how to build, test, take pictures, make assets) and [`docs/LESSONS.md`](docs/LESSONS.md) (pitfalls). How things work: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+**Read first:** [`docs/HANDOFF.md`](docs/HANDOFF.md) (state, open work, what waits on the user), then [`docs/WORKFLOW.md`](docs/WORKFLOW.md) (how to build, test, take pictures, make assets) and [`docs/LESSONS.md`](docs/LESSONS.md) (pitfalls). How things work: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Moving to the new PC (RTX 5070, about 2026-12-17): [`docs/NEW_PC.md`](docs/NEW_PC.md).
 
 ## Rules
 
 - **Commit or push only when the user says so**, each time; commits go to `main` with the co-author line. Before a commit, scan text and binary changes for personal data (the repository is public). No branches unless asked.
 - **Downloads:** list file, source and size and wait for a yes. Each goes into its own new folder under `Data/Raw` (git-ignored); Python that reads them runs with `python -I`.
-- **One thing at a time, in depth.** Check every change with pictures and frame times (1080p, Medium, at most 16.6 ms on the GTX 1060) and tests before reporting it.
+- **One thing at a time, in depth.** Check every change with pictures and frame times (1080p, Medium, at most 16.6 ms on the GTX 1060; on the new PC see `docs/NEW_PC.md` section 5) and tests before reporting it.
 - **Final, don't change unasked:** cloud shadows (`CloudShade.ush` and the shadow pass), the reentry look, the HUD design.
-- **Waiting on the user:** which parts come first, the smoke prototype, the plane hangar, capsule interiors in the game, the hurricane, removing the old clouds, Lumen or ray tracing for High/Epic.
+- **Waiting on the user:** which parts come first, the smoke prototype, the plane hangar, capsule interiors in the game, the hurricane, removing the old clouds, Lumen or ray tracing for High/Epic, the frame targets on the new PC.
 - **Heavy work** (Unreal build, tests, pictures, `content`, Blender, PlanetGen): first check `tasklist | grep -i unrealed` (the user may be playing) and `Saved/heavy.lock` (another session). Write your own lock line, delete only your own, stop only processes you started. Never edit C++ during a build.
-- **Never modify the engine** (`G:\UE\UE_5.8`); reading its source is fine.
+- **Never modify the engine** (`G:\UE\UE_5.8` on the old PC; `Tools/ue.ps1` prints where it is); reading its source is fine.
 - **Edit files keeping their line endings** (CRLF and LF are mixed). No `sed -i` on CRLF files.
 - **Plain words** in docs and messages; comments explain why.
 - **The user's saved preset is Low**: leave their settings alone.
@@ -27,7 +27,7 @@ PLANETSIM_SHOT_RES=1920x1080 PLANETSIM_SHOT_DELAY=12 powershell -ExecutionPolicy
 PLANETSIM_ASSETS=parts powershell -ExecutionPolicy Bypass -File Tools/ue.ps1 content          # always limit the steps
 ```
 
-Start the game for the user: `"/g/UE/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe" "C:/Claude/Planet Sim/PlanetSim.uproject" -game` in the background, without `-unattended`; tell them to click away the graphics-driver warning that appears first.
+Start the game for the user: `powershell -ExecutionPolicy Bypass -File Tools/ue.ps1 game -Wait` in the background (it finds the engine and leaves out `-unattended`). On the old PC tell them to click away the graphics-driver warning that appears first.
 
 ## At a glance
 

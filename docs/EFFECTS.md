@@ -6,7 +6,7 @@
 Reentry that looks like real footage from every side, for any craft. Flames that come alive at ignition, in the climb and in space. Smoke with real volume: it billows over the pad, hangs behind the rocket as one trail, casts shadows and catches the light.
 
 ## What was wrong on 2026-12-14
-Checked on 2026-12-14 in fresh pictures and in the code. Pictures: `Saved/Shots/effects_today.jpg`.
+Checked on 2026-12-14 in fresh pictures and in the code. Pictures: [`docs/pictures/effects_today.jpg`](pictures/effects_today.jpg).
 
 ### Reentry
 | Problem | Why |

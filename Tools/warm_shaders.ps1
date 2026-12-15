@@ -8,14 +8,8 @@
 param([int]$TimeoutMinutes = 55)
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$editor = $null
-foreach ($candidate in @($env:PLANETSIM_UE_ROOT, 'G:\UE\UE_5.8', 'C:\Program Files\Epic Games\UE_5.8')) {
-    if ($candidate -and (Test-Path (Join-Path $candidate 'Engine\Binaries\Win64\UnrealEditor.exe'))) {
-        $editor = Join-Path $candidate 'Engine\Binaries\Win64\UnrealEditor.exe'
-        break
-    }
-}
-if (-not $editor) { throw 'Unreal Editor not found; set PLANETSIM_UE_ROOT.' }
+. (Join-Path $PSScriptRoot 'find_engine.ps1')
+$editor = Join-Path (Find-UnrealRoot $env:PLANETSIM_UE_ROOT) 'Engine\Binaries\Win64\UnrealEditor.exe'
 
 $log = Join-Path $root 'Saved\Logs\PlanetSim.log'
 $started = Get-Date

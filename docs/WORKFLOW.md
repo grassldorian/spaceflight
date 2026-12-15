@@ -136,10 +136,11 @@ python -I Tools/CloudLab/grid/satellite.py --cover name=lat,lon,km    # the plan
 ## 8. Start the game for the user
 
 ```bash
-"/g/UE/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe" "C:/Claude/Planet Sim/PlanetSim.uproject" -game
+powershell -ExecutionPolicy Bypass -File Tools/ue.ps1 game -Wait
 ```
-- Run it in the background, **without `-unattended`** (that is for unattended runs only). Tell the user a graphics-driver warning box appears first and must be clicked away.
-- Opens the main menu. To drop them straight into something, add a map URL and commands, for example `"/Engine/Maps/Entry?mode=flight?craft=FC-1" -PsCommands="PsPadTime 35 1 0.5;PsCraft FC-1"`. `-PsCommands` run once, in the first scene only.
+- Finds the engine on any PC and starts the game **without `-unattended`** (that is for unattended runs only). Run it in the background: with `-Wait` it returns when the user closes the game, so you hear when they're done.
+- On the old PC, tell the user a graphics-driver warning box appears first and must be clicked away. On the new PC check whether it still appears (`NEW_PC.md`).
+- Opens the main menu. To drop them straight into something, add a map URL and commands with `-GameArgs`, for example `-GameArgs '/Engine/Maps/Entry?mode=flight?craft=FC-1 -PsCommands="PsPadTime 35 1 0.5;PsCraft FC-1"'`. `-PsCommands` run once, in the first scene only.
 - Remove your heavy lock before, and don't build, test or take pictures while they play.
 - Afterwards the log (`Saved/Logs/PlanetSim.log`, previous runs as `PlanetSim-backup-*.log`) shows how long they played, the stick (`Flight stick: ...`), autosaves and errors.
 

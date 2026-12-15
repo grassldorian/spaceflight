@@ -83,7 +83,7 @@ Each step ends with something you can try and pictures. Nothing is committed unt
 ## The FC-1 prototype
 A small fighter for one pilot, our own design, made to try the parts out on. Its models come from `Tools/Blender/plane.py`; in the game it is one part (`Data/Parts/planes.json`) and a craft, `FC-1`.
 
-Pictures in `Saved/Shots`: `fighter_flight`, `fighter_back`, `fighter_parked`, `plane_parts`.
+Pictures: [`fighter_flight`](pictures/fighter_flight.png), [`fighter_back`](pictures/fighter_back.png), [`fighter_parked`](pictures/fighter_parked.png), [`plane_parts`](pictures/plane_parts.png); the panel's screens: [`planepanel`](pictures/planepanel.png).
 
 **The parts**
 

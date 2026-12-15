@@ -5,17 +5,22 @@
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 editor        # open the project in the editor
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 projectfiles  # generate the Visual Studio solution
 #   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 content       # build, then regenerate Content/ assets (Tools/Content/make_assets.py)
+#   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 game          # start the game at the main menu (no build)
+#   powershell -ExecutionPolicy Bypass -File Tools\ue.ps1 game -GameArgs '/Engine/Maps/Entry?mode=flight?craft=FC-1'
+#   (add -Wait to return only when the game closes, e.g. when an agent starts it in the background)
 #
 # The engine is found from $env:PLANETSIM_UE_ROOT, then the Epic Launcher's
-# install list, then common install folders on every drive.
+# install list, then common install folders on every drive (Tools\find_engine.ps1).
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('build', 'test', 'editor', 'projectfiles', 'content')]
+    [ValidateSet('build', 'test', 'editor', 'projectfiles', 'content', 'game')]
     [string]$Command = 'build',
     [ValidateSet('Development', 'DebugGame')]
     [string]$Config = 'Development',
     [string]$TestFilter = 'PlanetSim',
-    [string]$EngineRoot = $env:PLANETSIM_UE_ROOT
+    [string]$EngineRoot = $env:PLANETSIM_UE_ROOT,
+    [string]$GameArgs = '',
+    [switch]$Wait
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,31 +28,7 @@ $EngineVersion = '5.8'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $uproject = Join-Path $root 'PlanetSim.uproject'
 
-function Test-EngineRoot([string]$Path) {
-    return $Path -and (Test-Path (Join-Path $Path 'Engine\Binaries\Win64\UnrealEditor.exe'))
-}
-
-function Find-EngineRoot {
-    if (Test-EngineRoot $EngineRoot) { return $EngineRoot }
-
-    $launcherList = Join-Path $env:ProgramData 'Epic\UnrealEngineLauncher\LauncherInstalled.dat'
-    if (Test-Path $launcherList) {
-        $installs = (Get-Content $launcherList -Raw | ConvertFrom-Json).InstallationList
-        foreach ($install in $installs) {
-            if ($install.AppName -eq "UE_$EngineVersion" -and (Test-EngineRoot $install.InstallLocation)) {
-                return $install.InstallLocation
-            }
-        }
-    }
-
-    foreach ($drive in Get-PSDrive -PSProvider FileSystem) {
-        foreach ($folder in @("Program Files\Epic Games\UE_$EngineVersion", "Epic Games\UE_$EngineVersion", "UE\UE_$EngineVersion", "UE_$EngineVersion")) {
-            $candidate = Join-Path $drive.Root $folder
-            if (Test-EngineRoot $candidate) { return $candidate }
-        }
-    }
-    throw "Unreal Engine $EngineVersion not found. Set PLANETSIM_UE_ROOT to the folder that contains 'Engine'."
-}
+. (Join-Path $PSScriptRoot 'find_engine.ps1')
 
 function Invoke-Build {
     $buildBat = Join-Path $engine 'Engine\Build\BatchFiles\Build.bat'
@@ -55,7 +36,7 @@ function Invoke-Build {
     if ($LASTEXITCODE -ne 0) { throw "Build failed (exit code $LASTEXITCODE)." }
 }
 
-$engine = Find-EngineRoot
+$engine = Find-UnrealRoot $EngineRoot $EngineVersion
 Write-Host "Unreal Engine: $engine"
 
 switch ($Command) {
@@ -82,6 +63,10 @@ switch ($Command) {
     }
     'editor' {
         Start-Process -FilePath (Join-Path $engine 'Engine\Binaries\Win64\UnrealEditor.exe') -ArgumentList "`"$uproject`""
+    }
+    'game' {
+        # Not -unattended: that is for runs nobody watches. A graphics-driver warning may come first.
+        Start-Process -FilePath (Join-Path $engine 'Engine\Binaries\Win64\UnrealEditor.exe') -ArgumentList "`"$uproject`" $GameArgs -game" -Wait:$Wait
     }
     'test' {
         Invoke-Build

@@ -1,19 +1,19 @@
 # Inside the capsules and the fighter
 
-**Status: started on 2026-12-14. All four capsules and the first fighter cockpit are designed as models (`Tools/Blender/cabin.py` and `cockpit.py`). The FC-1's cockpit is in the game (flying since 2026-12-14, working screens since 2026-12-15); the capsules' insides are not yet.**
+**Status: started on 2026-12-14. All four capsules and the first fighter cockpit are designed as models (`Tools/Blender/cabin.py` and `cockpit.py`). The FC-1's cockpit is in the game (flying since 2026-12-14, working screens since 2026-12-15); the capsules' insides are not yet. Since 2026-12-15 they are imported as Unreal assets (`Content/PlanetSim/Parts/SM_pod_c1_cabin`, `SM_pod_c19_cabin`, `SM_pod_c50_cabin`, `SM_pod_lc2_cabin`), so they are kept in the repository, but nothing loads them.**
 
 ## The goal
 Press C and you sit in the capsule: the planet turns in the window, the screens in front of you work, and everything shakes and glows when it should.
 
 ## The five interiors
 
-| Craft | Crew | What makes it different | Pictures (`Saved/Shots`) |
+| Craft | Crew | What makes it different | Pictures (`docs/pictures`) |
 |---|---|---|---|
-| C-1 | 3, lying side by side | Three screens, two windows ahead and two at the feet | `cabin_seat`, `cabin_hatch`, `cabin_cut` |
-| C-19 | 1, lying | The wall is a hand's width from the helmet | `cabin_c19` |
-| C-50 | 6, in two rows | Galley, wash room, sleeping bags, a ladder to the docking hatch | `cabin_c50` |
-| LC-2 | 2, standing | Big windows lean in over the desk, so the ground stays in view all the way down | `cabin_lc2` |
-| FC-1 fighter | 1, sitting | Glass all round, figures hanging in the view ahead | `cockpit_fc1` |
+| C-1 | 3, lying side by side | Three screens, two windows ahead and two at the feet | [`cabin_seat`](pictures/cabin_seat.png), [`cabin_hatch`](pictures/cabin_hatch.png), [`cabin_cut`](pictures/cabin_cut.png) |
+| C-19 | 1, lying | The wall is a hand's width from the helmet | [`cabin_c19`](pictures/cabin_c19.png) |
+| C-50 | 6, in two rows | Galley, wash room, sleeping bags, a ladder to the docking hatch | [`cabin_c50`](pictures/cabin_c50.png) |
+| LC-2 | 2, standing | Big windows lean in over the desk, so the ground stays in view all the way down | [`cabin_lc2`](pictures/cabin_lc2.png) |
+| FC-1 fighter | 1, sitting | Glass all round, figures hanging in the view ahead | [`cockpit_fc1`](pictures/cockpit_fc1.png) |
 
 ## The cabin of the C-1
 - **Three couches.** The crew lie on their backs and look at the nose, with their feet at the hatch.

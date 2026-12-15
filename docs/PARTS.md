@@ -2,7 +2,7 @@
 
 **Status: design from 2026-12-14, waiting for your choice. No new part is in the game yet.**
 
-Design sheet, to scale: `Saved/Shots/parts_sheet.png`.
+Design sheet, to scale: [`docs/pictures/parts_sheet.png`](pictures/parts_sheet.png).
 
 ## What the game has and lacks
 The game has 22 parts: a capsule, a probe, six engines and boosters, five tanks, two each of decouplers, heat shields and parachutes, a leg, an adapter and a nose cone.

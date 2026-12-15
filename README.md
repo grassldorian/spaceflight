@@ -4,7 +4,7 @@ A sandbox rocket building and spaceflight game in Unreal Engine 5.8, set in a So
 
 - Design: [docs/GDD.md](docs/GDD.md)
 - Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- For agents and new contributors: [docs/HANDOFF.md](docs/HANDOFF.md) (where things stand), [docs/WORKFLOW.md](docs/WORKFLOW.md) (how to work), [docs/LESSONS.md](docs/LESSONS.md) (pitfalls)
+- For agents and new contributors: [docs/HANDOFF.md](docs/HANDOFF.md) (where things stand), [docs/WORKFLOW.md](docs/WORKFLOW.md) (how to work), [docs/LESSONS.md](docs/LESSONS.md) (pitfalls), [docs/NEW_PC.md](docs/NEW_PC.md) (moving to a new PC)
 - Third-party code: [ThirdParty/SebLague/NOTICE.md](ThirdParty/SebLague/NOTICE.md)
 - Imagery and data credits: [ThirdParty/DATA_CREDITS.md](ThirdParty/DATA_CREDITS.md)
 
