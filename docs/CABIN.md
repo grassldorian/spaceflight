@@ -1,6 +1,6 @@
 # Inside the capsules and the fighter
 
-**Status: started on 2026-12-14. All four capsules and the first fighter cockpit are designed as models (`Tools/Blender/cabin.py` and `cockpit.py`). Nothing is in the game yet.**
+**Status: started on 2026-12-14. All four capsules and the first fighter cockpit are designed as models (`Tools/Blender/cabin.py` and `cockpit.py`). The FC-1's cockpit is in the game (flying since 2026-12-14, working screens since 2026-12-15); the capsules' insides are not yet.**
 
 ## The goal
 Press C and you sit in the capsule: the planet turns in the window, the screens in front of you work, and everything shakes and glows when it should.
